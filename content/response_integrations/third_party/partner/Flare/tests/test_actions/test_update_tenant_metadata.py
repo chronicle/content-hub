@@ -24,7 +24,7 @@ class TestUpdateTenantMetadata:
         assert len(flare.history) == 1
         req = flare.last
         assert req.method == "PATCH"
-        assert req.path == "/events/tenant-metadata"
+        assert req.path == "/firework/v4/events/tenant/metadata"
         assert req.params == {"uid": "evt-1"}
         assert req.json == {
             "severity": "high",
@@ -51,7 +51,12 @@ class TestUpdateTenantMetadata:
 
     @set_metadata(parameters=PARAMS, integration_config_file_path=CONFIG_PATH)
     def test_not_found(self, flare: Flare, action_output: MockActionOutput) -> None:
-        flare.set_response("PATCH", r"^/events/tenant-metadata", {"error": "missing"}, 404)
+        flare.set_response(
+            "PATCH",
+            r"^/firework/v4/events/tenant/metadata$",
+            {"error": "missing"},
+            404,
+        )
 
         UpdateTenantMetadata.main()
 

@@ -48,16 +48,16 @@ Endpoint paths follow the Flare Actions API list. Confirm them against the curre
 | Action | Method and path | Parameters |
 | --- | --- | --- |
 | Get Event Details | `GET /firework/v4/events/` | Event UID |
-| Get Event Field Details | `GET /events/v2/expand` | Event UID, Field Path |
-| Get Event AI Insights | `GET /events/ai-assistance` | Event UID |
-| Execute Event Action | `POST /firework/v4/events/actions` | Action Type (`remediate`, `ignore`, `unignore`), Event UIDs (comma-separated, maximum 10) |
-| Execute Credential Action | `POST /events/credential-actions` | Action Type, Credential IDs (comma-separated) |
-| Update Tenant Metadata | `PATCH /events/tenant-metadata` | Event UID, and at least one of Severity, Tags, Notes |
-| Explain Identifier Match | `GET /events/explain-identifier` | Event UID, Identifier ID |
+| Get Event Field Details | `GET /firework/v4/events/_expand` | Event UID, Field Path (`credentials`, `cookies`, `associated_events`, `leaked_files`, `leaked_file_extensions`, `secrets`, `secret_types`), Max Records To Return (`size`, default 20) |
+| Get Event AI Insights | `GET /firework/v2/activities/{index}/{source}/{id}/ai_assistance` | Event UID (`index/source/id`) |
+| Execute Event Action | `POST /firework/v4/events/actions` | Action Type (`remediate`, `ignore`, `unignore`, `unremediate`), Event UIDs (comma-separated, maximum 10) |
+| Execute Credential Action | `POST /firework/v4/credentials/actions` | Action Type (`ignore`, `remediate`, `unignore`, `unremediate`), Credential IDs (credential hashes, comma-separated) |
+| Update Tenant Metadata | `PATCH /firework/v4/events/tenant/metadata` | Event UID, and at least one of Severity, Tags, Notes |
+| Explain Identifier Match | `GET /firework/v4/events/identifiers/{identifier_id}/_explain` | Event UID, Identifier ID |
 
 Execute Event Action sends `{"action": {"type": "..."}, "targets": [{"uid": "..."}]}`.
 
-Execute Credential Action sends `{"action": {"type": "..."}, "credential_ids": ["..."]}`.
+Execute Credential Action sends `{"action": {"type": "..."}, "targets": [{"credential_hash": "..."}]}`. Use the last segment of a `leaked_credential` Event UID as the hash (full UIDs are accepted and normalized).
 
 Update Tenant Metadata sends only the fields you fill. The event is selected with `uid`. Severity must be `info`, `low`, `medium`, `high`, or `critical`.
 
@@ -65,8 +65,8 @@ Update Tenant Metadata sends only the fields you fill. The event is selected wit
 
 | Action | Method and path | Parameters |
 | --- | --- | --- |
-| Search Global Data | `POST /global/_search` | Query, Categories, From Date, To Date, Max Records To Return |
-| Get Global Search Quota | `GET /global/_search/quota` | None |
+| Search Global Data | `POST /firework/v4/events/global/_search` | Query (optional), Categories, From Date, To Date, Max Records To Return |
+| Get Global Search Quota | `GET /firework/v4/events/global/_search/quota` | None |
 
 Dates are ISO 8601 (`2026-01-31T00:00:00Z`). **From Date** must be earlier than **To Date**. Each search uses Flare global search quota. The action logs a warning when it runs.
 
@@ -76,9 +76,9 @@ Dates are ISO 8601 (`2026-01-31T00:00:00Z`). **From Date** must be earlier than 
 | --- | --- | --- |
 | List Identifiers | `GET /firework/v4/identifiers/` | Type, Status, Max Records To Return |
 | Get Identifier Details | `GET /firework/v4/identifiers/{identifier_id}` | Identifier ID |
-| Set Identifier Status | `POST /firework/v4/identifiers/{identifier_id}/status` | Identifier ID, Enabled |
+| Set Identifier Status | `POST /firework/v2/assets/{asset_id}/toggle` | Identifier ID (as asset_id), Enabled |
 
-Set Identifier Status sends `{"enabled": true}` or `{"enabled": false}`.
+Set Identifier Status sends `{"is_disabled": true}` or `{"is_disabled": false}` (`Enabled=true` → `is_disabled=false`).
 
 ### Alert rules
 
@@ -87,20 +87,20 @@ These are Flare alert rules, not Google SecOps alerts.
 | Action | Method and path | Parameters |
 | --- | --- | --- |
 | List Alerts | `GET /firework/v4/alerts/` | Max Records To Return |
-| Get Alert Details | `GET /firework/v4/alerts/{alert_id}` | Alert ID |
+| Get Alert Details | `GET /firework/v2/assets/{asset_id}/alerts` | Identifier ID (as asset_id) |
 | List Alert Channels | `GET /firework/v4/alerts/channels` | Channel Type (optional) |
 
 ### Entities
 
 | Action | Method and path | Parameters |
 | --- | --- | --- |
-| List Entities | `POST /entities/_list` | Entity Type, Query, Max Records To Return |
-| Get Entity Details | `GET /entities/{entity_id}` | Entity ID |
-| List Entity Relations | `POST /entities/relations` | Entity ID, Relation Types, Max Records To Return |
+| List Entities | `POST /firework/v4/entities/global/_search` | Entity Type, Query, Max Records To Return |
+| Get Entity Details | `GET /firework/v4/entities/{entity_id}` | Entity ID |
+| List Entity Relations | `POST /firework/v4/entities/{entity_id}/relations` | Entity ID, Relation Types (optional `filters.types`), Max Records To Return |
 
-List Entities sends the resolved tenant ID in the request body. There is no separate tenant parameter for the Flare API.
+## 5. Example playbooks
 
-## 5. Example playbook
+### Flare - Event Triage and Response
 
 **Flare - Event Triage and Response** (`content/playbooks/third_party/partner/flare_event_triage`) is a reference playbook for cases created by the Flare connector. It does not run automatically. Attach it to Flare cases and run it, or turn on automatic execution after you confirm the scenario with Flare.
 
@@ -112,6 +112,17 @@ Steps:
 4. If `metadata.severity` is `high` or `critical`, **Execute Event Action** with `remediate`. Otherwise `ignore`.
 
 Both last steps change the event in Flare. Adjust the identifier placeholder if your event payload uses a different field than `identifiers[].id`.
+
+### Flare - Event Context Enrichment
+
+**Flare - Event Context Enrichment** (`content/playbooks/third_party/partner/flare_event_context`) enriches a Flare case and pulls related CTI entities. It does not run automatically.
+
+Steps:
+
+1. **Get Event Details**, using `[Event.flare_uid]`.
+2. **Get Event AI Insights** for the same UID.
+3. **Update Tenant Metadata** — tags the event `soar-reviewed` and adds a review note (changes the event in Flare).
+4. **List Entities** — returns up to 20 threat entities for analyst context.
 
 ## 6. Troubleshooting
 

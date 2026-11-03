@@ -11,8 +11,8 @@ from ..core.product import Flare
 
 class TestListEntityRelations:
     PARAMS = {
-        "Entity ID": "e-1",
-        "Relation Types": "malware, c2",
+        "Entity ID": "048f75a1-603d-403e-b614-d75b908663a5",
+        "Relation Types": "malware, actor",
         "Max Records To Return": "10",
     }
 
@@ -23,17 +23,27 @@ class TestListEntityRelations:
         assert len(flare.history) == 1
         req = flare.last
         assert req.method == "POST"
-        assert req.path == "/entities/relations"
+        assert req.path == "/firework/v4/entities/048f75a1-603d-403e-b614-d75b908663a5/relations"
         assert req.json == {
-            "entity_id": "e-1",
-            "tenant_id": 42,
-            "limit": 10,
-            "offset": 0,
-            "relation_types": ["malware", "c2"],
+            "filters": {"types": ["malware", "actor"]},
+            "size": 10,
         }
         assert action_output.results.json_output.json_result["count"] == 1
         assert action_output.results.execution_state == ExecutionState.COMPLETED
         assert action_output.results.result_value is True
+
+    @set_metadata(
+        parameters={
+            "Entity ID": "048f75a1-603d-403e-b614-d75b908663a5",
+            "Max Records To Return": "10",
+        },
+        integration_config_file_path=CONFIG_PATH,
+    )
+    def test_empty_types_filter(self, flare: Flare, action_output: MockActionOutput) -> None:
+        ListEntityRelations.main()
+
+        assert flare.last.json == {"filters": {"types": []}, "size": 10}
+        assert action_output.results.execution_state == ExecutionState.COMPLETED
 
     @set_metadata(parameters=PARAMS, integration_config_file_path=CONFIG_PATH)
     def test_api_failure(self, flare: Flare, action_output: MockActionOutput) -> None:
@@ -52,7 +62,12 @@ class TestListEntityRelations:
 
     @set_metadata(parameters=PARAMS, integration_config_file_path=CONFIG_PATH)
     def test_not_found(self, flare: Flare, action_output: MockActionOutput) -> None:
-        flare.set_response("POST", r"^/entities/relations", {"error": "missing"}, 404)
+        flare.set_response(
+            "POST",
+            r"^/firework/v4/entities/048f75a1-603d-403e-b614-d75b908663a5/relations$",
+            {"error": "missing"},
+            404,
+        )
 
         ListEntityRelations.main()
 

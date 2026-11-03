@@ -25,8 +25,8 @@ class TestSearchGlobalData:
         assert len(flare.history) == 1
         req = flare.last
         assert req.method == "POST"
-        assert req.path == "/global/_search"
-        assert req.json["query"] == {"type": "query_string", "query": "example.com"}
+        assert req.path == "/firework/v4/events/global/_search"
+        assert req.json["query"] == {"type": "query_string", "query_string": "example.com"}
         assert req.json["filters"]["type"] == ["forum_post", "paste"]
         assert req.json["filters"]["estimated_created_at"] == {
             "gte": "2026-01-01T00:00:00Z",
@@ -45,14 +45,18 @@ class TestSearchGlobalData:
         assert action_output.results.result_value is False
 
     @set_metadata(
-        parameters={"Query": ""},
+        parameters={"Query": "", "Categories": "chat_message", "Max Records To Return": "5"},
         integration_config_file_path=CONFIG_PATH,
     )
-    def test_invalid_input(self, flare: Flare, action_output: MockActionOutput) -> None:
+    def test_query_optional(self, flare: Flare, action_output: MockActionOutput) -> None:
         SearchGlobalData.main()
 
-        assert flare.history == []
-        assert action_output.results.execution_state == ExecutionState.FAILED
+        assert len(flare.history) == 1
+        req = flare.last
+        assert "query" not in req.json
+        assert req.json["filters"]["type"] == ["chat_message"]
+        assert action_output.results.execution_state == ExecutionState.COMPLETED
+        assert action_output.results.result_value is True
 
     @set_metadata(
         parameters={**PARAMS, "Tenant ID": "99"},
@@ -97,7 +101,7 @@ class TestSearchGlobalData:
     def test_cursor_pagination(self, flare: Flare, action_output: MockActionOutput) -> None:
         flare.set_pages(
             "POST",
-            r"^/global/_search$",
+            r"^/firework/v4/events/global/_search$",
             [
                 {"items": [{"id": 1}, {"id": 2}], "next": "cursor-1"},
                 {"items": [{"id": 3}, {"id": 4}], "next": "cursor-2"},

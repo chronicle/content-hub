@@ -36,23 +36,35 @@ class RecordedRequest:
 # (method, path regex, mock file) - default successful responses.
 DEFAULT_ROUTES: list[tuple[str, str, str]] = [
     ("GET", r"^/firework/v4/events/$", "event_details.json"),
-    ("GET", r"^/events/v2/expand$", "event_field_details.json"),
-    ("GET", r"^/events/ai-assistance$", "event_ai_insights.json"),
-    ("GET", r"^/events/explain-identifier$", "explain_identifier_match.json"),
+    ("GET", r"^/firework/v4/events/_expand$", "event_field_details.json"),
+    (
+        "GET",
+        r"^/firework/v2/activities/[^/]+/[^/]+/[^/]+/ai_assistance$",
+        "event_ai_insights.json",
+    ),
+    (
+        "GET",
+        r"^/firework/v4/events/identifiers/[^/]+/_explain$",
+        "explain_identifier_match.json",
+    ),
     ("POST", r"^/firework/v4/events/actions$", "event_action.json"),
-    ("POST", r"^/events/credential-actions$", "credential_action.json"),
-    ("PATCH", r"^/events/tenant-metadata$", "tenant_metadata.json"),
-    ("POST", r"^/global/_search$", "global_search.json"),
-    ("GET", r"^/global/_search/quota$", "global_search_quota.json"),
+    ("POST", r"^/firework/v4/credentials/actions$", "credential_action.json"),
+    ("PATCH", r"^/firework/v4/events/tenant/metadata$", "tenant_metadata.json"),
+    ("POST", r"^/firework/v4/events/global/_search$", "global_search.json"),
+    ("GET", r"^/firework/v4/events/global/_search/quota$", "global_search_quota.json"),
     ("GET", r"^/firework/v4/identifiers/$", "identifiers_list.json"),
-    ("POST", r"^/firework/v4/identifiers/[^/]+/status$", "identifier_status.json"),
     ("GET", r"^/firework/v4/identifiers/[^/]+$", "identifier_details.json"),
+    ("POST", r"^/firework/v2/assets/[^/]+/toggle$", "identifier_status.json"),
     ("GET", r"^/firework/v4/alerts/channels$", "alert_channels_list.json"),
     ("GET", r"^/firework/v4/alerts/$", "alerts_list.json"),
-    ("GET", r"^/firework/v4/alerts/[^/]+$", "alert_details.json"),
-    ("POST", r"^/entities/_list$", "entities_list.json"),
-    ("POST", r"^/entities/relations$", "entity_relations.json"),
-    ("GET", r"^/entities/[^/]+$", "entity_details.json"),
+    (
+        "GET",
+        r"^/firework/v2/assets/[^/]+/alerts$",
+        "alert_details.json",
+    ),
+    ("POST", r"^/firework/v4/entities/global/_search$", "entities_list.json"),
+    ("POST", r"^/firework/v4/entities/[^/]+/relations$", "entity_relations.json"),
+    ("GET", r"^/firework/v4/entities/[^/]+$", "entity_details.json"),
 ]
 
 

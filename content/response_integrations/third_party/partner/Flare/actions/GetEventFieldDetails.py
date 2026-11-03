@@ -7,7 +7,7 @@ from soar_sdk.SiemplifyUtils import output_handler
 from ..core.action_helpers import build_manager
 from ..core.constants import GET_EVENT_FIELD_DETAILS_SCRIPT_NAME
 from ..core.exceptions import FlareNotFoundException
-from ..core.utils import format_user_facing_error, require_non_empty
+from ..core.utils import format_user_facing_error, parse_max_records, require_non_empty
 
 
 @output_handler
@@ -22,14 +22,16 @@ def main() -> None:
     try:
         event_uid = siemplify.extract_action_param("Event UID", is_mandatory=True, print_value=True)
         field_path = siemplify.extract_action_param("Field Path", is_mandatory=True, print_value=True)
+        max_records = siemplify.extract_action_param("Max Records To Return", print_value=True)
         tenant_override = siemplify.extract_action_param("Tenant ID", print_value=True)
         event_uid = require_non_empty(event_uid, "Event UID")
         field_path = require_non_empty(field_path, "Field Path")
+        size = parse_max_records(max_records, default=20)
 
         manager = build_manager(siemplify, tenant_override)
         siemplify.LOGGER.info("----------------- Main - Started -----------------")
 
-        details = manager.get_event_field_details(event_uid, field_path)
+        details = manager.get_event_field_details(event_uid, field_path, size=size)
         siemplify.result.add_result_json(details)
         output_message = f"Successfully retrieved field {field_path} for Flare event {event_uid}."
         result_value = True

@@ -41,25 +41,36 @@ ENDPOINT_EVENT_ACTIONS = "/firework/v4/events/actions"
 ENDPOINT_FILTER_SEVERITIES = "/firework/v4/events/filters/severities"
 ENDPOINT_FILTER_TYPES = "/firework/v4/events/filters/types"
 ENDPOINT_TENANTS = "/firework/v2/me/tenants"
-# Paths below follow the "Target Endpoint" column of the Flare Actions API list
-# verbatim. Verify them against https://api.docs.flare.io before release;
-# they are centralised here so a correction is a one-line change.
-ENDPOINT_EVENTS_EXPAND = "/events/v2/expand"
-ENDPOINT_EVENTS_AI_ASSISTANCE = "/events/ai-assistance"
-ENDPOINT_EVENTS_EXPLAIN_IDENTIFIER = "/events/explain-identifier"
-ENDPOINT_GLOBAL_SEARCH = "/global/_search"
-ENDPOINT_GLOBAL_SEARCH_QUOTA = "/global/_search/quota"
+# Paths verified against https://api.docs.flare.io OpenAPI; one-line corrections.
+ENDPOINT_EVENTS_EXPAND = "/firework/v4/events/_expand"
+ENDPOINT_EVENTS_AI_ASSISTANCE = "/firework/v2/activities/{index}/{source}/{id}/ai_assistance"
+ENDPOINT_EVENTS_EXPLAIN_IDENTIFIER = (
+    "/firework/v4/events/identifiers/{identifier_id}/_explain"
+)
+ENDPOINT_GLOBAL_SEARCH = "/firework/v4/events/global/_search"
+ENDPOINT_GLOBAL_SEARCH_QUOTA = "/firework/v4/events/global/_search/quota"
 ENDPOINT_IDENTIFIERS = "/firework/v4/identifiers/"
 ENDPOINT_ALERTS = "/firework/v4/alerts/"
 ENDPOINT_ALERT_CHANNELS = "/firework/v4/alerts/channels"
-ENDPOINT_ENTITIES_LIST = "/entities/_list"
-ENDPOINT_ENTITIES = "/entities/"
-ENDPOINT_EVENTS_CREDENTIAL_ACTIONS = "/events/credential-actions"
-ENDPOINT_EVENTS_TENANT_METADATA = "/events/tenant-metadata"
-ENDPOINT_ENTITIES_RELATIONS = "/entities/relations"
+ENDPOINT_ASSET_ALERTS = "/firework/v2/assets/{asset_id}/alerts"
+ENDPOINT_ASSET_TOGGLE = "/firework/v2/assets/{asset_id}/toggle"
+ENDPOINT_ENTITIES_LIST = "/firework/v4/entities/global/_search"
+ENDPOINT_ENTITIES = "/firework/v4/entities/"
+ENDPOINT_EVENTS_CREDENTIAL_ACTIONS = "/firework/v4/credentials/actions"
+ENDPOINT_EVENTS_TENANT_METADATA = "/firework/v4/events/tenant/metadata"
+ENDPOINT_ENTITIES_RELATIONS = "/firework/v4/entities/{entity_id}/relations"
 
 # Action inputs
-EVENT_ACTION_TYPES = ("remediate", "ignore", "unignore")
+EVENT_ACTION_TYPES = ("remediate", "ignore", "unignore", "unremediate")
+EVENT_FIELD_EXPAND_OPTIONS = (
+    "credentials",
+    "cookies",
+    "associated_events",
+    "leaked_files",
+    "leaked_file_extensions",
+    "secrets",
+    "secret_types",
+)
 MAX_EVENT_ACTION_TARGETS = 10
 DEFAULT_MAX_RECORDS = 50
 HARD_MAX_RECORDS = 1000
@@ -77,7 +88,7 @@ DEFAULT_SDK_HTTP_TIMEOUT = (10, 60)
 MAX_BACKFILL_RANGE_DAYS = 180
 MAX_FLARE_PAGE_SIZE = 10
 # Package / integration release version (keep defs in sync).
-INTEGRATION_VERSION = 2.1
+INTEGRATION_VERSION = 2.9
 SEVERITY_OPTIONS = ("info", "low", "medium", "high", "critical")
 SEVERITY_TO_ALERT_PRIORITY = {
     "critical": 100,
@@ -90,6 +101,7 @@ TYPE_DISPLAY_NAME = {
     "paste": "Paste site exposure",
     "chat_message": "Chat message exposure",
     "driller": "Source code exposure",
+    "driller_source_code": "Source code exposure",
     "service": "Exposed service",
     "forum_post": "Hacker forum post",
     "forum_content": "Hacker forum content",

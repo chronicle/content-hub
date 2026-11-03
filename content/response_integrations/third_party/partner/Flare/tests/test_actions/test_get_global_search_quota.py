@@ -19,7 +19,7 @@ class TestGetGlobalSearchQuota:
         assert len(flare.history) == 1
         req = flare.last
         assert req.method == "GET"
-        assert req.path == "/global/_search/quota"
+        assert req.path == "/firework/v4/events/global/_search/quota"
         assert action_output.results.json_output.json_result["remaining"] == 990
         assert action_output.results.execution_state == ExecutionState.COMPLETED
         assert action_output.results.result_value is True

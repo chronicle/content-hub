@@ -26,6 +26,8 @@ from .constants import (
     DEFAULT_HTTP_TIMEOUT,
     ENDPOINT_ALERT_CHANNELS,
     ENDPOINT_ALERTS,
+    ENDPOINT_ASSET_ALERTS,
+    ENDPOINT_ASSET_TOGGLE,
     ENDPOINT_ENTITIES,
     ENDPOINT_ENTITIES_LIST,
     ENDPOINT_ENTITIES_RELATIONS,
@@ -44,6 +46,7 @@ from .constants import (
     ENDPOINT_IDENTIFIERS,
     ENDPOINT_TENANTS,
     EVENT_ACTION_TYPES,
+    EVENT_FIELD_EXPAND_OPTIONS,
     FLARE_BASIC_REQUESTS_PER_SECOND,
     FLARE_HTTP_RETRIES,
     FLARE_RATE_LIMIT_RETRY_WAIT_SECONDS,
@@ -526,6 +529,22 @@ class FlareManager:
     def _quote(value: str) -> str:
         return urllib.parse.quote(str(value).strip(), safe="")
 
+    @staticmethod
+    def parse_event_uid(uid: str) -> tuple[str, str, str]:
+        """Split ``metadata.uid`` into (index, source, id) for activity paths.
+
+        Example: ``bot/russian_market/testbench_stealer_log_2026-09-30``
+        → ``("bot", "russian_market", "testbench_stealer_log_2026-09-30")``.
+        """
+        text = str(uid or "").strip()
+        parts = text.split("/", 2)
+        if len(parts) != 3 or not all(parts):
+            raise FlareValidationException(
+                "Event UID must look like index/source/id "
+                "(for example leaked_credential/stealer_logs/abc123)."
+            )
+        return parts[0], parts[1], parts[2]
+
     def _call(
         self,
         method: str,
@@ -630,27 +649,43 @@ class FlareManager:
             context="Get event details",
         )
 
-    def get_event_field_details(self, uid: str, field_path: str) -> dict:
+    def get_event_field_details(self, uid: str, field_path: str, size: int = 20) -> dict:
+        """GET /firework/v4/events/_expand?uid=&field=&size=."""
+        field = str(field_path or "").strip()
+        if field not in EVENT_FIELD_EXPAND_OPTIONS:
+            raise FlareValidationException(
+                f"Unsupported Field Path '{field}'. "
+                f"Use one of: {', '.join(EVENT_FIELD_EXPAND_OPTIONS)}."
+            )
+        page_size = max(1, min(int(size), 1000))
         return self._call(
             "get",
             ENDPOINT_EVENTS_EXPAND,
-            params={"uid": str(uid).strip(), "field_path": str(field_path).strip()},
+            params={
+                "uid": str(uid).strip(),
+                "field": field,
+                "size": page_size,
+            },
             context="Get event field details",
         )
 
     def get_event_ai_insights(self, uid: str) -> dict:
-        return self._call(
-            "get",
-            ENDPOINT_EVENTS_AI_ASSISTANCE,
-            params={"uid": str(uid).strip()},
-            context="Get event AI insights",
+        index, source, activity_id = self.parse_event_uid(uid)
+        path = ENDPOINT_EVENTS_AI_ASSISTANCE.format(
+            index=self._quote(index),
+            source=self._quote(source),
+            id=self._quote(activity_id),
         )
+        return self._call("get", path, context="Get event AI insights")
 
     def explain_identifier_match(self, uid: str, identifier_id: str) -> dict:
+        path = ENDPOINT_EVENTS_EXPLAIN_IDENTIFIER.format(
+            identifier_id=self._quote(identifier_id),
+        )
         return self._call(
             "get",
-            ENDPOINT_EVENTS_EXPLAIN_IDENTIFIER,
-            params={"uid": str(uid).strip(), "identifier_id": str(identifier_id).strip()},
+            path,
+            params={"event_uid": str(uid).strip()},
             context="Explain identifier match",
         )
 
@@ -677,21 +712,44 @@ class FlareManager:
         return self._call("post", ENDPOINT_EVENT_ACTIONS, json=payload, context="Execute event action")
 
     def execute_credential_action(self, action: str, credential_ids: list) -> dict:
-        """POST /events/credential-actions for leaked credentials inside events."""
+        """POST /firework/v4/credentials/actions with targets[].credential_hash."""
         action_type = str(action or "").strip().lower()
         if not action_type:
             raise FlareValidationException("Action Type is required.")
-        targets = list(dict.fromkeys(str(item).strip() for item in credential_ids if str(item).strip()))
-        if not targets:
+        if action_type not in EVENT_ACTION_TYPES:
+            raise FlareValidationException(
+                f"Unsupported Action Type '{action_type}'. "
+                f"Use one of: {', '.join(EVENT_ACTION_TYPES)}."
+            )
+        hashes = list(
+            dict.fromkeys(
+                self._credential_hash(item)
+                for item in credential_ids
+                if str(item or "").strip()
+            )
+        )
+        if not hashes:
             raise FlareValidationException("At least one Credential ID is required.")
-        payload = {"action": {"type": action_type}, "credential_ids": targets}
-        self._log("info", "Flare credential action %s targets=%d", action_type, len(targets))
-        return self._call(
+        payload = {
+            "action": {"type": action_type},
+            "targets": [{"credential_hash": value} for value in hashes],
+        }
+        self._log("info", "Flare credential action %s targets=%d", action_type, len(hashes))
+        response = self._call(
             "post",
             ENDPOINT_EVENTS_CREDENTIAL_ACTIONS,
             json=payload,
             context="Execute credential action",
         )
+        return response, hashes
+
+    @staticmethod
+    def _credential_hash(value) -> str:
+        """Return credential_hash; accept bare hash or full Event UID (last segment)."""
+        text = str(value or "").strip()
+        if "/" in text:
+            return text.rsplit("/", 1)[-1].strip()
+        return text
 
     def update_tenant_metadata(
         self,
@@ -700,7 +758,7 @@ class FlareManager:
         tags: Optional[list] = None,
         notes: Optional[str] = None,
     ) -> dict:
-        """PATCH /events/tenant-metadata for one event. Only supplied fields are sent."""
+        """PATCH /firework/v4/events/tenant/metadata for one event."""
         body: dict = {}
         if severity and str(severity).strip():
             value = str(severity).strip().lower()
@@ -727,13 +785,19 @@ class FlareManager:
 
     def search_global(
         self,
-        query: str,
+        query: Optional[str] = None,
         categories: Optional[list] = None,
         from_date: Optional[str] = None,
         to_date: Optional[str] = None,
         max_records: int = 50,
     ) -> list:
-        body: dict = {"query": {"type": "query_string", "query": query}}
+        """POST /firework/v4/events/global/_search. Query is optional."""
+        body: dict = {}
+        text = str(query or "").strip()
+        if text:
+            # Flare OpenAPI uses query_string for Lucene-style searches.
+            # https://api.docs.flare.io/api-reference/v4/endpoints/global-search
+            body["query"] = {"type": "query_string", "query_string": text}
         filters: dict = {}
         if categories:
             filters["type"] = list(categories)
@@ -780,10 +844,16 @@ class FlareManager:
         )
 
     def set_identifier_status(self, identifier_id: str, enabled: bool) -> dict:
+        """Enable/disable via POST /firework/v2/assets/{asset_id}/toggle.
+
+        ``Enabled=true`` → ``is_disabled=false``; ``Enabled=false`` → ``is_disabled=true``.
+        Identifier ID is the Flare asset_id.
+        """
+        path = ENDPOINT_ASSET_TOGGLE.format(asset_id=self._quote(identifier_id))
         return self._call(
             "post",
-            f"{ENDPOINT_IDENTIFIERS}{self._quote(identifier_id)}/status",
-            json={"enabled": bool(enabled)},
+            path,
+            json={"is_disabled": not bool(enabled)},
             context="Set identifier status",
         )
 
@@ -793,7 +863,13 @@ class FlareManager:
         return self._paginate_offset(ENDPOINT_ALERTS, params=None, max_records=max_records, context="List alerts")
 
     def get_alert(self, alert_id: str) -> dict:
+        """Deprecated path; prefer get_identifier_alerts for Get Alert Details."""
         return self._call("get", f"{ENDPOINT_ALERTS}{self._quote(alert_id)}", context="Get alert details")
+
+    def get_identifier_alerts(self, identifier_id: str) -> dict:
+        """GET /firework/v2/assets/{asset_id}/alerts (Identifier ID as asset_id)."""
+        path = ENDPOINT_ASSET_ALERTS.format(asset_id=self._quote(identifier_id))
+        return self._call("get", path, context="Get alert details")
 
     def list_alert_channels(self, channel_type: Optional[str] = None) -> list:
         params = {"type": channel_type} if channel_type else None
@@ -808,26 +884,31 @@ class FlareManager:
         query: Optional[str] = None,
         max_records: int = 50,
     ) -> list:
-        """POST /entities/_list, paged with limit/offset in the request body."""
-        items: list = []
-        offset = 0
-        while len(items) < max_records:
-            limit = min(OFFSET_PAGE_SIZE, max_records - len(items))
-            body: dict = {"tenant_id": self.tenant_id, "limit": limit, "offset": offset}
-            if entity_type:
-                body["type"] = entity_type
-            if query:
-                body["query"] = query
-            data = self._call("post", ENDPOINT_ENTITIES_LIST, json=body, context="List entities")
-            page = self._extract_items(data)
-            items.extend(page)
-            if len(page) < limit:
-                break
-            offset += limit
-        return items[:max_records]
+        """POST /firework/v4/entities/global/_search with cursor paging."""
+        body: dict = {}
+        text = str(query or "").strip()
+        if text:
+            body["query"] = {"type": "query_string", "query_string": text}
+        filters: dict = {}
+        if entity_type:
+            filters["type"] = [str(entity_type).strip()]
+        if filters:
+            body["filters"] = filters
+        return self._paginate_cursor(
+            "post",
+            ENDPOINT_ENTITIES_LIST,
+            body=body,
+            max_records=max_records,
+            context="List entities",
+        )
 
     def get_entity(self, entity_id: str) -> dict:
-        return self._call("get", f"{ENDPOINT_ENTITIES}{self._quote(entity_id)}", context="Get entity details")
+        """GET /firework/v4/entities/{entity_id}."""
+        return self._call(
+            "get",
+            f"{ENDPOINT_ENTITIES}{self._quote(entity_id)}",
+            context="Get entity details",
+        )
 
     def list_entity_relations(
         self,
@@ -835,26 +916,17 @@ class FlareManager:
         relation_types: Optional[list] = None,
         max_records: int = 50,
     ) -> list:
-        """POST /entities/relations, paged with limit/offset in the request body."""
-        items: list = []
-        offset = 0
-        while len(items) < max_records:
-            limit = min(OFFSET_PAGE_SIZE, max_records - len(items))
-            body: dict = {
-                "entity_id": str(entity_id).strip(),
-                "tenant_id": self.tenant_id,
-                "limit": limit,
-                "offset": offset,
-            }
-            if relation_types:
-                body["relation_types"] = list(relation_types)
-            data = self._call("post", ENDPOINT_ENTITIES_RELATIONS, json=body, context="List entity relations")
-            page = self._extract_items(data)
-            items.extend(page)
-            if len(page) < limit:
-                break
-            offset += limit
-        return items[:max_records]
+        """POST /firework/v4/entities/{id}/relations with filters.types and cursor paging."""
+        types = [str(item).strip() for item in (relation_types or []) if str(item).strip()]
+        body: dict = {"filters": {"types": types}}
+        path = ENDPOINT_ENTITIES_RELATIONS.format(entity_id=self._quote(entity_id))
+        return self._paginate_cursor(
+            "post",
+            path,
+            body=body,
+            max_records=max_records,
+            context="List entity relations",
+        )
 
     def test_connection(self, validate_tenant: bool = True) -> bool:
         """Authenticate with the API key, then confirm the tenant is reachable.

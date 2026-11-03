@@ -17,23 +17,29 @@ def main() -> None:
     siemplify.LOGGER.info("----------------- Main - Param Init -----------------")
     status, result_value = EXECUTION_STATE_FAILED, False
     output_message = ""
-    alert_id = ""
+    identifier_id = ""
 
     try:
-        alert_id = siemplify.extract_action_param("Alert ID", is_mandatory=True, print_value=True)
+        identifier_id = siemplify.extract_action_param(
+            "Identifier ID", is_mandatory=True, print_value=True
+        )
         tenant_override = siemplify.extract_action_param("Tenant ID", print_value=True)
-        alert_id = require_non_empty(alert_id, "Alert ID")
+        identifier_id = require_non_empty(identifier_id, "Identifier ID")
 
         manager = build_manager(siemplify, tenant_override)
         siemplify.LOGGER.info("----------------- Main - Started -----------------")
 
-        alert = manager.get_alert(alert_id)
+        alert = manager.get_identifier_alerts(identifier_id)
         siemplify.result.add_result_json(alert)
-        output_message = f"Successfully retrieved details for Flare alert rule {alert_id}."
+        output_message = (
+            f"Successfully retrieved Flare alert rules for identifier {identifier_id}."
+        )
         result_value = True
         status = EXECUTION_STATE_COMPLETED
     except FlareNotFoundException:
-        output_message = f"The requested Flare alert rule was not found: {alert_id}."
+        output_message = (
+            f"The requested Flare identifier or alert rules were not found: {identifier_id}."
+        )
         status, result_value = EXECUTION_STATE_COMPLETED, False
     except Exception as exc:
         output_message = (

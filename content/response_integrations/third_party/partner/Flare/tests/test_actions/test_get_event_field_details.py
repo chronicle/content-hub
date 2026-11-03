@@ -10,7 +10,11 @@ from ..core.product import Flare
 
 
 class TestGetEventFieldDetails:
-    PARAMS = {"Event UID": "evt-1", "Field Path": "data.credentials"}
+    PARAMS = {
+        "Event UID": "listing/alphabet_market/testbench_listing_2026-10-20",
+        "Field Path": "associated_events",
+        "Max Records To Return": "20",
+    }
 
     @set_metadata(parameters=PARAMS, integration_config_file_path=CONFIG_PATH)
     def test_success(self, flare: Flare, action_output: MockActionOutput) -> None:
@@ -19,8 +23,12 @@ class TestGetEventFieldDetails:
         assert len(flare.history) == 1
         req = flare.last
         assert req.method == "GET"
-        assert req.path == "/events/v2/expand"
-        assert req.params == {"uid": "evt-1", "field_path": "data.credentials"}
+        assert req.path == "/firework/v4/events/_expand"
+        assert req.params == {
+            "uid": "listing/alphabet_market/testbench_listing_2026-10-20",
+            "field": "associated_events",
+            "size": 20,
+        }
         assert action_output.results.execution_state == ExecutionState.COMPLETED
         assert action_output.results.result_value is True
 
@@ -44,7 +52,7 @@ class TestGetEventFieldDetails:
 
     @set_metadata(parameters=PARAMS, integration_config_file_path=CONFIG_PATH)
     def test_not_found(self, flare: Flare, action_output: MockActionOutput) -> None:
-        flare.set_response("GET", r"^/events/v2/expand", {"error": "missing"}, 404)
+        flare.set_response("GET", r"^/firework/v4/events/_expand", {"error": "missing"}, 404)
 
         GetEventFieldDetails.main()
 

@@ -19,8 +19,10 @@ class TestListEntities:
         assert len(flare.history) == 1
         req = flare.last
         assert req.method == "POST"
-        assert req.path == "/entities/_list"
-        assert req.json == {"tenant_id": 42, "limit": 10, "offset": 0, "type": "threat_actor", "query": "Actor"}
+        assert req.path == "/firework/v4/entities/global/_search"
+        assert req.json["query"] == {"type": "query_string", "query_string": "Actor"}
+        assert req.json["filters"]["type"] == ["threat_actor"]
+        assert req.json["size"] == 10
         assert action_output.results.json_output.json_result["count"] == 1
         assert action_output.results.execution_state == ExecutionState.COMPLETED
         assert action_output.results.result_value is True

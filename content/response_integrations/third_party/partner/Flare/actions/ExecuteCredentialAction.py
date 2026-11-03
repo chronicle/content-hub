@@ -28,9 +28,15 @@ def main() -> None:
         siemplify.LOGGER.info("----------------- Main - Started -----------------")
 
         ids = split_csv_param(credential_ids)
-        response = manager.execute_credential_action(action_type, ids)
-        siemplify.result.add_result_json({"action": action_type, "credential_ids": ids, "response": response})
-        output_message = f"Successfully applied action '{action_type}' to {len(ids)} Flare credential(s)."
+        response, hashes = manager.execute_credential_action(action_type, ids)
+        siemplify.result.add_result_json({
+            "action": action_type,
+            "credential_hashes": hashes,
+            "response": response,
+        })
+        output_message = (
+            f"Successfully applied action '{action_type}' to {len(hashes)} Flare credential(s)."
+        )
         result_value = True
         status = EXECUTION_STATE_COMPLETED
     except Exception as exc:

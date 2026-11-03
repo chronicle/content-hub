@@ -19,9 +19,18 @@ from .constants import (
 )
 from .utils import flare_url_for_uid, safe_log
 
+_MARK_RE = re.compile(r"</?mark>", re.IGNORECASE)
+
 
 def _as_dict(value: Any) -> dict:
     return value if isinstance(value, dict) else {}
+
+
+def _nonempty_str(value: Any) -> str:
+    if value is None:
+        return ""
+    text = str(value).strip()
+    return text
 
 
 def _metadata(event: dict) -> dict:
@@ -32,9 +41,17 @@ def _data(event: dict) -> dict:
     return _as_dict(event.get("data"))
 
 
+def _tenant_meta(event: dict) -> dict:
+    """Tenant-scoped metadata from the Flare finding (top-level or nested)."""
+    top = _as_dict(event.get("tenant_metadata"))
+    if top:
+        return top
+    return _as_dict(_metadata(event).get("tenant"))
+
+
 def _severity(event: dict) -> str:
     meta = _metadata(event)
-    tenant = _as_dict(meta.get("tenant"))
+    tenant = _tenant_meta(event)
     data = _data(event)
     raw = (
         tenant.get("severity")
@@ -61,16 +78,19 @@ def _uid(event: dict) -> str:
 
 
 def _title(event: dict) -> str:
+    """Alert/event display name: prefer top-level title, then nested fallbacks."""
     meta = _metadata(event)
     data = _data(event)
     for candidate in (
-        meta.get("title"),
+        event.get("title"),
         data.get("title"),
         data.get("name"),
+        meta.get("title"),
         meta.get("name"),
     ):
-        if candidate:
-            return str(candidate).strip()
+        text = _nonempty_str(candidate)
+        if text:
+            return text
     source_type = _source_type(event)
     return TYPE_DISPLAY_NAME.get(source_type, "Flare Threat Exposure Finding")
 
@@ -100,10 +120,7 @@ def _unix_timestamp(event: dict, fallback_time: int) -> int:
         return fallback_time
     try:
         ts_str = ts_str.replace("Z", "+00:00")
-        if "." in ts_str:
-            dt = datetime.datetime.fromisoformat(ts_str)
-        else:
-            dt = datetime.datetime.fromisoformat(ts_str)
+        dt = datetime.datetime.fromisoformat(ts_str)
         return int(dt.timestamp() * 1000)
     except Exception:
         try:
@@ -183,6 +200,87 @@ def _safe_json(value: Any) -> str:
         return str(value)
 
 
+def _status(event: dict) -> str:
+    tenant = _tenant_meta(event)
+    if tenant.get("remediated_at"):
+        return "remediated"
+    if tenant.get("ignored_at"):
+        return "ignored"
+    return "open"
+
+
+def _strip_marks(text: str) -> str:
+    return _MARK_RE.sub("", text).strip()
+
+
+def _first_highlight_text(event: dict) -> str:
+    highlights = _as_dict(event.get("highlights"))
+    for key, value in highlights.items():
+        if str(key).endswith(".specchar"):
+            continue
+        if isinstance(value, list):
+            for item in value:
+                text = _strip_marks(_nonempty_str(item))
+                if text:
+                    return text
+        else:
+            text = _strip_marks(_nonempty_str(value))
+            if text:
+                return text
+    return ""
+
+
+def _description(event: dict) -> str:
+    data = _data(event)
+    for candidate in (
+        data.get("content"),
+        data.get("description"),
+        data.get("body"),
+        _first_highlight_text(event),
+    ):
+        text = _strip_marks(_nonempty_str(candidate))
+        if text:
+            return text
+    return ""
+
+
+def _actor_name(event: dict) -> str:
+    actor = _as_dict(_data(event).get("actor"))
+    return _nonempty_str(actor.get("name") or actor.get("id"))
+
+
+def _first_identifier(event: dict) -> tuple[str, str]:
+    for ident in _identifiers(event):
+        if not isinstance(ident, dict):
+            continue
+        ident_id = _nonempty_str(ident.get("id"))
+        ident_name = _nonempty_str(ident.get("name"))
+        if ident_id or ident_name:
+            return ident_id, ident_name
+    return "", ""
+
+
+def _classification_summary(event: dict) -> str:
+    classification = _as_dict(_data(event).get("classification"))
+    flags: list[str] = []
+    for group_name in ("classes", "types"):
+        group = _as_dict(classification.get(group_name))
+        for key, value in group.items():
+            if value is True:
+                flags.append(str(key))
+    return ", ".join(flags)
+
+
+def _set_if(payload: dict, key: str, value: Any) -> None:
+    text = _nonempty_str(value) if not isinstance(value, (int, float, bool)) else value
+    if isinstance(text, str):
+        if text:
+            payload[key] = text
+        return
+    if text is not None and text != "":
+        payload[key] = text
+
+
 def build_event_dict(
     event: dict,
     start_time: int,
@@ -197,6 +295,17 @@ def build_event_dict(
     uid = _uid(event)
     event_type = _source_type(event)
     severity = _severity(event)
+    meta = _metadata(event)
+    data = _data(event)
+    tenant = _tenant_meta(event)
+    victim = _as_dict(data.get("victim_information"))
+    source = _as_dict(data.get("source"))
+    context = _as_dict(data.get("context"))
+    ident_id, ident_name = _first_identifier(event)
+    actor = _actor_name(event)
+    description = _description(event)
+    tags = tenant.get("tags") if isinstance(tenant.get("tags"), list) else []
+
     payload = {
         "StartTime": start_time,
         "EndTime": end_time,
@@ -212,15 +321,57 @@ def build_event_dict(
         "DeviceEventClassID": event_type,
         "Severity": severity,
         "event_type": event_type,
+        "exposure_type": event_type,
+        "status": _status(event),
         "flare_url": _flare_url(event),
-        "estimated_created_at": _timestamp(event),
         "tenant_id": str(tenant_id if tenant_id not in (None, "") else ""),
         "details": _safe_json(event),
     }
+
+    _set_if(payload, "estimated_created_at", meta.get("estimated_created_at"))
+    _set_if(payload, "matched_at", meta.get("matched_at"))
+    # Prefer matched_at for the generic creation stamp used elsewhere.
+    if not payload.get("estimated_created_at") and not payload.get("matched_at"):
+        _set_if(payload, "estimated_created_at", _timestamp(event))
+
+    _set_if(payload, "description", description)
+    _set_if(payload, "source_name", source.get("name"))
+    _set_if(payload, "source_id", source.get("id"))
+    _set_if(payload, "category", context.get("category_name"))
+    if tags:
+        payload["tags"] = ", ".join(str(tag) for tag in tags if tag is not None)
+    _set_if(payload, "notes", tenant.get("notes"))
+
     host = _destination_host(event)
     if host:
         # Alert Grouping (Product Flare, Group By Entities) matches this field.
         payload["DestinationHostName"] = host
+    _set_if(payload, "identifier_id", ident_id)
+    _set_if(payload, "identifier_name", ident_name)
+    _set_if(payload, "DestinationUserName", data.get("identity_name"))
+    if actor:
+        payload["SourceUserName"] = actor
+        payload["ThreatActor"] = actor
+
+    _set_if(payload, "victim_name", victim.get("display_name") or victim.get("name"))
+    _set_if(payload, "victim_domain", victim.get("domain"))
+    _set_if(payload, "victim_os", victim.get("os"))
+    _set_if(payload, "victim_isp", victim.get("isp"))
+    _set_if(payload, "victim_location", victim.get("location"))
+    _set_if(payload, "victim_industry", victim.get("industry"))
+    _set_if(payload, "victim_country", victim.get("country"))
+
+    _set_if(payload, "url", data.get("url"))
+    _set_if(payload, "repository", data.get("repository"))
+    _set_if(payload, "sha", data.get("sha"))
+    if event_type in ("driller", "driller_source_code") or data.get("repository"):
+        _set_if(payload, "code_type", data.get("type"))
+    _set_if(payload, "price", data.get("price"))
+    _set_if(payload, "currency", data.get("currency"))
+    classification = _classification_summary(event)
+    if classification:
+        payload["classification"] = classification
+
     return payload
 
 
@@ -261,12 +412,13 @@ def create_alerts(
         alert_id = f"{tenant_key}:{finding_key}"
         severity = _severity(event)
         event_time = _unix_timestamp(event, current_time)
+        description = _description(event)
 
         alert = AlertInfo()
         alert.display_id = f"{VENDOR_NAME}:{finding_key}"
         alert.ticket_id = alert_id
         # Stable rule_generator so closed-case ticket lookup finds Flare alerts.
-        alert.rule_generator = VENDOR_NAME+"test-133"
+        alert.rule_generator = VENDOR_NAME
         alert.device_event_class_id = alert_id
         alert.name = _title(event)
         # Grouping key is the monitored hostname from identifiers[].name.
@@ -281,7 +433,8 @@ def create_alerts(
         alert.device_product = PRODUCT_NAME
         alert.environment = siemplify.context.connector_info.environment
         alert.description = (
-            f"1 Flare threat exposure finding of type {source_type}."
+            description
+            or f"1 Flare threat exposure finding of type {source_type}."
         )
         alert.case_tags = [VENDOR_NAME, source_type, display_type]
         alert.events = [build_event_dict(event, event_time, event_time, tenant_id)]

@@ -10,7 +10,7 @@ from ..core.product import Flare
 
 
 class TestGetEventAIInsights:
-    PARAMS = {"Event UID": "evt-1"}
+    PARAMS = {"Event UID": "leaked_credential/stealer_logs/d20e90d6c6e4db7526efff7ec8e4c4dc"}
 
     @set_metadata(parameters=PARAMS, integration_config_file_path=CONFIG_PATH)
     def test_success(self, flare: Flare, action_output: MockActionOutput) -> None:
@@ -19,8 +19,11 @@ class TestGetEventAIInsights:
         assert len(flare.history) == 1
         req = flare.last
         assert req.method == "GET"
-        assert req.path == "/events/ai-assistance"
-        assert req.params == {"uid": "evt-1"}
+        assert req.path == (
+            "/firework/v2/activities/leaked_credential/stealer_logs/"
+            "d20e90d6c6e4db7526efff7ec8e4c4dc/ai_assistance"
+        )
+        assert req.params is None or req.params == {}
         assert "summary" in action_output.results.json_output.json_result
         assert action_output.results.execution_state == ExecutionState.COMPLETED
         assert action_output.results.result_value is True
@@ -43,9 +46,25 @@ class TestGetEventAIInsights:
         assert flare.history == []
         assert action_output.results.execution_state == ExecutionState.FAILED
 
+    @set_metadata(
+        parameters={"Event UID": "not-a-valid-uid"},
+        integration_config_file_path=CONFIG_PATH,
+    )
+    def test_invalid_uid_shape(self, flare: Flare, action_output: MockActionOutput) -> None:
+        GetEventAIInsights.main()
+
+        assert flare.history == []
+        assert action_output.results.execution_state == ExecutionState.FAILED
+        assert "index/source/id" in action_output.results.output_message
+
     @set_metadata(parameters=PARAMS, integration_config_file_path=CONFIG_PATH)
     def test_not_found(self, flare: Flare, action_output: MockActionOutput) -> None:
-        flare.set_response("GET", r"^/events/ai-assistance", {"error": "missing"}, 404)
+        flare.set_response(
+            "GET",
+            r"^/firework/v2/activities/[^/]+/[^/]+/[^/]+/ai_assistance$",
+            {"error": "missing"},
+            404,
+        )
 
         GetEventAIInsights.main()
 

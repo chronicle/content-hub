@@ -87,3 +87,15 @@ class TestExecuteEventAction:
 
         assert flare.last.json["targets"] == [{"uid": "evt-1"}]
         assert flare.last.json["action"] == {"type": "unignore"}
+
+    @set_metadata(
+        parameters={"Action Type": "unremediate", "Event UIDs": "evt-9"},
+        integration_config_file_path=CONFIG_PATH,
+    )
+    def test_unremediate(self, flare: Flare, action_output: MockActionOutput) -> None:
+        ExecuteEventAction.main()
+
+        assert flare.last.json["action"] == {"type": "unremediate"}
+        assert flare.last.json["targets"] == [{"uid": "evt-9"}]
+        assert action_output.results.execution_state == ExecutionState.COMPLETED
+        assert action_output.results.result_value is True

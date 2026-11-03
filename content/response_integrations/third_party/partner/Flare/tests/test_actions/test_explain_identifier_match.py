@@ -10,7 +10,10 @@ from ..core.product import Flare
 
 
 class TestExplainIdentifierMatch:
-    PARAMS = {"Event UID": "evt-1", "Identifier ID": "100"}
+    PARAMS = {
+        "Event UID": "leaked_credential/stealer_logs/d20e90d6c6e4db7526efff7ec8e4c4dc",
+        "Identifier ID": "100",
+    }
 
     @set_metadata(parameters=PARAMS, integration_config_file_path=CONFIG_PATH)
     def test_success(self, flare: Flare, action_output: MockActionOutput) -> None:
@@ -19,8 +22,10 @@ class TestExplainIdentifierMatch:
         assert len(flare.history) == 1
         req = flare.last
         assert req.method == "GET"
-        assert req.path == "/events/explain-identifier"
-        assert req.params == {"uid": "evt-1", "identifier_id": "100"}
+        assert req.path == "/firework/v4/events/identifiers/100/_explain"
+        assert req.params == {
+            "event_uid": "leaked_credential/stealer_logs/d20e90d6c6e4db7526efff7ec8e4c4dc",
+        }
         assert action_output.results.execution_state == ExecutionState.COMPLETED
         assert action_output.results.result_value is True
 
@@ -44,7 +49,12 @@ class TestExplainIdentifierMatch:
 
     @set_metadata(parameters=PARAMS, integration_config_file_path=CONFIG_PATH)
     def test_not_found(self, flare: Flare, action_output: MockActionOutput) -> None:
-        flare.set_response("GET", r"^/events/explain-identifier", {"error": "missing"}, 404)
+        flare.set_response(
+            "GET",
+            r"^/firework/v4/events/identifiers/[^/]+/_explain$",
+            {"error": "missing"},
+            404,
+        )
 
         ExplainIdentifierMatch.main()
 

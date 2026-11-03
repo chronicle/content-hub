@@ -19,11 +19,18 @@ class TestExecuteCredentialAction:
         assert len(flare.history) == 1
         req = flare.last
         assert req.method == "POST"
-        assert req.path == "/events/credential-actions"
+        assert req.path == "/firework/v4/credentials/actions"
         assert req.json == {
             "action": {"type": "remediate"},
-            "credential_ids": ["cred-1", "cred-2"],
+            "targets": [
+                {"credential_hash": "cred-1"},
+                {"credential_hash": "cred-2"},
+            ],
         }
+        assert action_output.results.json_output.json_result["credential_hashes"] == [
+            "cred-1",
+            "cred-2",
+        ]
         assert action_output.results.execution_state == ExecutionState.COMPLETED
         assert action_output.results.result_value is True
 
@@ -63,5 +70,21 @@ class TestExecuteCredentialAction:
     def test_duplicate_ids_removed(self, flare: Flare, action_output: MockActionOutput) -> None:
         ExecuteCredentialAction.main()
 
-        assert flare.last.json["credential_ids"] == ["cred-1"]
+        assert flare.last.json["targets"] == [{"credential_hash": "cred-1"}]
         assert flare.last.json["action"] == {"type": "ignore"}
+
+    @set_metadata(
+        parameters={
+            "Action Type": "ignore",
+            "Credential IDs": "leaked_credential/2024_qa_testbench/717aa42f02a8bcfa53f8c1620c974afc",
+        },
+        integration_config_file_path=CONFIG_PATH,
+    )
+    def test_event_uid_normalized_to_hash(self, flare: Flare, action_output: MockActionOutput) -> None:
+        ExecuteCredentialAction.main()
+
+        assert flare.last.json == {
+            "action": {"type": "ignore"},
+            "targets": [{"credential_hash": "717aa42f02a8bcfa53f8c1620c974afc"}],
+        }
+        assert action_output.results.execution_state == ExecutionState.COMPLETED

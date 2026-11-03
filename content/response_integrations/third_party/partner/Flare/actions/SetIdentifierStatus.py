@@ -33,6 +33,7 @@ def main() -> None:
         siemplify.result.add_result_json({
             "identifier_id": identifier_id,
             "enabled": enabled_flag,
+            "is_disabled": not enabled_flag,
             "response": response,
         })
         state = "enabled" if enabled_flag else "disabled"

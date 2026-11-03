@@ -1,0 +1,148 @@
+"""Unit tests for Flare connector alert packaging / field mapping."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+from ..core.AlertPackager import (
+    _description,
+    _title,
+    build_event_dict,
+    create_alerts,
+)
+from ..core.constants import TYPE_DISPLAY_NAME, VENDOR_NAME
+
+MOCKS = Path(__file__).parent / "mocks" / "packaging_events.json"
+
+
+def _samples() -> list[dict]:
+    return json.loads(MOCKS.read_text())
+
+
+def _by_type(event_type: str) -> dict:
+    for event in _samples():
+        if event.get("event_type") == event_type:
+            return event
+    raise AssertionError(f"missing sample for {event_type}")
+
+
+def test_title_prefers_top_level_title() -> None:
+    event = {
+        "title": "  Explicit Top Title  ",
+        "metadata": {"type": "listing", "uid": "x"},
+        "data": {"title": "Nested Title"},
+    }
+    assert _title(event) == "Explicit Top Title"
+
+
+def test_title_falls_back_to_data_title_when_top_null() -> None:
+    event = _by_type("listing")
+    assert event.get("title") is None
+    assert _title(event) == event["data"]["title"]
+
+
+def test_title_falls_back_to_type_display_name() -> None:
+    event = _by_type("leaked_credential")
+    assert event.get("title") is None
+    assert not event.get("data", {}).get("title")
+    assert _title(event) == TYPE_DISPLAY_NAME["leaked_credential"]
+
+
+def test_driller_source_code_display_name() -> None:
+    assert TYPE_DISPLAY_NAME["driller_source_code"] == "Source code exposure"
+    assert _title(_by_type("driller_source_code")) == (
+        _by_type("driller_source_code")["data"]["title"]
+    )
+
+
+def test_build_event_dict_leaked_credential_fields() -> None:
+    event = _by_type("leaked_credential")
+    payload = build_event_dict(event, 1, 1, tenant_id=747671)
+
+    assert payload["product_log_id"] == event["metadata"]["uid"]
+    assert payload["Severity"] == "high"
+    assert payload["status"] == "open"
+    assert payload["event_type"] == "leaked_credential"
+    assert payload["exposure_type"] == "leaked_credential"
+    assert payload["DestinationUserName"] == event["data"]["identity_name"]
+    assert payload["source_name"] == event["data"]["source"]["name"]
+    assert payload["source_id"] == event["data"]["source"]["id"]
+    assert payload["DestinationHostName"] == event["identifiers"][0]["name"]
+    assert payload["identifier_id"] == str(event["identifiers"][0]["id"])
+    assert payload["tenant_id"] == "747671"
+    assert "password" not in payload
+
+
+def test_build_event_dict_listing_threat_fields() -> None:
+    event = _by_type("listing")
+    payload = build_event_dict(event, 1, 1, tenant_id=1)
+
+    assert payload["name"] == event["data"]["title"]
+    assert payload["ThreatActor"] == event["data"]["actor"]["name"]
+    assert payload["SourceUserName"] == event["data"]["actor"]["name"]
+    assert payload["url"] == event["data"]["url"]
+    assert payload["category"] == "Fraud"
+    assert payload["price"] == "1.0" or payload["price"] == 1.0
+    assert "is_carding" in payload["classification"]
+    assert payload["description"]
+
+
+def test_build_event_dict_driller_fields() -> None:
+    event = _by_type("driller_source_code")
+    payload = build_event_dict(event, 1, 1, tenant_id=1)
+
+    assert payload["repository"] == event["data"]["repository"]
+    assert payload["sha"] == event["data"]["sha"]
+    assert payload["code_type"] == "code"
+    assert payload["ThreatActor"] == event["data"]["actor"]["name"]
+    assert payload["url"] == event["data"]["url"]
+
+
+def test_build_event_dict_null_safe_missing_nests() -> None:
+    payload = build_event_dict({"metadata": {"uid": "a/b/c"}}, 1, 1)
+    assert payload["product_log_id"] == "a/b/c"
+    assert payload["status"] == "open"
+    assert "DestinationUserName" not in payload
+    assert "ThreatActor" not in payload
+
+
+def test_description_strips_highlight_marks() -> None:
+    event = {
+        "metadata": {},
+        "data": {},
+        "highlights": {
+            "main": ["Targets <mark>example.com</mark> today."],
+            "main.specchar": ["ignored"],
+        },
+    }
+    assert _description(event) == "Targets example.com today."
+
+
+def test_create_alerts_sets_name_and_description(monkeypatch) -> None:
+    from ..core import AlertPackager as packager_mod
+    import soar_sdk.SiemplifyConnectorsDataModel as connectors_dm
+
+    monkeypatch.setattr(packager_mod, "unix_now", lambda: 1_700_000_000_000)
+
+    class FakeAlertInfo:
+        def __init__(self) -> None:
+            self.extensions = {}
+            self.events = []
+            self.case_tags = []
+
+    monkeypatch.setattr(connectors_dm, "AlertInfo", FakeAlertInfo)
+
+    siemplify = SimpleNamespace(
+        context=SimpleNamespace(
+            connector_info=SimpleNamespace(environment="Default Environment")
+        )
+    )
+    event = _by_type("listing")
+    alerts = create_alerts([event], siemplify, tenant_id=99)
+    assert len(alerts) == 1
+    alert = alerts[0]
+    assert alert.name == event["data"]["title"]
+    assert alert.rule_generator == VENDOR_NAME
+    assert event["data"]["content"] in alert.description
+    assert alert.events[0]["ThreatActor"] == "Elan Sel'Sabagno"

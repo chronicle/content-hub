@@ -10,7 +10,7 @@ from ..core.product import Flare
 
 
 class TestGetEntityDetails:
-    PARAMS = {"Entity ID": "e-1"}
+    PARAMS = {"Entity ID": "03193cd1-a8bb-466f-ae27-c57f6fc2a343"}
 
     @set_metadata(parameters=PARAMS, integration_config_file_path=CONFIG_PATH)
     def test_success(self, flare: Flare, action_output: MockActionOutput) -> None:
@@ -19,7 +19,7 @@ class TestGetEntityDetails:
         assert len(flare.history) == 1
         req = flare.last
         assert req.method == "GET"
-        assert req.path == "/entities/e-1"
+        assert req.path == "/firework/v4/entities/03193cd1-a8bb-466f-ae27-c57f6fc2a343"
         assert action_output.results.json_output.json_result["name"] == "Actor X"
         assert action_output.results.execution_state == ExecutionState.COMPLETED
         assert action_output.results.result_value is True
@@ -44,7 +44,12 @@ class TestGetEntityDetails:
 
     @set_metadata(parameters=PARAMS, integration_config_file_path=CONFIG_PATH)
     def test_not_found(self, flare: Flare, action_output: MockActionOutput) -> None:
-        flare.set_response("GET", r"^/entities/e-1", {"error": "missing"}, 404)
+        flare.set_response(
+            "GET",
+            r"^/firework/v4/entities/03193cd1-a8bb-466f-ae27-c57f6fc2a343$",
+            {"error": "missing"},
+            404,
+        )
 
         GetEntityDetails.main()
 
