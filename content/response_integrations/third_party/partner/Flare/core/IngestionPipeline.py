@@ -287,19 +287,25 @@ class IngestionPipeline:
             state["last_next_token"] = from_token or ""
             if running_watermark and total_fetched:
                 state["last_processed_timestamp"] = running_watermark
-                self._log(
-                    "info",
-                    "Checkpoint watermark set to last event matched_at=%s.",
-                    running_watermark,
-                )
             state["initial_backfill_start"] = initial_backfill_start
-
-            if remaining is not None and total_fetched >= remaining:
-                break
 
             if not next_token:
                 state["last_next_token"] = ""
-                break
+
+            # One Flare page per connector run, same as the other Content Hub
+            # connectors. return_package sends this page once. The next
+            # scheduled run resumes from last_next_token.
+            break
+
+        # One line per feed run, not one per page of 10 events.
+        if total_fetched and running_watermark:
+            self._log(
+                "info",
+                "Fetched %s event(s); checkpoint watermark set to last event "
+                "matched_at=%s.",
+                total_fetched,
+                running_watermark,
+            )
 
         return findings, state, total_fetched, ingest_mode
 
@@ -332,26 +338,30 @@ class IngestionPipeline:
             channel = alert.get("alert_channel") or {}
             if not isinstance(channel, dict):
                 channel = {}
+            search_types = []
+            for type_name in alert.get("search_types") or []:
+                text = str(type_name or "").strip()
+                if text and text not in search_types:
+                    search_types.append(text)
+            risks = []
+            for risk in alert.get("risks") or []:
+                if risk in (None, ""):
+                    continue
+                if risk not in risks:
+                    risks.append(risk)
             bucket = selected.setdefault(
                 rule_key,
                 {
                     "identifier_id": identifier_id,
-                    "types": [],
-                    "severities": [],
                     "alert_id": alert_id,
                     "alert_name": alert.get("name"),
                     "alert_channel_id": channel.get("id"),
                     "alert_channel_name": channel.get("name"),
                     "alert_channel_type": channel.get("type"),
+                    "search_types": search_types,
+                    "risks": risks,
                 },
             )
-            for type_name in alert.get("search_types") or []:
-                text = str(type_name or "").strip()
-                if text and text not in bucket["types"]:
-                    bucket["types"].append(text)
-            for severity in risks_to_severities(alert.get("risks")):
-                if severity not in bucket["severities"]:
-                    bucket["severities"].append(severity)
         return selected, skipped_groups
 
     def _run_events(self, checkpoint: Optional[dict]) -> dict:
@@ -386,12 +396,19 @@ class IngestionPipeline:
         if not isinstance(feeds, dict):
             feeds = {}
 
+        # Same catalog expansion as Events mode. Empty connector filters become
+        # every severity and every source type, then those lists are sent on
+        # the identifier search. Alert search_types and risks are not filters.
+        self._resolve_filters()
         rules, skipped_groups = self._identifier_rules(self.flare.list_alert_rules())
         self._log(
             "info",
-            "Fetch mode Alerts: %s identifier rule(s); skipped %s group rule(s).",
+            "Fetch mode Alerts: %s identifier rule(s); skipped %s group rule(s). "
+            "Using connector filters severities=%s source_types=%s.",
             len(rules),
             skipped_groups,
+            list(self.severities),
+            list(self.source_types),
         )
 
         findings: list = []
@@ -408,8 +425,8 @@ class IngestionPipeline:
                     "fetch_mode": FETCH_MODE_ALERTS,
                     "identifier_id": identifier_id,
                     "alert_id": rule.get("alert_id"),
-                    "selected_severities": list(rule["severities"]),
-                    "selected_types": list(rule["types"]),
+                    "selected_severities": list(self.severities),
+                    "selected_types": list(self.source_types),
                 },
                 logger_instance=self.logger,
             )
@@ -419,8 +436,8 @@ class IngestionPipeline:
             feed_findings, feed_state, _fetched, _mode = self._drain_feed(
                 feed_state,
                 fetch_page,
-                severities=rule["severities"],
-                source_types=rule["types"],
+                severities=self.severities,
+                source_types=self.source_types,
                 remaining=remaining,
             )
             feeds[rule_key] = feed_state
@@ -430,6 +447,8 @@ class IngestionPipeline:
                 "alert_channel_id": rule.get("alert_channel_id"),
                 "alert_channel_name": rule.get("alert_channel_name"),
                 "alert_channel_type": rule.get("alert_channel_type"),
+                "search_types": list(rule.get("search_types") or []),
+                "risks": list(rule.get("risks") or []),
             }
             for event in feed_findings:
                 uid = _event_uid(event)
@@ -450,8 +469,8 @@ class IngestionPipeline:
             "fetched": len(findings),
             "findings": findings,
             "checkpoint": state,
-            "resolved_severities": [],
-            "resolved_source_types": [],
+            "resolved_severities": list(self.severities),
+            "resolved_source_types": list(self.source_types),
             "message": (
                 f"Fetched {len(findings)} Flare event(s) from "
                 f"{len(rules)} identifier alert rule(s)."

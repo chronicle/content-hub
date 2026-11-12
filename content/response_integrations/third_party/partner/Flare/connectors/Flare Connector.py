@@ -220,6 +220,7 @@ def main(is_test_run: bool):
             ).test_connection()
 
         total_fetched = 0
+        checkpoints_to_save = []
         for tenant_id in tenant_ids:
             flare = FlareManager(
                 api_key=flare_api_key,
@@ -265,8 +266,10 @@ def main(is_test_run: bool):
             )
 
             if not is_test_run:
-                save_checkpoint(
-                    siemplify, tenant_id, summary.get("checkpoint") or {}
+                # Saved only after return_package succeeds, so a rejected
+                # package is fetched again on the next run.
+                checkpoints_to_save.append(
+                    (tenant_id, summary.get("checkpoint") or {})
                 )
 
             if _truthy(auto_remediate) and not is_test_run:
@@ -298,8 +301,11 @@ def main(is_test_run: bool):
         # does not wrap with "Did you call build_result/end_script?".
         siemplify.LOGGER.error(format_user_facing_error(error))
         alerts = []
+        checkpoints_to_save = []
 
     siemplify.return_package(alerts)
+    for tenant_id, checkpoint in checkpoints_to_save:
+        save_checkpoint(siemplify, tenant_id, checkpoint)
 
 
 if __name__ == "__main__":

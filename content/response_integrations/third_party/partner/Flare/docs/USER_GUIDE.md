@@ -25,7 +25,7 @@ Run **Ping** after saving. Ping checks the API key and every configured tenant.
 
 ### Several tenants
 
-**Fetch Via Alerts** is a connector toggle. Off polls `POST /firework/v4/events/tenant/_search` and applies Severity Filter and Source Types Filter. On loads this tenant's alert rules from `GET /firework/v4/alerts/`, keeps rules whose `feed_definition.type` is `identifier`, and polls `POST /firework/v4/events/identifiers/{identifier_id}/_search` using `feed_definition.id`. The rule's `search_types` are sent as `filters.type` and its `risks` (`1` info through `5` critical) as `filters.severity`. Group-scoped rules are skipped. The tenant feed has no identifier id parameter, so it cannot apply one alert rule.
+**Fetch Via Alerts** is a connector toggle. Off polls `POST /firework/v4/events/tenant/_search`. On loads this tenant's alert rules from `GET /firework/v4/alerts/`, keeps rules whose `feed_definition.type` is `identifier`, and polls `POST /firework/v4/events/identifiers/{identifier_id}/_search` using only `feed_definition.id`. Severity Filter and Source Types Filter are sent as `filters.severity` and `filters.type` in both modes. Empty filters resolve to the same full severity and source-type lists in both modes. The rule's `search_types` and `risks` are copied onto the ingested event and are not used as API filters. Group-scoped rules are skipped.
 
 The connector can ingest all configured tenants. Each action runs against one tenant:
 

@@ -157,6 +157,8 @@ def test_build_event_dict_includes_alert_rule_fields() -> None:
         "alert_channel_id": 218400,
         "alert_channel_name": "Metron<>Flare",
         "alert_channel_type": "jira",
+        "search_types": ["blog_post", "bot", "leak"],
+        "risks": [2, 3, 4, 5],
     }
     payload = build_event_dict(event, 1, 1, tenant_id=1)
 
@@ -165,4 +167,6 @@ def test_build_event_dict_includes_alert_rule_fields() -> None:
     assert payload["alert_channel_id"] == 218400
     assert payload["alert_channel_name"] == "Metron<>Flare"
     assert payload["alert_channel_type"] == "jira"
+    assert payload["search_types"] == "blog_post, bot, leak"
+    assert payload["risks"] == "2, 3, 4, 5"
     assert "_flare_alert_rule" not in payload["details"]

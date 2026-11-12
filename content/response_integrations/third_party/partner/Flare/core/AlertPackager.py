@@ -271,6 +271,18 @@ def _classification_summary(event: dict) -> str:
     return ", ".join(flags)
 
 
+def _csv_field(values: Any) -> str:
+    """Join an alert-rule list into one SOAR event field."""
+    if not isinstance(values, (list, tuple)):
+        return ""
+    parts = []
+    for value in values:
+        text = _nonempty_str(value)
+        if text and text not in parts:
+            parts.append(text)
+    return ", ".join(parts)
+
+
 def _set_if(payload: dict, key: str, value: Any) -> None:
     text = _nonempty_str(value) if not isinstance(value, (int, float, bool)) else value
     if isinstance(text, str):
@@ -340,6 +352,8 @@ def build_event_dict(
     _set_if(payload, "alert_channel_id", alert_rule.get("alert_channel_id"))
     _set_if(payload, "alert_channel_name", alert_rule.get("alert_channel_name"))
     _set_if(payload, "alert_channel_type", alert_rule.get("alert_channel_type"))
+    _set_if(payload, "search_types", _csv_field(alert_rule.get("search_types")))
+    _set_if(payload, "risks", _csv_field(alert_rule.get("risks")))
 
     _set_if(payload, "estimated_created_at", meta.get("estimated_created_at"))
     _set_if(payload, "matched_at", meta.get("matched_at"))
@@ -431,7 +445,7 @@ def create_alerts(
         alert.display_id = f"{VENDOR_NAME}:{finding_key}"
         alert.ticket_id = alert_id
         # Stable rule_generator so closed-case ticket lookup finds Flare alerts.
-        alert.rule_generator = VENDOR_NAME+'test-24'
+        alert.rule_generator = VENDOR_NAME+'-test-32'
         alert.device_event_class_id = alert_id
         alert.name = _title(event)
         # Grouping key is the monitored hostname from identifiers[].name.
