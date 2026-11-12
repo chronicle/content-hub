@@ -305,6 +305,12 @@ def build_event_dict(
     actor = _actor_name(event)
     description = _description(event)
     tags = tenant.get("tags") if isinstance(tenant.get("tags"), list) else []
+    alert_rule = event.get("_flare_alert_rule")
+    if not isinstance(alert_rule, dict):
+        alert_rule = {}
+    event_for_details = {
+        key: value for key, value in event.items() if key != "_flare_alert_rule"
+    }
 
     payload = {
         "StartTime": start_time,
@@ -325,8 +331,15 @@ def build_event_dict(
         "status": _status(event),
         "flare_url": _flare_url(event),
         "tenant_id": str(tenant_id if tenant_id not in (None, "") else ""),
-        "details": _safe_json(event),
+        "details": _safe_json(event_for_details),
     }
+
+    # Present only when the connector fetched this event from an alert rule.
+    _set_if(payload, "alert_id", alert_rule.get("alert_id"))
+    _set_if(payload, "alert_name", alert_rule.get("alert_name"))
+    _set_if(payload, "alert_channel_id", alert_rule.get("alert_channel_id"))
+    _set_if(payload, "alert_channel_name", alert_rule.get("alert_channel_name"))
+    _set_if(payload, "alert_channel_type", alert_rule.get("alert_channel_type"))
 
     _set_if(payload, "estimated_created_at", meta.get("estimated_created_at"))
     _set_if(payload, "matched_at", meta.get("matched_at"))
@@ -418,7 +431,7 @@ def create_alerts(
         alert.display_id = f"{VENDOR_NAME}:{finding_key}"
         alert.ticket_id = alert_id
         # Stable rule_generator so closed-case ticket lookup finds Flare alerts.
-        alert.rule_generator = VENDOR_NAME
+        alert.rule_generator = VENDOR_NAME+'test-24'
         alert.device_event_class_id = alert_id
         alert.name = _title(event)
         # Grouping key is the monitored hostname from identifiers[].name.

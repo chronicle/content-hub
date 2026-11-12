@@ -2,14 +2,17 @@ from __future__ import annotations
 
 import pytest
 
-from ..core.exceptions import FlareValidationException
+from ..core.exceptions import FlareBadRequestException, FlareValidationException
 from ..core.utils import (
+    extract_flare_error_message,
+    format_user_facing_error,
     parse_bool,
     parse_max_records,
     parse_optional_iso_date,
     require_non_empty,
     resolve_action_tenant,
 )
+from .core.product import FakeResponse
 
 
 class TestResolveActionTenant:
@@ -60,3 +63,28 @@ class TestInputParsers:
         assert parse_optional_iso_date("2026-01-01T05:30:00+05:30", "D") == "2026-01-01T00:00:00Z"
         with pytest.raises(FlareValidationException):
             parse_optional_iso_date("yesterday", "D")
+
+
+class TestFlareApiErrorSurfacing:
+    def test_extract_error_message_and_code(self) -> None:
+        resp = FakeResponse(
+            {
+                "error": {
+                    "code": "AiAssistanceError.UNSUPPORTED_ACTIVITY_TYPE",
+                    "message": "This activity type is not yet supported by the AI Assistant",
+                    "data": None,
+                }
+            },
+            400,
+        )
+        assert extract_flare_error_message(resp) == (
+            "This activity type is not yet supported by the AI Assistant "
+            "(AiAssistanceError.UNSUPPORTED_ACTIVITY_TYPE)"
+        )
+
+    def test_format_prefers_exception_text(self) -> None:
+        exc = FlareBadRequestException(
+            "This activity type is not yet supported by the AI Assistant "
+            "(AiAssistanceError.UNSUPPORTED_ACTIVITY_TYPE)"
+        )
+        assert "UNSUPPORTED_ACTIVITY_TYPE" in format_user_facing_error(exc)

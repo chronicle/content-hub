@@ -36,6 +36,7 @@ REMEDIATION_PROPERTY_KEY = "flare_remediation_state"
 
 # Flare API endpoints
 ENDPOINT_EVENTS_SEARCH = "/firework/v4/events/tenant/_search"
+ENDPOINT_IDENTIFIER_FEED = "/firework/v4/events/identifiers/{identifier_id}/_search"
 ENDPOINT_EVENTS_DETAIL = "/firework/v4/events/"
 ENDPOINT_EVENT_ACTIONS = "/firework/v4/events/actions"
 ENDPOINT_FILTER_SEVERITIES = "/firework/v4/events/filters/severities"
@@ -71,6 +72,17 @@ EVENT_FIELD_EXPAND_OPTIONS = (
     "secrets",
     "secret_types",
 )
+IDENTIFIER_TYPE_OPTIONS = (
+    "bin",
+    "ip",
+    "keyword",
+    "azure_tenant",
+    "domain",
+    "search_query",
+    "github_repository",
+    "secret",
+    "identity",
+)
 MAX_EVENT_ACTION_TARGETS = 10
 DEFAULT_MAX_RECORDS = 50
 HARD_MAX_RECORDS = 1000
@@ -88,8 +100,18 @@ DEFAULT_SDK_HTTP_TIMEOUT = (10, 60)
 MAX_BACKFILL_RANGE_DAYS = 180
 MAX_FLARE_PAGE_SIZE = 10
 # Package / integration release version (keep defs in sync).
-INTEGRATION_VERSION = 2.9
+INTEGRATION_VERSION = 2.13
 SEVERITY_OPTIONS = ("info", "low", "medium", "high", "critical")
+# Alert rule risks[] on GET /firework/v4/alerts/ (1 = info … 5 = critical).
+RISK_ID_TO_SEVERITY = {
+    1: "info",
+    2: "low",
+    3: "medium",
+    4: "high",
+    5: "critical",
+}
+FETCH_MODE_EVENTS = "events"
+FETCH_MODE_ALERTS = "alerts"
 SEVERITY_TO_ALERT_PRIORITY = {
     "critical": 100,
     "high": 80,

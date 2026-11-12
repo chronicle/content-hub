@@ -36,6 +36,28 @@ class TestGetEventAIInsights:
         assert action_output.results.execution_state == ExecutionState.FAILED
         assert action_output.results.result_value is False
 
+    @set_metadata(parameters=PARAMS, integration_config_file_path=CONFIG_PATH)
+    def test_flare_api_error_message_is_surfaced(self, flare: Flare, action_output: MockActionOutput) -> None:
+        flare.set_response(
+            "GET",
+            r"^/firework/v2/activities/[^/]+/[^/]+/[^/]+/ai_assistance$",
+            {
+                "error": {
+                    "code": "AiAssistanceError.UNSUPPORTED_ACTIVITY_TYPE",
+                    "message": "This activity type is not yet supported by the AI Assistant",
+                    "data": None,
+                }
+            },
+            400,
+        )
+
+        GetEventAIInsights.main()
+
+        assert action_output.results.execution_state == ExecutionState.FAILED
+        assert action_output.results.result_value is False
+        assert "not yet supported by the AI Assistant" in action_output.results.output_message
+        assert "AiAssistanceError.UNSUPPORTED_ACTIVITY_TYPE" in action_output.results.output_message
+
     @set_metadata(
         parameters={"Event UID": " "},
         integration_config_file_path=CONFIG_PATH,

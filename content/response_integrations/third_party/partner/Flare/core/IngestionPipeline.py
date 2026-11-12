@@ -8,7 +8,13 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
-from .constants import DEFAULT_FLARE_PAGE_SIZE
+from .constants import (
+    DEFAULT_FLARE_PAGE_SIZE,
+    FETCH_MODE_ALERTS,
+    FETCH_MODE_EVENTS,
+    RISK_ID_TO_SEVERITY,
+)
+from .exceptions import FlareValidationException
 from .utils import (
     default_backfill_start,
     format_flare_timestamp,
@@ -23,6 +29,37 @@ from .utils import (
 
 def _info(log, msg: str, *args) -> None:
     safe_log(log, "info", msg, *args)
+
+
+def normalize_fetch_mode(value: str) -> str:
+    """Map the connector dropdown to ``events`` or ``alerts``."""
+    text = str(value or "").strip().lower()
+    if text in ("", "events", "event", "fetch via events"):
+        return FETCH_MODE_EVENTS
+    if text in ("alerts", "alert", "fetch via alerts"):
+        return FETCH_MODE_ALERTS
+    raise FlareValidationException("Fetch Mode must be 'Events' or 'Alerts'.")
+
+
+def risks_to_severities(risks) -> list:
+    """Map alert rule risk ids (1-5) to Flare severity names, order preserved."""
+    severities = []
+    for risk in risks or []:
+        try:
+            key = int(risk)
+        except (TypeError, ValueError):
+            continue
+        name = RISK_ID_TO_SEVERITY.get(key)
+        if name and name not in severities:
+            severities.append(name)
+    return severities
+
+
+def _event_uid(event: dict) -> str:
+    meta = event.get("metadata") if isinstance(event, dict) else None
+    if isinstance(meta, dict) and meta.get("uid"):
+        return str(meta.get("uid"))
+    return ""
 
 logger = logging.getLogger(__name__)
 
@@ -97,10 +134,12 @@ class IngestionPipeline:
         ingest_full_event: bool = True,
         backfill_range_days: str = "0",
         max_events: Optional[int] = None,
+        fetch_mode: str = FETCH_MODE_EVENTS,
         logger_instance=None,
     ) -> None:
         self.flare = flare_manager
         self.tenant_id = int(tenant_id or 0)
+        self.fetch_mode = normalize_fetch_mode(fetch_mode)
         # Keep raw user input; resolve against Flare catalogs in run().
         self.severity_filter_raw = severity_filter
         self.source_types_filter_raw = source_types_filter
@@ -166,17 +205,16 @@ class IngestionPipeline:
                 prepared.append(event)
         return prepared
 
-    def run(self, checkpoint: Optional[dict] = None) -> dict:
-        """Fetch pages until exhausted or max_events; return findings + checkpoint."""
-        self._resolve_filters()
-
-        state = reconcile_checkpoint(
-            dict(checkpoint or {}),
-            self.backfill_range_days,
-            config_snapshot=self._config_snapshot(),
-            logger_instance=self.logger,
-        )
-
+    def _drain_feed(
+        self,
+        state: dict,
+        fetch_page,
+        *,
+        severities: Optional[list],
+        source_types: Optional[list],
+        remaining: Optional[int],
+    ) -> tuple:
+        """Page one feed until it ends or ``remaining`` events are collected."""
         from_token = state.get("last_next_token") or None
         if isinstance(from_token, str) and not from_token.strip():
             from_token = None
@@ -200,6 +238,8 @@ class IngestionPipeline:
         findings: list = []
 
         while True:
+            if remaining is not None and total_fetched >= remaining:
+                break
             if running_watermark and not from_token:
                 start_date = running_watermark
                 start_date_op = "gt"
@@ -207,11 +247,11 @@ class IngestionPipeline:
                 start_date = initial_backfill_start
                 start_date_op = "gte"
 
-            result = self.flare.fetch_events_page(
+            result = fetch_page(
                 from_token=from_token,
                 size=DEFAULT_FLARE_PAGE_SIZE,
-                severities=self.severities or None,
-                source_types=self.source_types or None,
+                severities=severities or None,
+                source_types=source_types or None,
                 start_date=start_date,
                 start_date_op=start_date_op,
             )
@@ -226,11 +266,11 @@ class IngestionPipeline:
                     state["last_processed_timestamp"] = running_watermark
                 break
 
-            if self.max_events is not None:
-                remaining = max(0, self.max_events - total_fetched)
-                if remaining <= 0:
+            if remaining is not None:
+                room = max(0, remaining - total_fetched)
+                if room <= 0:
                     break
-                items = items[:remaining]
+                items = items[:room]
 
             findings.extend(self._prepare_events(items))
             total_fetched += len(items)
@@ -254,13 +294,81 @@ class IngestionPipeline:
                 )
             state["initial_backfill_start"] = initial_backfill_start
 
-            if self.max_events is not None and total_fetched >= self.max_events:
+            if remaining is not None and total_fetched >= remaining:
                 break
 
             if not next_token:
                 state["last_next_token"] = ""
                 break
 
+        return findings, state, total_fetched, ingest_mode
+
+    def _identifier_rules(self, alerts: list) -> tuple:
+        """Keep identifier-scoped rules for this tenant. Group rules are skipped."""
+        selected: dict = {}
+        skipped_groups = 0
+        for alert in alerts or []:
+            if not isinstance(alert, dict):
+                continue
+            alert_tenant = alert.get("tenant_id")
+            if alert_tenant not in (None, "") and int(alert_tenant) != self.tenant_id:
+                continue
+            feed = alert.get("feed_definition") or {}
+            if not isinstance(feed, dict):
+                continue
+            feed_type = str(feed.get("type") or "").strip().lower()
+            if feed_type == "group":
+                skipped_groups += 1
+                continue
+            if feed_type != "identifier" or feed.get("id") in (None, ""):
+                continue
+            identifier_id = str(feed.get("id")).strip()
+            alert_id = alert.get("id")
+            rule_key = (
+                str(alert_id).strip()
+                if alert_id not in (None, "")
+                else identifier_id
+            )
+            channel = alert.get("alert_channel") or {}
+            if not isinstance(channel, dict):
+                channel = {}
+            bucket = selected.setdefault(
+                rule_key,
+                {
+                    "identifier_id": identifier_id,
+                    "types": [],
+                    "severities": [],
+                    "alert_id": alert_id,
+                    "alert_name": alert.get("name"),
+                    "alert_channel_id": channel.get("id"),
+                    "alert_channel_name": channel.get("name"),
+                    "alert_channel_type": channel.get("type"),
+                },
+            )
+            for type_name in alert.get("search_types") or []:
+                text = str(type_name or "").strip()
+                if text and text not in bucket["types"]:
+                    bucket["types"].append(text)
+            for severity in risks_to_severities(alert.get("risks")):
+                if severity not in bucket["severities"]:
+                    bucket["severities"].append(severity)
+        return selected, skipped_groups
+
+    def _run_events(self, checkpoint: Optional[dict]) -> dict:
+        self._resolve_filters()
+        state = reconcile_checkpoint(
+            dict(checkpoint or {}),
+            self.backfill_range_days,
+            config_snapshot=self._config_snapshot(),
+            logger_instance=self.logger,
+        )
+        findings, state, total_fetched, ingest_mode = self._drain_feed(
+            state,
+            self.flare.fetch_events_page,
+            severities=self.severities,
+            source_types=self.source_types,
+            remaining=self.max_events,
+        )
         return {
             "ingest_mode": ingest_mode,
             "fetched": total_fetched,
@@ -268,7 +376,90 @@ class IngestionPipeline:
             "checkpoint": state,
             "resolved_severities": list(self.severities),
             "resolved_source_types": list(self.source_types),
+            "message": f"Fetched {total_fetched} Flare event(s) ({ingest_mode}).",
+        }
+
+    def _run_alerts(self, checkpoint: Optional[dict]) -> dict:
+        """List tenant alert rules, then search each identifier's event feed."""
+        state = dict(checkpoint or {})
+        feeds = state.get("alert_feeds")
+        if not isinstance(feeds, dict):
+            feeds = {}
+
+        rules, skipped_groups = self._identifier_rules(self.flare.list_alert_rules())
+        self._log(
+            "info",
+            "Fetch mode Alerts: %s identifier rule(s); skipped %s group rule(s).",
+            len(rules),
+            skipped_groups,
+        )
+
+        findings: list = []
+        seen: set = set()
+        remaining = self.max_events
+        for rule_key, rule in rules.items():
+            if remaining is not None and remaining <= 0:
+                break
+            identifier_id = rule["identifier_id"]
+            feed_state = reconcile_checkpoint(
+                dict(feeds.get(rule_key) or {}),
+                self.backfill_range_days,
+                config_snapshot={
+                    "fetch_mode": FETCH_MODE_ALERTS,
+                    "identifier_id": identifier_id,
+                    "alert_id": rule.get("alert_id"),
+                    "selected_severities": list(rule["severities"]),
+                    "selected_types": list(rule["types"]),
+                },
+                logger_instance=self.logger,
+            )
+            def fetch_page(_identifier_id=identifier_id, **kwargs):
+                return self.flare.fetch_identifier_events_page(_identifier_id, **kwargs)
+
+            feed_findings, feed_state, _fetched, _mode = self._drain_feed(
+                feed_state,
+                fetch_page,
+                severities=rule["severities"],
+                source_types=rule["types"],
+                remaining=remaining,
+            )
+            feeds[rule_key] = feed_state
+            stamp = {
+                "alert_id": rule.get("alert_id"),
+                "alert_name": rule.get("alert_name"),
+                "alert_channel_id": rule.get("alert_channel_id"),
+                "alert_channel_name": rule.get("alert_channel_name"),
+                "alert_channel_type": rule.get("alert_channel_type"),
+            }
+            for event in feed_findings:
+                uid = _event_uid(event)
+                if uid and uid in seen:
+                    continue
+                if uid:
+                    seen.add(uid)
+                if isinstance(event, dict):
+                    event["_flare_alert_rule"] = stamp
+                findings.append(event)
+            if remaining is not None:
+                remaining = self.max_events - len(findings)
+
+        state["alert_feeds"] = feeds
+        state["fetch_mode"] = FETCH_MODE_ALERTS
+        return {
+            "ingest_mode": FETCH_MODE_ALERTS,
+            "fetched": len(findings),
+            "findings": findings,
+            "checkpoint": state,
+            "resolved_severities": [],
+            "resolved_source_types": [],
             "message": (
-                f"Fetched {total_fetched} Flare event(s) ({ingest_mode})."
+                f"Fetched {len(findings)} Flare event(s) from "
+                f"{len(rules)} identifier alert rule(s)."
             ),
         }
+
+    def run(self, checkpoint: Optional[dict] = None) -> dict:
+        """Fetch pages until exhausted or max_events; return findings + checkpoint."""
+        if self.fetch_mode == FETCH_MODE_ALERTS:
+            return self._run_alerts(checkpoint)
+        return self._run_events(checkpoint)

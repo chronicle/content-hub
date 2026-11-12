@@ -177,6 +177,9 @@ def main(is_test_run: bool):
     source_types_filter = siemplify.extract_connector_param(
         param_name="Source Types Filter", default_value=""
     )
+    fetch_via_alerts = siemplify.extract_connector_param(
+        param_name="Fetch Via Alerts", default_value="false"
+    )
     ingest_full = siemplify.extract_connector_param(
         param_name="Ingest Full Event", default_value="true"
     )
@@ -236,6 +239,7 @@ def main(is_test_run: bool):
                 ingest_full_event=_truthy(ingest_full),
                 backfill_range_days=str(backfill_range_days or "0"),
                 max_events=5 if is_test_run else None,
+                fetch_mode="Alerts" if _truthy(fetch_via_alerts) else "Events",
                 logger_instance=siemplify.LOGGER,
             )
             summary = pipeline.run(checkpoint=checkpoint)

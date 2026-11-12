@@ -38,6 +38,7 @@ from .constants import (
     ENDPOINT_EVENTS_EXPAND,
     ENDPOINT_EVENTS_EXPLAIN_IDENTIFIER,
     ENDPOINT_EVENTS_SEARCH,
+    ENDPOINT_IDENTIFIER_FEED,
     ENDPOINT_EVENTS_TENANT_METADATA,
     ENDPOINT_FILTER_SEVERITIES,
     ENDPOINT_FILTER_TYPES,
@@ -52,6 +53,7 @@ from .constants import (
     FLARE_RATE_LIMIT_RETRY_WAIT_SECONDS,
     FLARE_SEARCH_REQUESTS_PER_SECOND,
     FORBIDDEN,
+    HARD_MAX_RECORDS,
     MAX_EVENT_ACTION_TARGETS,
     MAX_FLARE_PAGE_SIZE,
     MSG_BAD_REQUEST,
@@ -80,6 +82,7 @@ from .exceptions import (
 from .utils import (
     cap_page_size,
     extract_filter_options,
+    extract_flare_error_message,
     format_user_facing_error,
     safe_log,
 )
@@ -238,23 +241,24 @@ class FlareManager:
         safe_log(self.logger, level, msg, *args)
 
     def _raise_for_status(self, response, context: str = "Flare API request") -> None:
-        """Raise a short operator-facing error (no raw payload logging)."""
+        """Raise a short operator-facing error, preferring Flare API error.message/code."""
         status = response.status_code
         if 200 <= status < 300:
             return
+        api_message = extract_flare_error_message(response)
         if status == BAD_REQUEST:
-            raise FlareBadRequestException(MSG_BAD_REQUEST)
+            raise FlareBadRequestException(api_message or MSG_BAD_REQUEST)
         if status == UNAUTHORIZED:
-            raise FlareUnauthorizedException(MSG_UNAUTHORIZED)
+            raise FlareUnauthorizedException(api_message or MSG_UNAUTHORIZED)
         if status == FORBIDDEN:
-            raise FlareForbiddenException(MSG_FORBIDDEN)
+            raise FlareForbiddenException(api_message or MSG_FORBIDDEN)
         if status == NOT_FOUND:
-            raise FlareNotFoundException(MSG_NOT_FOUND)
+            raise FlareNotFoundException(api_message or MSG_NOT_FOUND)
         if status == TOO_MANY_REQUESTS:
-            raise FlareRateLimitException(MSG_RATE_LIMIT)
+            raise FlareRateLimitException(api_message or MSG_RATE_LIMIT)
         if status >= SERVER_ERROR:
-            raise FlareException(MSG_SERVER_ERROR)
-        raise FlareException(f"{context} failed. Please try again.")
+            raise FlareException(api_message or MSG_SERVER_ERROR)
+        raise FlareException(api_message or f"{context} failed. Please try again.")
 
     def _refresh_token(self) -> None:
         self.client.generate_token()
@@ -393,8 +397,9 @@ class FlareManager:
 
     # --- Events ---
 
-    def fetch_events_page(
-        self,
+    @staticmethod
+    def _feed_search_body(
+        *,
         from_token: Optional[str] = None,
         size: int = 10,
         severities: Optional[list] = None,
@@ -412,15 +417,73 @@ class FlareManager:
         if start_date:
             filters["matched_at"] = {start_date_op: start_date}
         if severities:
-            filters["severity"] = severities
+            filters["severity"] = list(severities)
         if source_types:
-            filters["type"] = source_types
+            filters["type"] = list(source_types)
         if filters:
             search_body["filters"] = filters
+        return search_body
 
+    def fetch_events_page(
+        self,
+        from_token: Optional[str] = None,
+        size: int = 10,
+        severities: Optional[list] = None,
+        source_types: Optional[list] = None,
+        start_date: Optional[str] = None,
+        start_date_op: str = "gt",
+    ) -> dict:
+        search_body = self._feed_search_body(
+            from_token=from_token,
+            size=size,
+            severities=severities,
+            source_types=source_types,
+            start_date=start_date,
+            start_date_op=start_date_op,
+        )
         resp = self._request_with_auth_retry("post", ENDPOINT_EVENTS_SEARCH, json=search_body)
         self._raise_for_status(resp, "Event search")
         return resp.json()
+
+    def fetch_identifier_events_page(
+        self,
+        identifier_id,
+        from_token: Optional[str] = None,
+        size: int = 10,
+        severities: Optional[list] = None,
+        source_types: Optional[list] = None,
+        start_date: Optional[str] = None,
+        start_date_op: str = "gt",
+    ) -> dict:
+        """POST /firework/v4/events/identifiers/{identifier_id}/_search."""
+        search_body = self._feed_search_body(
+            from_token=from_token,
+            size=size,
+            severities=severities,
+            source_types=source_types,
+            start_date=start_date,
+            start_date_op=start_date_op,
+        )
+        path = ENDPOINT_IDENTIFIER_FEED.format(identifier_id=self._quote(identifier_id))
+        resp = self._request_with_auth_retry("post", path, json=search_body)
+        self._raise_for_status(resp, "Identifier event search")
+        return resp.json()
+
+    def list_alert_rules(self) -> list:
+        """GET /firework/v4/alerts/ with the response ``next`` cursor sent back as ``from``."""
+        items: list = []
+        cursor: Optional[str] = None
+        while len(items) < HARD_MAX_RECORDS:
+            params: dict = {"size": MAX_FLARE_PAGE_SIZE, "order_type": "asc"}
+            if cursor:
+                params["from"] = cursor
+            data = self._call("get", ENDPOINT_ALERTS, params=params, context="List alert rules")
+            page = self._extract_items(data)
+            items.extend(page)
+            cursor = data.get("next") if isinstance(data, dict) else None
+            if not cursor or not page:
+                break
+        return items[:HARD_MAX_RECORDS]
 
     def enrich_event(self, event: dict) -> dict:
         """Merge full event detail onto the search-result event."""
@@ -825,16 +888,46 @@ class FlareManager:
 
     def list_identifiers(
         self,
-        identifier_type: Optional[str] = None,
-        status: Optional[str] = None,
+        identifier_types: Optional[list] = None,
+        is_disabled: Optional[bool] = None,
         max_records: int = 50,
     ) -> list:
-        return self._paginate_offset(
-            ENDPOINT_IDENTIFIERS,
-            params={"type": identifier_type, "status": status},
-            max_records=max_records,
-            context="List identifiers",
-        )
+        """GET /firework/v4/identifiers/ with size/from cursor paging.
+
+        Query params match the Flare API: ``size``, ``order_by=id``, optional
+        ``is_disabled`` and repeated ``types`` values
+        (``types=domain&types=secret``).
+        """
+        page_size_cap = 100  # Flare OpenAPI maximum for this endpoint
+        type_values = [
+            str(item).strip()
+            for item in (identifier_types or [])
+            if str(item).strip()
+        ]
+        items: list = []
+        cursor: Optional[str] = None
+        while len(items) < max_records:
+            size = min(page_size_cap, max_records - len(items))
+            params: dict = {"size": size, "order_by": "id"}
+            if is_disabled is not None:
+                params["is_disabled"] = bool(is_disabled)
+            if type_values:
+                # requests expands a list into repeated query params.
+                params["types"] = type_values
+            if cursor:
+                params["from"] = cursor
+            data = self._call(
+                "get",
+                ENDPOINT_IDENTIFIERS,
+                params=params,
+                context="List identifiers",
+            )
+            page = self._extract_items(data)
+            items.extend(page)
+            cursor = data.get("next") if isinstance(data, dict) else None
+            if not cursor or not page:
+                break
+        return items[:max_records]
 
     def get_identifier(self, identifier_id: str) -> dict:
         return self._call(

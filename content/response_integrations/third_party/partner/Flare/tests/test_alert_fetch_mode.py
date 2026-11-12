@@ -1,0 +1,129 @@
+from __future__ import annotations
+
+from ..core.FlareManager import FlareManager
+from ..core.IngestionPipeline import IngestionPipeline, normalize_fetch_mode, risks_to_severities
+from .core.product import Flare
+
+
+class _StubFlare:
+    def __init__(self, alerts: list, pages: dict) -> None:
+        self.alerts = alerts
+        self.pages = pages
+        self.identifier_calls: list = []
+
+    def list_alert_rules(self) -> list:
+        return self.alerts
+
+    def fetch_identifier_events_page(self, identifier_id, **kwargs) -> dict:
+        self.identifier_calls.append((str(identifier_id), kwargs))
+        return self.pages.get(str(identifier_id), {"items": [], "next": None})
+
+    def enrich_event(self, event: dict) -> dict:
+        return event
+
+
+def _pipeline(stub: _StubFlare) -> IngestionPipeline:
+    return IngestionPipeline(
+        flare_manager=stub,
+        tenant_id=747671,
+        ingest_full_event=False,
+        backfill_range_days="0",
+        max_events=5,
+        fetch_mode="Alerts",
+    )
+
+
+class TestFetchMode:
+    def test_risks_map_to_severity_names(self) -> None:
+        assert risks_to_severities([2, 3, 4, 5]) == ["low", "medium", "high", "critical"]
+        assert normalize_fetch_mode("Events") == "events"
+        assert normalize_fetch_mode("Alerts") == "alerts"
+
+    def test_alerts_mode_searches_each_identifier_feed(self) -> None:
+        stub = _StubFlare(
+            alerts=[
+                {
+                    "id": 436059,
+                    "name": "test ",
+                    "tenant_id": 747671,
+                    "feed_definition": {"type": "identifier", "id": 23077811},
+                    "search_types": ["leak", "listing"],
+                    "risks": [4, 5],
+                    "alert_channel": {
+                        "id": 218400,
+                        "name": "Metron<>Flare",
+                        "type": "jira",
+                    },
+                },
+                {
+                    "tenant_id": 747671,
+                    "feed_definition": {"type": "group", "id": 9},
+                    "search_types": ["paste"],
+                    "risks": [1],
+                },
+                {
+                    "tenant_id": 1,
+                    "feed_definition": {"type": "identifier", "id": 99},
+                    "search_types": ["bot"],
+                    "risks": [5],
+                },
+            ],
+            pages={
+                "23077811": {
+                    "items": [{"metadata": {"uid": "listing/src/1", "matched_at": "2026-01-01T00:00:00Z"}}],
+                    "next": None,
+                }
+            },
+        )
+        summary = _pipeline(stub).run({})
+
+        assert summary["fetched"] == 1
+        assert summary["findings"][0]["metadata"]["uid"] == "listing/src/1"
+        assert len(stub.identifier_calls) == 1
+        identifier_id, kwargs = stub.identifier_calls[0]
+        assert identifier_id == "23077811"
+        assert kwargs["severities"] == ["high", "critical"]
+        assert kwargs["source_types"] == ["leak", "listing"]
+        assert summary["findings"][0]["_flare_alert_rule"] == {
+            "alert_id": 436059,
+            "alert_name": "test ",
+            "alert_channel_id": 218400,
+            "alert_channel_name": "Metron<>Flare",
+            "alert_channel_type": "jira",
+        }
+        assert "436059" in summary["checkpoint"]["alert_feeds"]
+        assert "99" not in summary["checkpoint"]["alert_feeds"]
+
+    def test_list_alert_rules_pages_with_next_cursor(self, flare: Flare) -> None:
+        flare.set_pages(
+            "GET",
+            r"^/firework/v4/alerts/$",
+            [
+                {"items": [{"id": 1}], "next": "cursor-1"},
+                {"items": [{"id": 2}], "next": None},
+            ],
+        )
+        items = FlareManager(api_key="key", tenant_id=747671).list_alert_rules()
+
+        assert [item["id"] for item in items] == [1, 2]
+        assert flare.history[1].params["from"] == "cursor-1"
+        assert flare.history[0].params["order_type"] == "asc"
+
+    def test_identifier_feed_sends_alert_filters(self, flare: Flare) -> None:
+        flare.set_response(
+            "POST",
+            r"^/firework/v4/events/identifiers/23077811/_search$",
+            {"items": [], "next": None},
+        )
+        FlareManager(api_key="key", tenant_id=747671).fetch_identifier_events_page(
+            23077811,
+            severities=["low", "high"],
+            source_types=["leak"],
+        )
+
+        assert flare.last.method == "POST"
+        assert flare.last.path == "/firework/v4/events/identifiers/23077811/_search"
+        assert flare.last.json["filters"] == {
+            "severity": ["low", "high"],
+            "type": ["leak"],
+        }

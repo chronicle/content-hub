@@ -72,6 +72,7 @@ def test_build_event_dict_leaked_credential_fields() -> None:
     assert payload["identifier_id"] == str(event["identifiers"][0]["id"])
     assert payload["tenant_id"] == "747671"
     assert "password" not in payload
+    assert "alert_id" not in payload
 
 
 def test_build_event_dict_listing_threat_fields() -> None:
@@ -146,3 +147,22 @@ def test_create_alerts_sets_name_and_description(monkeypatch) -> None:
     assert alert.rule_generator == VENDOR_NAME
     assert event["data"]["content"] in alert.description
     assert alert.events[0]["ThreatActor"] == "Elan Sel'Sabagno"
+
+
+def test_build_event_dict_includes_alert_rule_fields() -> None:
+    event = _by_type("listing")
+    event["_flare_alert_rule"] = {
+        "alert_id": 437914,
+        "alert_name": "Regression & Re-Testing",
+        "alert_channel_id": 218400,
+        "alert_channel_name": "Metron<>Flare",
+        "alert_channel_type": "jira",
+    }
+    payload = build_event_dict(event, 1, 1, tenant_id=1)
+
+    assert payload["alert_id"] == 437914
+    assert payload["alert_name"] == "Regression & Re-Testing"
+    assert payload["alert_channel_id"] == 218400
+    assert payload["alert_channel_name"] == "Metron<>Flare"
+    assert payload["alert_channel_type"] == "jira"
+    assert "_flare_alert_rule" not in payload["details"]

@@ -25,6 +25,8 @@ Run **Ping** after saving. Ping checks the API key and every configured tenant.
 
 ### Several tenants
 
+**Fetch Via Alerts** is a connector toggle. Off polls `POST /firework/v4/events/tenant/_search` and applies Severity Filter and Source Types Filter. On loads this tenant's alert rules from `GET /firework/v4/alerts/`, keeps rules whose `feed_definition.type` is `identifier`, and polls `POST /firework/v4/events/identifiers/{identifier_id}/_search` using `feed_definition.id`. The rule's `search_types` are sent as `filters.type` and its `risks` (`1` info through `5` critical) as `filters.severity`. Group-scoped rules are skipped. The tenant feed has no identifier id parameter, so it cannot apply one alert rule.
+
 The connector can ingest all configured tenants. Each action runs against one tenant:
 
 - If the instance has a single tenant ID, leave the action's **Tenant ID** empty.
@@ -74,7 +76,7 @@ Dates are ISO 8601 (`2026-01-31T00:00:00Z`). **From Date** must be earlier than 
 
 | Action | Method and path | Parameters |
 | --- | --- | --- |
-| List Identifiers | `GET /firework/v4/identifiers/` | Type, Status, Max Records To Return |
+| List Identifiers | `GET /firework/v4/identifiers/` | Type (multi-select: `bin`/`ip`/`keyword`/`azure_tenant`/`domain`/`search_query`/`github_repository`/`secret`/`identity` → repeated `types=`; empty/All omits filter), Status (`All` omits `is_disabled`; `Active` → `false`; `Inactive` → `true`), Max Records To Return (`size`, default 20, `order_by=id`) |
 | Get Identifier Details | `GET /firework/v4/identifiers/{identifier_id}` | Identifier ID |
 | Set Identifier Status | `POST /firework/v2/assets/{asset_id}/toggle` | Identifier ID (as asset_id), Enabled |
 
@@ -115,14 +117,18 @@ Both last steps change the event in Flare. Adjust the identifier placeholder if 
 
 ### Flare - Event Context Enrichment
 
-**Flare - Event Context Enrichment** (`content/playbooks/third_party/partner/flare_event_context`) enriches a Flare case and pulls related CTI entities. It does not run automatically.
+**Flare - Event Context Enrichment** (`content/playbooks/third_party/partner/flare_event_context`) is a read-only enrichment example for a Flare connector case. It does not run automatically.
+
+Custom trigger (case data): `[Alert.Product]` = `Flare` **and** `[Event.Severity]` = `high`.
 
 Steps:
 
-1. **Get Event Details**, using `[Event.flare_uid]`.
-2. **Get Event AI Insights** for the same UID.
-3. **Update Tenant Metadata** — tags the event `soar-reviewed` and adds a review note (changes the event in Flare).
-4. **List Entities** — returns up to 20 threat entities for analyst context.
+1. **Parallel Actions** — run at the same time:
+   - **Get Event Details**, using `[Event.flare_uid]`
+   - **Get Event AI Insights** for the same UID
+   - **Explain Identifier Match**, using `[Event.identifier_id]` from the selected Flare alert/test case (connector packs this from `identifiers[0].id`). Do not use Get Event Details JsonResult here — parallel steps cannot read each other's results.
+2. **List Entities** — returns up to 20 threat entities for analyst context.
+3. **Get Entity Details** — uses the first entity id from List Entities (`items | first(1) | metadata.id`).
 
 ## 6. Troubleshooting
 

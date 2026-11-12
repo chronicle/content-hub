@@ -95,6 +95,55 @@ def parse_tenant_ids(value: Any) -> list:
     return tenant_ids
 
 
+def extract_flare_error_message(response) -> Optional[str]:
+    """Parse Flare API error JSON into a short operator-facing message.
+
+    Prefers ``error.message`` and ``error.code`` (as in the Flare API playground),
+    then common ``detail`` / ``message`` shapes. Returns None when nothing useful
+    is present so callers can fall back to static MSG_* strings.
+    """
+    try:
+        body = response.json()
+    except Exception:
+        return None
+    if not isinstance(body, dict):
+        return None
+
+    err = body.get("error")
+    if isinstance(err, dict):
+        message = str(err.get("message") or "").strip()
+        code = str(err.get("code") or "").strip()
+        if message and code:
+            return f"{message} ({code})"
+        if message:
+            return message
+        if code:
+            return code
+    elif isinstance(err, str) and err.strip():
+        return err.strip()
+
+    detail = body.get("detail")
+    if isinstance(detail, str) and detail.strip():
+        return detail.strip()
+    if isinstance(detail, list) and detail:
+        parts: list[str] = []
+        for item in detail[:5]:
+            if isinstance(item, dict):
+                msg = str(item.get("msg") or item.get("message") or "").strip()
+                if msg:
+                    parts.append(msg)
+            elif item is not None and str(item).strip():
+                parts.append(str(item).strip())
+        if parts:
+            return "; ".join(parts)
+
+    for key in ("message", "error_message", "title"):
+        value = body.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
 def format_user_facing_error(exc: BaseException) -> str:
     """
     Convert raw exceptions / API payloads into short, human-readable messages
@@ -102,16 +151,20 @@ def format_user_facing_error(exc: BaseException) -> str:
     """
     if isinstance(exc, FlareValidationException):
         return str(exc)
-    if isinstance(exc, FlareUnauthorizedException):
-        return MSG_UNAUTHORIZED
-    if isinstance(exc, FlareForbiddenException):
-        return MSG_FORBIDDEN
-    if isinstance(exc, FlareBadRequestException):
-        return MSG_BAD_REQUEST
-    if isinstance(exc, FlareNotFoundException):
-        return MSG_NOT_FOUND
-    if isinstance(exc, FlareRateLimitException):
-        return MSG_RATE_LIMIT
+
+    # Prefer the exception text (includes Flare API error.message / error.code).
+    typed_fallbacks = (
+        (FlareUnauthorizedException, MSG_UNAUTHORIZED),
+        (FlareForbiddenException, MSG_FORBIDDEN),
+        (FlareBadRequestException, MSG_BAD_REQUEST),
+        (FlareNotFoundException, MSG_NOT_FOUND),
+        (FlareRateLimitException, MSG_RATE_LIMIT),
+    )
+    for exc_type, fallback in typed_fallbacks:
+        if isinstance(exc, exc_type):
+            text = str(exc).strip()
+            return text or fallback
+
     if isinstance(exc, FlareException):
         cleaned = _strip_raw_payload(str(exc))
         return cleaned or "Flare request failed. Please try again."
