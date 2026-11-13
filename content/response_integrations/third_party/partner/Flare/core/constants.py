@@ -6,7 +6,7 @@ DEVICE_PRODUCT = "Flare"
 PRODUCT_NAME = "Flare"
 # Distinct marker so SOAR alerts can be verified as connector-sourced.
 # Also used as AlertInfo.rule_generator for closed-case remediation lookup.
-VENDOR_NAME = "Flare test secops"
+VENDOR_NAME = "Flare"
 
 # Action script names
 PING_SCRIPT_NAME = f"{INTEGRATION_NAME} - Ping"
