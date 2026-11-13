@@ -436,16 +436,19 @@ def create_alerts(
             source_type, source_type.replace("_", " ").title()
         )
         finding_key = _uid(event) or str(uuid.uuid4())
-        alert_id = f"{tenant_key}:{finding_key}"
+        # TEMP: suffix ticket/display ids so already-ingested Flare UIDs are
+        # treated as new alerts during re-test. Remove before shipping.
+        ingest_test_suffix = ":test-35"
+        alert_id = f"{tenant_key}:{finding_key}{ingest_test_suffix}"
         severity = _severity(event)
         event_time = _unix_timestamp(event, current_time)
         description = _description(event)
 
         alert = AlertInfo()
-        alert.display_id = f"{VENDOR_NAME}:{finding_key}"
+        alert.display_id = f"{VENDOR_NAME}:{finding_key}{ingest_test_suffix}"
         alert.ticket_id = alert_id
         # Stable rule_generator so closed-case ticket lookup finds Flare alerts.
-        alert.rule_generator = VENDOR_NAME+'-test-35'
+        alert.rule_generator = VENDOR_NAME
         alert.device_event_class_id = alert_id
         alert.name = _title(event)
         # Grouping key is the monitored hostname from identifiers[].name.
