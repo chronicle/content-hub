@@ -6,6 +6,7 @@ Caller owns persistence (connector context) and AlertInfo packaging.
 from __future__ import annotations
 
 import logging
+import time
 from typing import Optional
 
 from .constants import (
@@ -15,6 +16,10 @@ from .constants import (
     RISK_ID_TO_SEVERITY,
 )
 from .exceptions import FlareValidationException
+
+# Leave time to package the full list and call return_package before SecOps
+# kills the connector (PythonProcessTimeout).
+INGEST_STOP_BUFFER_SECONDS = 90
 from .utils import (
     default_backfill_start,
     format_flare_timestamp,
@@ -135,6 +140,7 @@ class IngestionPipeline:
         backfill_range_days: str = "0",
         max_events: Optional[int] = None,
         fetch_mode: str = FETCH_MODE_EVENTS,
+        deadline_monotonic: Optional[float] = None,
         logger_instance=None,
     ) -> None:
         self.flare = flare_manager
@@ -151,7 +157,14 @@ class IngestionPipeline:
             validate_backfill_range_days(backfill_range_days or "0")
         )
         self.max_events = max_events
+        self.deadline_monotonic = deadline_monotonic
         self.logger = logger_instance or logger
+
+    def _past_deadline(self) -> bool:
+        """True when this run should stop paging and send what it already has."""
+        if self.deadline_monotonic is None:
+            return False
+        return time.monotonic() >= self.deadline_monotonic
 
     def _log(self, level: str, msg: str, *args) -> None:
         safe_log(self.logger, level, msg, *args)
@@ -240,6 +253,13 @@ class IngestionPipeline:
         while True:
             if remaining is not None and total_fetched >= remaining:
                 break
+            if self._past_deadline():
+                self._log(
+                    "info",
+                    "Stopping early to leave time to package and send the alerts. "
+                    "Next run resumes from the saved cursor.",
+                )
+                break
             if running_watermark and not from_token:
                 start_date = running_watermark
                 start_date_op = "gt"
@@ -289,22 +309,25 @@ class IngestionPipeline:
                 state["last_processed_timestamp"] = running_watermark
             state["initial_backfill_start"] = initial_backfill_start
 
+            if remaining is not None and total_fetched >= remaining:
+                break
+
             if not next_token:
                 state["last_next_token"] = ""
+                break
 
-            # One Flare page per connector run, same as the other Content Hub
-            # connectors. return_package sends this page once. The next
-            # scheduled run resumes from last_next_token.
-            break
-
-        # One line per feed run, not one per page of 10 events.
+        # One line per feed, after every page in this run has been collected.
         if total_fetched and running_watermark:
+            continuation = ""
+            if state.get("last_next_token"):
+                continuation = " More pages remain; the next run continues from the saved cursor."
             self._log(
                 "info",
                 "Fetched %s event(s); checkpoint watermark set to last event "
-                "matched_at=%s.",
+                "matched_at=%s.%s",
                 total_fetched,
                 running_watermark,
+                continuation,
             )
 
         return findings, state, total_fetched, ingest_mode
@@ -416,6 +439,13 @@ class IngestionPipeline:
         remaining = self.max_events
         for rule_key, rule in rules.items():
             if remaining is not None and remaining <= 0:
+                break
+            if self._past_deadline():
+                self._log(
+                    "info",
+                    "Stopping early to leave time to package and send the alerts. "
+                    "Next run resumes from the saved cursor.",
+                )
                 break
             identifier_id = rule["identifier_id"]
             feed_state = reconcile_checkpoint(

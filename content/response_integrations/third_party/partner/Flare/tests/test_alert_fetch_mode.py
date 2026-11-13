@@ -32,7 +32,11 @@ class _StubFlare:
 
     def fetch_identifier_events_page(self, identifier_id, **kwargs) -> dict:
         self.identifier_calls.append((str(identifier_id), kwargs))
-        return self.pages.get(str(identifier_id), {"items": [], "next": None})
+        page = self.pages.get(str(identifier_id), {"items": [], "next": None})
+        if isinstance(page, list):
+            calls = sum(1 for called_id, _kwargs in self.identifier_calls if called_id == str(identifier_id))
+            return page[min(calls - 1, len(page) - 1)]
+        return page
 
     def fetch_events_page(self, **kwargs) -> dict:
         self.event_calls.append(kwargs)
@@ -161,7 +165,7 @@ class TestFetchMode:
         assert alert_kwargs["severities"] == ["info", "low", "medium", "high", "critical"]
         assert alert_kwargs["source_types"] == ["leak", "listing", "blog_post"]
 
-    def test_one_page_per_run_keeps_the_next_cursor(self) -> None:
+    def test_run_collects_every_page_before_packaging(self) -> None:
         stub = _StubFlare(
             alerts=[
                 {
@@ -173,12 +177,20 @@ class TestFetchMode:
                 }
             ],
             pages={
-                "23077811": {
-                    "items": [
-                        {"metadata": {"uid": "listing/src/1", "matched_at": "2026-01-01T00:00:00Z"}}
-                    ],
-                    "next": "cursor-2",
-                }
+                "23077811": [
+                    {
+                        "items": [
+                            {"metadata": {"uid": "listing/src/1", "matched_at": "2026-01-01T00:00:00Z"}}
+                        ],
+                        "next": "cursor-2",
+                    },
+                    {
+                        "items": [
+                            {"metadata": {"uid": "listing/src/2", "matched_at": "2026-01-01T00:01:00Z"}}
+                        ],
+                        "next": None,
+                    },
+                ]
             },
             full_catalog=True,
         )
@@ -192,8 +204,47 @@ class TestFetchMode:
             fetch_mode="Alerts",
         ).run({})
 
-        assert summary["fetched"] == 1
-        assert len(stub.identifier_calls) == 1
+        assert summary["fetched"] == 2
+        assert len(stub.identifier_calls) == 2
+        assert stub.identifier_calls[1][1]["from_token"] == "cursor-2"
+        assert summary["checkpoint"]["alert_feeds"]["436059"]["last_next_token"] == ""
+
+    def test_timeout_keeps_the_cursor_for_the_next_run(self) -> None:
+        stub = _StubFlare(
+            alerts=[
+                {
+                    "id": 436059,
+                    "tenant_id": 747671,
+                    "feed_definition": {"type": "identifier", "id": 23077811},
+                    "search_types": ["leak"],
+                    "risks": [5],
+                }
+            ],
+            pages={"23077811": {"items": [], "next": None}},
+            full_catalog=True,
+        )
+        summary = IngestionPipeline(
+            flare_manager=stub,
+            tenant_id=747671,
+            severity_filter="",
+            source_types_filter="",
+            ingest_full_event=False,
+            backfill_range_days="0",
+            fetch_mode="Alerts",
+            deadline_monotonic=0,
+        ).run(
+            {
+                "alert_feeds": {
+                    "436059": {
+                        "last_next_token": "cursor-2",
+                        "last_processed_timestamp": "2026-01-01T00:00:00Z",
+                    }
+                }
+            }
+        )
+
+        assert summary["fetched"] == 0
+        assert stub.identifier_calls == []
         assert summary["checkpoint"]["alert_feeds"]["436059"]["last_next_token"] == "cursor-2"
 
     def test_list_alert_rules_pages_with_next_cursor(self, flare: Flare) -> None:

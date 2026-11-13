@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 
 from soar_sdk.SiemplifyConnectors import SiemplifyConnectorExecution
 from soar_sdk.SiemplifyUtils import output_handler
@@ -26,7 +27,7 @@ from ..core.constants import (
     VENDOR_NAME,
 )
 from ..core.FlareManager import FlareManager
-from ..core.IngestionPipeline import IngestionPipeline
+from ..core.IngestionPipeline import INGEST_STOP_BUFFER_SECONDS, IngestionPipeline
 from ..core.Remediator import SoarRemediator
 from ..core.utils import (
     format_user_facing_error,
@@ -232,6 +233,18 @@ def main(is_test_run: bool):
             checkpoint = (
                 {} if is_test_run else load_checkpoint(siemplify, tenant_id)
             )
+            deadline = None
+            if not is_test_run:
+                timeout_raw = siemplify.extract_connector_param(
+                    param_name="PythonProcessTimeout", default_value="930"
+                )
+                try:
+                    timeout_seconds = int(str(timeout_raw).strip())
+                except (TypeError, ValueError):
+                    timeout_seconds = 930
+                deadline = time.monotonic() + max(
+                    30, timeout_seconds - INGEST_STOP_BUFFER_SECONDS
+                )
             pipeline = IngestionPipeline(
                 flare_manager=flare,
                 tenant_id=tenant_id,
@@ -241,6 +254,7 @@ def main(is_test_run: bool):
                 backfill_range_days=str(backfill_range_days or "0"),
                 max_events=5 if is_test_run else None,
                 fetch_mode="Alerts" if _truthy(fetch_via_alerts) else "Events",
+                deadline_monotonic=deadline,
                 logger_instance=siemplify.LOGGER,
             )
             summary = pipeline.run(checkpoint=checkpoint)
@@ -293,7 +307,8 @@ def main(is_test_run: bool):
 
         siemplify.LOGGER.info(
             f"All tenants: fetched {total_fetched} event(s); "
-            f"built {len(alerts)} alert package(s)."
+            f"built {len(alerts)} alert package(s). "
+            "Sending the full list in one package."
         )
 
     except Exception as error:
