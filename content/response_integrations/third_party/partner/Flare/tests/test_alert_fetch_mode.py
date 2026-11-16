@@ -40,6 +40,9 @@ class _StubFlare:
 
     def fetch_events_page(self, **kwargs) -> dict:
         self.event_calls.append(kwargs)
+        page = getattr(self, "tenant_page", None)
+        if isinstance(page, dict):
+            return page
         return {"items": [], "next": None}
 
     def enrich_event(self, event: dict) -> dict:
@@ -133,7 +136,11 @@ class TestFetchMode:
         assert "99" not in summary["checkpoint"]["alert_feeds"]
 
     def test_empty_connector_filters_match_events_mode(self) -> None:
-        """Blank Severity and Source Types send the same full lists as Events mode."""
+        """Blank UI filters stay the full catalog in Events mode.
+
+        Alerts mode still intersects severities with the alert rule. A blank
+        category filter sends that rule's search_types.
+        """
         alerts = [
             {
                 "id": 436059,
@@ -160,10 +167,229 @@ class TestFetchMode:
 
         _identifier_id, alert_kwargs = alerts_stub.identifier_calls[0]
         event_kwargs = events_stub.event_calls[0]
-        assert alert_kwargs["severities"] == event_kwargs["severities"]
-        assert alert_kwargs["source_types"] == event_kwargs["source_types"]
-        assert alert_kwargs["severities"] == ["info", "low", "medium", "high", "critical"]
-        assert alert_kwargs["source_types"] == ["leak", "listing", "blog_post"]
+        assert event_kwargs["severities"] == ["info", "low", "medium", "high", "critical"]
+        assert event_kwargs["source_types"] == ["leak", "listing", "blog_post"]
+        assert alert_kwargs["severities"] == ["critical"]
+        assert alert_kwargs["source_types"] == ["leak"]
+
+    def test_alerts_mode_keeps_only_shared_severities(self) -> None:
+        stub = _StubFlare(
+            alerts=[
+                {
+                    "id": 436059,
+                    "tenant_id": 747671,
+                    "feed_definition": {"type": "identifier", "id": 23077811},
+                    "search_types": ["listing"],
+                    "risks": [2, 3, 4, 5],
+                },
+                {
+                    "id": 437914,
+                    "tenant_id": 747671,
+                    "feed_definition": {"type": "identifier", "id": 22419757},
+                    "search_types": ["listing"],
+                    "risks": [5],
+                },
+            ],
+            pages={
+                "23077811": {"items": [], "next": None},
+                "22419757": {"items": [], "next": None},
+            },
+            full_catalog=True,
+        )
+        IngestionPipeline(
+            flare_manager=stub,
+            tenant_id=747671,
+            severity_filter="info,high",
+            source_types_filter="listing",
+            ingest_full_event=False,
+            backfill_range_days="0",
+            fetch_mode="Alerts",
+        ).run({})
+
+        assert len(stub.identifier_calls) == 1
+        identifier_id, kwargs = stub.identifier_calls[0]
+        assert identifier_id == "23077811"
+        assert kwargs["severities"] == ["high"]
+        assert kwargs["source_types"] == ["listing"]
+
+    def test_alerts_mode_keeps_only_shared_categories(self) -> None:
+        stub = _StubFlare(
+            alerts=[
+                {
+                    "id": 436059,
+                    "tenant_id": 747671,
+                    "feed_definition": {"type": "identifier", "id": 23077811},
+                    "search_types": ["listing", "bot"],
+                    "risks": [5],
+                },
+            ],
+            pages={"23077811": {"items": [], "next": None}},
+            full_catalog=True,
+        )
+        stub.list_source_type_options = lambda: [
+            {"key": "listing", "label": "listing"},
+            {"key": "paste", "label": "paste"},
+            {"key": "bot", "label": "bot"},
+        ]
+        IngestionPipeline(
+            flare_manager=stub,
+            tenant_id=747671,
+            severity_filter="critical",
+            source_types_filter="listing,paste",
+            ingest_full_event=False,
+            backfill_range_days="0",
+            fetch_mode="Alerts",
+        ).run({})
+
+        assert len(stub.identifier_calls) == 1
+        assert stub.identifier_calls[0][1]["source_types"] == ["listing"]
+        assert stub.identifier_calls[0][1]["severities"] == ["critical"]
+
+    def test_empty_category_filter_sends_alert_search_types(self) -> None:
+        """A blank category filter sends the alert rule's search_types as-is."""
+        alert_types = [
+            "ad",
+            "blog_post",
+            "bot",
+            "forum_post",
+            "listing",
+            "stealer_log",
+        ]
+        stub = _StubFlare(
+            alerts=[
+                {
+                    "id": 445042,
+                    "tenant_id": 747671,
+                    "feed_definition": {"type": "identifier", "id": 23077811},
+                    "search_types": alert_types,
+                    "risks": [1, 2, 3, 4, 5],
+                },
+            ],
+            pages={"23077811": {"items": [], "next": None}},
+            full_catalog=True,
+        )
+        IngestionPipeline(
+            flare_manager=stub,
+            tenant_id=747671,
+            severity_filter="",
+            source_types_filter="",
+            ingest_full_event=False,
+            backfill_range_days="0",
+            fetch_mode="Alerts",
+        ).run({})
+
+        assert len(stub.identifier_calls) == 1
+        assert stub.identifier_calls[0][1]["source_types"] == alert_types
+        assert stub.identifier_calls[0][1]["severities"] == [
+            "info",
+            "low",
+            "medium",
+            "high",
+            "critical",
+        ]
+
+    def test_tenant_alert_uses_the_tenant_feed(self) -> None:
+        """A tenant rule with a null id searches the tenant event feed."""
+        search_types = ["listing", "bot"]
+        stub = _StubFlare(
+            alerts=[
+                {
+                    "id": 445042,
+                    "name": "Alert_tenant",
+                    "tenant_id": 747671,
+                    "feed_definition": {"type": "tenant", "id": None},
+                    "search_types": search_types,
+                    "risks": [2, 3, 4],
+                }
+            ],
+            pages={},
+            full_catalog=True,
+        )
+        stub.tenant_page = {"items": [], "next": None}
+        IngestionPipeline(
+            flare_manager=stub,
+            tenant_id=747671,
+            severity_filter="high,medium,low",
+            source_types_filter="",
+            ingest_full_event=False,
+            backfill_range_days="0",
+            fetch_mode="Alerts",
+        ).run({})
+
+        assert stub.identifier_calls == []
+        assert len(stub.event_calls) == 1
+        assert stub.event_calls[0]["severities"] == ["high", "medium", "low"]
+        assert stub.event_calls[0]["source_types"] == search_types
+
+    def test_later_alert_drops_events_already_fetched(self) -> None:
+        """An event UID collected from an earlier alert is not enriched again."""
+        shared = {"metadata": {"uid": "listing/src/same", "matched_at": "2026-01-01T00:00:00Z"}}
+        identifier_only = {
+            "metadata": {"uid": "listing/src/identifier", "matched_at": "2026-01-01T00:01:00Z"}
+        }
+        tenant_only = {
+            "metadata": {"uid": "listing/src/tenant", "matched_at": "2026-01-01T00:02:00Z"}
+        }
+        stub = _StubFlare(
+            alerts=[
+                {
+                    "id": 436059,
+                    "tenant_id": 747671,
+                    "feed_definition": {"type": "identifier", "id": 23077811},
+                    "search_types": ["listing"],
+                    "risks": [2, 3, 4, 5],
+                },
+                {
+                    "id": 437914,
+                    "tenant_id": 747671,
+                    "feed_definition": {"type": "identifier", "id": 22419757},
+                    "search_types": ["listing"],
+                    "risks": [5],
+                },
+                {
+                    "id": 445042,
+                    "tenant_id": 747671,
+                    "feed_definition": {"type": "tenant", "id": None},
+                    "search_types": ["listing", "bot"],
+                    "risks": [1, 2, 3, 4, 5],
+                },
+            ],
+            pages={
+                "23077811": {"items": [shared, identifier_only], "next": None},
+            },
+            full_catalog=True,
+        )
+        stub.tenant_page = {"items": [shared, tenant_only], "next": None}
+        enriched = []
+
+        def _enrich(event):
+            enriched.append(event["metadata"]["uid"])
+            return event
+
+        stub.enrich_event = _enrich
+        summary = IngestionPipeline(
+            flare_manager=stub,
+            tenant_id=747671,
+            severity_filter="high,medium,low",
+            source_types_filter="",
+            ingest_full_event=True,
+            backfill_range_days="0",
+            fetch_mode="Alerts",
+        ).run({})
+
+        assert [call_id for call_id, _kwargs in stub.identifier_calls] == ["23077811"]
+        assert len(stub.event_calls) == 1
+        assert enriched == [
+            "listing/src/same",
+            "listing/src/identifier",
+            "listing/src/tenant",
+        ]
+        assert [event["metadata"]["uid"] for event in summary["findings"]] == enriched
+        assert summary["findings"][0]["_flare_alert_rule"]["alert_id"] == 436059
+        assert summary["findings"][2]["_flare_alert_rule"]["alert_id"] == 445042
+        assert "436059" in summary["checkpoint"]["alert_feeds"]
+        assert "445042" in summary["checkpoint"]["alert_feeds"]
+        assert "437914" not in summary["checkpoint"]["alert_feeds"]
 
     def test_run_collects_every_page_before_packaging(self) -> None:
         stub = _StubFlare(
@@ -246,6 +472,23 @@ class TestFetchMode:
         assert summary["fetched"] == 0
         assert stub.identifier_calls == []
         assert summary["checkpoint"]["alert_feeds"]["436059"]["last_next_token"] == "cursor-2"
+
+    def test_no_alert_rules_returns_a_clear_message(self) -> None:
+        stub = _StubFlare(alerts=[], pages={}, full_catalog=True)
+        summary = IngestionPipeline(
+            flare_manager=stub,
+            tenant_id=747671,
+            severity_filter="",
+            source_types_filter="",
+            ingest_full_event=False,
+            backfill_range_days="0",
+            fetch_mode="Alerts",
+        ).run({})
+
+        assert summary["fetched"] == 0
+        assert summary["findings"] == []
+        assert stub.identifier_calls == []
+        assert "No alert rules were found" in summary["message"]
 
     def test_list_alert_rules_pages_with_next_cursor(self, flare: Flare) -> None:
         flare.set_pages(

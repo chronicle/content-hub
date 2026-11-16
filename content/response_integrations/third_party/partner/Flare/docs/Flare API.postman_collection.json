@@ -1,0 +1,815 @@
+{
+  "info": {
+    "_postman_id": "64e0cef1-c65b-4049-8ecc-c617b1766151",
+    "name": "Flare API",
+    "description": "Flare firework APIs used by the SecOps Flare integration.\n\n1. Set flareApiKey (and tenantId if you do not use the default tenant).\n2. Run Tokens / Generate an API Token. The test script saves flareToken.\n3. Run any other request. Collection auth sends Authorization: Bearer {{flareToken}}.\n\nDocs: https://api.docs.flare.io/api-reference/tokens/endpoints/generate\nAuth: https://api.docs.flare.io/concepts/authentication",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "_exporter_id": "50652064",
+    "_collection_link": "https://go.postman.co/collection/50652064-64e0cef1-c65b-4049-8ecc-c617b1766151?source=collection_link"
+  },
+  "item": [
+    {
+      "name": "Tokens",
+      "item": [
+        {
+          "name": "Generate an API Token",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const tenantId = pm.collectionVariables.get('tenantId');",
+                  "const body = tenantId ? { tenant_id: Number(tenantId) } : {};",
+                  "pm.request.body.update(JSON.stringify(body));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const json = pm.response.json();",
+                  "if (json && json.token) {",
+                  "    pm.collectionVariables.set('flareToken', json.token);",
+                  "    console.log('Saved flareToken. Expires with refresh_token_exp:', json.refresh_token_exp);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "{{flareApiKey}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"tenant_id\": {{tenantId}}\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/tokens/generate",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "tokens",
+                "generate"
+              ]
+            },
+            "description": "Send the raw API key in Authorization (no Bearer). Optional body tenant_id selects a tenant; delete the body or send {} to use the default tenant. The test script saves json.token to flareToken."
+          },
+          "response": []
+        },
+        {
+          "name": "Test an API Token",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/tokens/test",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "tokens",
+                "test"
+              ]
+            },
+            "description": "Confirms the Bearer token from Generate an API Token. https://api.docs.flare.io/concepts/authentication"
+          },
+          "response": []
+        }
+      ],
+      "description": "API key generates a 1-hour token (POST /tokens/generate). Every other request uses Authorization: Bearer {{flareToken}}. https://api.docs.flare.io/api-reference/tokens/endpoints/generate"
+    },
+    {
+      "name": "Events",
+      "item": [
+        {
+          "name": "List Tenant Events",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"size\": 10,\n  \"order\": \"asc\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/firework/v4/events/tenant/_search",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "firework",
+                "v4",
+                "events",
+                "tenant",
+                "_search"
+              ]
+            },
+            "description": "List events for the authenticated tenant. Add \"from\" with the previous response next cursor to page. size and order match the connector search."
+          },
+          "response": []
+        },
+        {
+          "name": "Get Event",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/firework/v4/events/?uid={{eventUid}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "firework",
+                "v4",
+                "events",
+                ""
+              ],
+              "query": [
+                {
+                  "key": "uid",
+                  "value": "{{eventUid}}"
+                }
+              ]
+            },
+            "description": "Retrieve one event by metadata.uid."
+          },
+          "response": []
+        },
+        {
+          "name": "Expand Event Field",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/firework/v4/events/_expand?uid={{eventUid}}&field=credentials&size=20",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "firework",
+                "v4",
+                "events",
+                "_expand"
+              ],
+              "query": [
+                {
+                  "key": "uid",
+                  "value": "{{eventUid}}"
+                },
+                {
+                  "key": "field",
+                  "value": "credentials"
+                },
+                {
+                  "key": "size",
+                  "value": "20"
+                }
+              ]
+            },
+            "description": "Expand one event field. field is one of credentials, cookies, associated_events, leaked_files, leaked_file_extensions, secrets, secret_types."
+          },
+          "response": []
+        },
+        {
+          "name": "Get Event AI Insights",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/firework/v2/activities/{{eventIndex}}/{{eventSource}}/{{eventActivityId}}/ai_assistance",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "firework",
+                "v2",
+                "activities",
+                "{{eventIndex}}",
+                "{{eventSource}}",
+                "{{eventActivityId}}",
+                "ai_assistance"
+              ]
+            },
+            "description": "Split eventUid on / into eventIndex, eventSource, and eventActivityId. Example uid leaked_credential/stealer_logs/abc123."
+          },
+          "response": []
+        },
+        {
+          "name": "Explain Identifier Match",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/firework/v4/events/identifiers/{{identifierId}}/_explain?event_uid={{eventUid}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "firework",
+                "v4",
+                "events",
+                "identifiers",
+                "{{identifierId}}",
+                "_explain"
+              ],
+              "query": [
+                {
+                  "key": "event_uid",
+                  "value": "{{eventUid}}"
+                }
+              ]
+            },
+            "description": "Explain why this event matched the identifier. identifierId is identifiers[0].id from the event."
+          },
+          "response": []
+        },
+        {
+          "name": "Event Actions",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": {\n    \"type\": \"remediate\"\n  },\n  \"targets\": [\n    {\n      \"uid\": \"{{eventUid}}\"\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/firework/v4/events/actions",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "firework",
+                "v4",
+                "events",
+                "actions"
+              ]
+            },
+            "description": "action.type is remediate, ignore, unignore, or unremediate. targets use the event uid."
+          },
+          "response": []
+        },
+        {
+          "name": "Credential Actions",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": {\n    \"type\": \"remediate\"\n  },\n  \"targets\": [\n    {\n      \"credential_hash\": \"{{credentialHash}}\"\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/firework/v4/credentials/actions",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "firework",
+                "v4",
+                "credentials",
+                "actions"
+              ]
+            },
+            "description": "Same action types as Event Actions. credential_hash is the last segment of a leaked_credential event uid."
+          },
+          "response": []
+        },
+        {
+          "name": "Update Tenant Metadata",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"tags\": [\n    \"soar-reviewed\"\n  ],\n  \"notes\": \"Reviewed from the Postman collection.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/firework/v4/events/tenant/metadata?uid={{eventUid}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "firework",
+                "v4",
+                "events",
+                "tenant",
+                "metadata"
+              ],
+              "query": [
+                {
+                  "key": "uid",
+                  "value": "{{eventUid}}"
+                }
+              ]
+            },
+            "description": "Changes the event in Flare. Send at least one of severity, tags, or notes. uid is a query parameter."
+          },
+          "response": []
+        },
+        {
+          "name": "List Event Type Filters",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/firework/v4/events/filters/types",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "firework",
+                "v4",
+                "events",
+                "filters",
+                "types"
+              ]
+            },
+            "description": "Source-type catalog used by the connector type filter."
+          },
+          "response": []
+        },
+        {
+          "name": "List Event Severity Filters",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/firework/v4/events/filters/severities",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "firework",
+                "v4",
+                "events",
+                "filters",
+                "severities"
+              ]
+            },
+            "description": "Severity catalog used by the connector severity filter."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Global Search",
+      "item": [
+        {
+          "name": "Search Events",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": {\n    \"type\": \"query_string\",\n    \"query_string\": \"example.com\"\n  },\n  \"size\": 10\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/firework/v4/events/global/_search",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "firework",
+                "v4",
+                "events",
+                "global",
+                "_search"
+              ]
+            },
+            "description": "query.type query_string is a Lucene-style search. size max is 10. Pass the response next value as from to page."
+          },
+          "response": []
+        },
+        {
+          "name": "Get Search Quota",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/firework/v4/events/global/_search/quota",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "firework",
+                "v4",
+                "events",
+                "global",
+                "_search",
+                "quota"
+              ]
+            },
+            "description": "Remaining global-search quota for this token."
+          },
+          "response": []
+        }
+      ],
+      "description": "Search all of Flare's events. Subject to the Search quota. https://api.docs.flare.io/api-reference/v4/endpoints/global-search"
+    },
+    {
+      "name": "Entities",
+      "item": [
+        {
+          "name": "List Entities",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": {\n    \"type\": \"query_string\",\n    \"query_string\": \"telegram\"\n  },\n  \"size\": 20\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/firework/v4/entities/global/_search",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "firework",
+                "v4",
+                "entities",
+                "global",
+                "_search"
+              ]
+            },
+            "description": "Optional query and filters.type. Page with from set to the response next token. Entity id for the next calls is items[0].metadata.id."
+          },
+          "response": []
+        },
+        {
+          "name": "Get Entity",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/firework/v4/entities/{{entityId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "firework",
+                "v4",
+                "entities",
+                "{{entityId}}"
+              ]
+            },
+            "description": "entityId is metadata.id from List Entities."
+          },
+          "response": []
+        },
+        {
+          "name": "List Entity Relations",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"filters\": {\n    \"types\": []\n  },\n  \"size\": 10\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/firework/v4/entities/{{entityId}}/relations",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "firework",
+                "v4",
+                "entities",
+                "{{entityId}}",
+                "relations"
+              ]
+            },
+            "description": "filters.types limits related entity types. An empty list returns relations of any type. Page with from."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Alerts",
+      "item": [
+        {
+          "name": "List Alerts",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/firework/v4/alerts/?limit=100&offset=0",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "firework",
+                "v4",
+                "alerts",
+                ""
+              ],
+              "query": [
+                {
+                  "key": "limit",
+                  "value": "100"
+                },
+                {
+                  "key": "offset",
+                  "value": "0"
+                }
+              ]
+            },
+            "description": "List alert rules. The integration pages with limit and offset."
+          },
+          "response": []
+        },
+        {
+          "name": "List Alert Channels",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/firework/v4/alerts/channels",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "firework",
+                "v4",
+                "alerts",
+                "channels"
+              ]
+            },
+            "description": "Optional type query (for example email) filters the channel list."
+          },
+          "response": []
+        },
+        {
+          "name": "List Identifier Alerts",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/firework/v2/assets/{{identifierId}}/alerts",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "firework",
+                "v2",
+                "assets",
+                "{{identifierId}}",
+                "alerts"
+              ]
+            },
+            "description": "Alert rules attached to one identifier. identifierId is the Flare asset id."
+          },
+          "response": []
+        }
+      ],
+      "description": "Flare alert rules, not Google SecOps alerts."
+    },
+    {
+      "name": "Identifiers",
+      "item": [
+        {
+          "name": "List Identifiers",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/firework/v4/identifiers/?size=20&order_by=id&types=domain&types=secret",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "firework",
+                "v4",
+                "identifiers",
+                ""
+              ],
+              "query": [
+                {
+                  "key": "size",
+                  "value": "20"
+                },
+                {
+                  "key": "order_by",
+                  "value": "id"
+                },
+                {
+                  "key": "types",
+                  "value": "domain"
+                },
+                {
+                  "key": "types",
+                  "value": "secret"
+                }
+              ]
+            },
+            "description": "Repeated types query params (types=domain&types=secret). is_disabled is optional: false is active, true is inactive, omit for both. Page with from."
+          },
+          "response": []
+        },
+        {
+          "name": "Retrieve Identifier",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/firework/v4/identifiers/{{identifierId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "firework",
+                "v4",
+                "identifiers",
+                "{{identifierId}}"
+              ]
+            },
+            "description": "One identifier by id."
+          },
+          "response": []
+        },
+        {
+          "name": "Enable or Disable Identifier",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"is_disabled\": false\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/firework/v2/assets/{{identifierId}}/toggle",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "firework",
+                "v2",
+                "assets",
+                "{{identifierId}}",
+                "toggle"
+              ]
+            },
+            "description": "is_disabled false enables monitoring; true disables it."
+          },
+          "response": []
+        }
+      ]
+    }
+  ],
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{flareToken}}",
+        "type": "string"
+      }
+    ]
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "https://api.flare.io"
+    },
+    {
+      "key": "flareApiKey",
+      "value": ""
+    },
+    {
+      "key": "flareToken",
+      "value": ""
+    },
+    {
+      "key": "tenantId",
+      "value": ""
+    },
+    {
+      "key": "eventUid",
+      "value": ""
+    },
+    {
+      "key": "eventIndex",
+      "value": ""
+    },
+    {
+      "key": "eventSource",
+      "value": ""
+    },
+    {
+      "key": "eventActivityId",
+      "value": ""
+    },
+    {
+      "key": "identifierId",
+      "value": ""
+    },
+    {
+      "key": "entityId",
+      "value": ""
+    },
+    {
+      "key": "credentialHash",
+      "value": ""
+    }
+  ]
+}

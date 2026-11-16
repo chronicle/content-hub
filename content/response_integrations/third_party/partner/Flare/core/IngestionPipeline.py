@@ -46,6 +46,20 @@ def normalize_fetch_mode(value: str) -> str:
     raise FlareValidationException("Fetch Mode must be 'Events' or 'Alerts'.")
 
 
+def _values_in_both(selected: list, allowed: list) -> list:
+    """Keep UI filter values that the alert rule also allows. UI order is kept."""
+    allowed_keys = {str(item).strip().lower() for item in allowed if str(item).strip()}
+    kept = []
+    seen = set()
+    for item in selected or []:
+        text = str(item).strip()
+        key = text.lower()
+        if text and key in allowed_keys and key not in seen:
+            seen.add(key)
+            kept.append(text)
+    return kept
+
+
 def risks_to_severities(risks) -> list:
     """Map alert rule risk ids (1-5) to Flare severity names, order preserved."""
     severities = []
@@ -209,14 +223,22 @@ class IngestionPipeline:
             "ingest_full_event": self.ingest_full_event,
         }
 
-    def _prepare_events(self, items: list) -> list:
+    def _prepare_events(self, items: list, seen: Optional[set] = None) -> tuple:
+        """Enrich new events. UIDs already collected in this run are not enriched."""
         prepared = []
+        skipped = 0
         for event in items:
+            uid = _event_uid(event)
+            if seen is not None and uid and uid in seen:
+                skipped += 1
+                continue
             if self.ingest_full_event:
                 prepared.append(self.flare.enrich_event(event))
             else:
                 prepared.append(event)
-        return prepared
+            if seen is not None and uid:
+                seen.add(uid)
+        return prepared, skipped
 
     def _drain_feed(
         self,
@@ -226,8 +248,9 @@ class IngestionPipeline:
         severities: Optional[list],
         source_types: Optional[list],
         remaining: Optional[int],
+        seen: Optional[set] = None,
     ) -> tuple:
-        """Page one feed until it ends or ``remaining`` events are collected."""
+        """Page one feed until it ends or ``remaining`` new events are collected."""
         from_token = state.get("last_next_token") or None
         if isinstance(from_token, str) and not from_token.strip():
             from_token = None
@@ -248,6 +271,7 @@ class IngestionPipeline:
 
         running_watermark = watermark_ts
         total_fetched = 0
+        skipped_duplicates = 0
         findings: list = []
 
         while True:
@@ -292,8 +316,10 @@ class IngestionPipeline:
                     break
                 items = items[:room]
 
-            findings.extend(self._prepare_events(items))
-            total_fetched += len(items)
+            prepared, skipped = self._prepare_events(items, seen)
+            findings.extend(prepared)
+            skipped_duplicates += skipped
+            total_fetched += len(prepared)
 
             # Newest matched_at on this page (search order is ascending).
             page_max_ts = max_event_timestamp(items)
@@ -305,7 +331,9 @@ class IngestionPipeline:
                     running_watermark = page_max_ts
 
             state["last_next_token"] = from_token or ""
-            if running_watermark and total_fetched:
+            # Advance past this page even when every event was already collected
+            # from an earlier alert, so the next run does not read it again.
+            if running_watermark and items:
                 state["last_processed_timestamp"] = running_watermark
             state["initial_backfill_start"] = initial_backfill_start
 
@@ -330,10 +358,10 @@ class IngestionPipeline:
                 continuation,
             )
 
-        return findings, state, total_fetched, ingest_mode
+        return findings, state, total_fetched, ingest_mode, skipped_duplicates
 
     def _identifier_rules(self, alerts: list) -> tuple:
-        """Keep identifier-scoped rules for this tenant. Group rules are skipped."""
+        """Keep identifier and tenant rules for this tenant. Group rules are skipped."""
         selected: dict = {}
         skipped_groups = 0
         for alert in alerts or []:
@@ -349,9 +377,14 @@ class IngestionPipeline:
             if feed_type == "group":
                 skipped_groups += 1
                 continue
-            if feed_type != "identifier" or feed.get("id") in (None, ""):
+            if feed_type == "tenant" and feed.get("id") in (None, ""):
+                feed_kind = "tenant"
+                identifier_id = None
+            elif feed_type == "identifier" and feed.get("id") not in (None, ""):
+                feed_kind = "identifier"
+                identifier_id = str(feed.get("id")).strip()
+            else:
                 continue
-            identifier_id = str(feed.get("id")).strip()
             alert_id = alert.get("id")
             rule_key = (
                 str(alert_id).strip()
@@ -375,6 +408,7 @@ class IngestionPipeline:
             bucket = selected.setdefault(
                 rule_key,
                 {
+                    "feed_kind": feed_kind,
                     "identifier_id": identifier_id,
                     "alert_id": alert_id,
                     "alert_name": alert.get("name"),
@@ -395,7 +429,7 @@ class IngestionPipeline:
             config_snapshot=self._config_snapshot(),
             logger_instance=self.logger,
         )
-        findings, state, total_fetched, ingest_mode = self._drain_feed(
+        findings, state, total_fetched, ingest_mode, _skipped = self._drain_feed(
             state,
             self.flare.fetch_events_page,
             severities=self.severities,
@@ -419,19 +453,46 @@ class IngestionPipeline:
         if not isinstance(feeds, dict):
             feeds = {}
 
-        # Same catalog expansion as Events mode. Empty connector filters become
-        # every severity and every source type, then those lists are sent on
-        # the identifier search. Alert search_types and risks are not filters.
+        # Empty severity filter expands to the full catalog, then each rule
+        # keeps only severities also on that rule. Categories are different:
+        # a filled Source Types Filter keeps only values also on the rule;
+        # an empty one sends that rule's search_types unchanged.
         self._resolve_filters()
         rules, skipped_groups = self._identifier_rules(self.flare.list_alert_rules())
+        if not rules:
+            if skipped_groups:
+                empty_message = (
+                    "No identifier alert rules were found for this tenant. "
+                    f"{skipped_groups} group alert rule(s) were ignored. "
+                    "No events were fetched. Create an identifier alert rule in "
+                    "Flare, or turn off Fetch Via Alerts to use the tenant event feed."
+                )
+            else:
+                empty_message = (
+                    "No alert rules were found for this tenant, so no events were "
+                    "fetched. Check that alert rules exist in Flare, or turn off "
+                    "Fetch Via Alerts to use the tenant event feed."
+                )
+            self._log("info", empty_message)
+            state["alert_feeds"] = feeds
+            state["fetch_mode"] = FETCH_MODE_ALERTS
+            return {
+                "ingest_mode": FETCH_MODE_ALERTS,
+                "fetched": 0,
+                "findings": [],
+                "checkpoint": state,
+                "resolved_severities": list(self.severities),
+                "resolved_source_types": list(self.source_types),
+                "message": empty_message,
+            }
+
         self._log(
             "info",
-            "Fetch mode Alerts: %s identifier rule(s); skipped %s group rule(s). "
-            "Using connector filters severities=%s source_types=%s.",
+            "Found %s alert rule(s) for this tenant. Selected severities: %s. "
+            "Selected categories: %s.",
             len(rules),
-            skipped_groups,
-            list(self.severities),
-            list(self.source_types),
+            ", ".join(self.severities) or "(none)",
+            ", ".join(self.source_types) or "(none)",
         )
 
         findings: list = []
@@ -448,11 +509,46 @@ class IngestionPipeline:
                 )
                 break
             identifier_id = rule["identifier_id"]
+            alert_severities = risks_to_severities(rule.get("risks"))
+            alert_types = [
+                str(type_name).strip()
+                for type_name in (rule.get("search_types") or [])
+                if str(type_name).strip()
+            ]
+            severities = _values_in_both(self.severities, alert_severities)
+            # Blank Source Types Filter means "use this alert rule's categories",
+            # not the connector catalog. A filled filter keeps the overlap only.
+            selected_categories = parse_csv_list(self.source_types_filter_raw)
+            if selected_categories:
+                source_types = _values_in_both(self.source_types, alert_types)
+            else:
+                source_types = list(alert_types)
+            self._log(
+                "info",
+                "Alert %s: UI severities=%s categories=%s; alert risks=%s "
+                "search_types=%s; sending severities=%s categories=%s.",
+                rule.get("alert_id"),
+                list(self.severities),
+                selected_categories or "(empty, using alert search_types)",
+                alert_severities,
+                alert_types,
+                severities,
+                source_types,
+            )
+            if not severities or not source_types:
+                self._log(
+                    "info",
+                    "Skipping alert %s: no severity or category is in both the "
+                    "config UI and the alert rule.",
+                    rule.get("alert_id"),
+                )
+                continue
             feed_state = reconcile_checkpoint(
                 dict(feeds.get(rule_key) or {}),
                 self.backfill_range_days,
                 config_snapshot={
                     "fetch_mode": FETCH_MODE_ALERTS,
+                    "feed_kind": rule.get("feed_kind"),
                     "identifier_id": identifier_id,
                     "alert_id": rule.get("alert_id"),
                     "selected_severities": list(self.severities),
@@ -460,17 +556,30 @@ class IngestionPipeline:
                 },
                 logger_instance=self.logger,
             )
-            def fetch_page(_identifier_id=identifier_id, **kwargs):
-                return self.flare.fetch_identifier_events_page(_identifier_id, **kwargs)
+            if rule.get("feed_kind") == "tenant":
+                fetch_page = self.flare.fetch_events_page
+            else:
+                def fetch_page(_identifier_id=identifier_id, **kwargs):
+                    return self.flare.fetch_identifier_events_page(
+                        _identifier_id, **kwargs
+                    )
 
-            feed_findings, feed_state, _fetched, _mode = self._drain_feed(
+            feed_findings, feed_state, _fetched, _mode, skipped_duplicates = self._drain_feed(
                 feed_state,
                 fetch_page,
-                severities=self.severities,
-                source_types=self.source_types,
+                severities=severities,
+                source_types=source_types,
                 remaining=remaining,
+                seen=seen,
             )
             feeds[rule_key] = feed_state
+            if skipped_duplicates:
+                self._log(
+                    "info",
+                    "Alert %s: skipped %s event(s) already fetched from an earlier alert.",
+                    rule.get("alert_id"),
+                    skipped_duplicates,
+                )
             stamp = {
                 "alert_id": rule.get("alert_id"),
                 "alert_name": rule.get("alert_name"),
@@ -481,11 +590,6 @@ class IngestionPipeline:
                 "risks": list(rule.get("risks") or []),
             }
             for event in feed_findings:
-                uid = _event_uid(event)
-                if uid and uid in seen:
-                    continue
-                if uid:
-                    seen.add(uid)
                 if isinstance(event, dict):
                     event["_flare_alert_rule"] = stamp
                 findings.append(event)
@@ -494,6 +598,17 @@ class IngestionPipeline:
 
         state["alert_feeds"] = feeds
         state["fetch_mode"] = FETCH_MODE_ALERTS
+        if not findings:
+            message = (
+                "No events were fetched from the alert rules. The selected "
+                "severities or categories did not match any alert rule, or the "
+                "matching rules returned no events."
+            )
+            self._log("info", message)
+        else:
+            message = (
+                f"Fetched {len(findings)} event(s) from {len(rules)} alert rule(s)."
+            )
         return {
             "ingest_mode": FETCH_MODE_ALERTS,
             "fetched": len(findings),
@@ -501,10 +616,7 @@ class IngestionPipeline:
             "checkpoint": state,
             "resolved_severities": list(self.severities),
             "resolved_source_types": list(self.source_types),
-            "message": (
-                f"Fetched {len(findings)} Flare event(s) from "
-                f"{len(rules)} identifier alert rule(s)."
-            ),
+            "message": message,
         }
 
     def run(self, checkpoint: Optional[dict] = None) -> dict:

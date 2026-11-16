@@ -430,7 +430,7 @@ def create_alerts(
         tenant_key,
     )
 
-    for event in events:
+    for index, event in enumerate(events, start=1):
         source_type = _source_type(event)
         display_type = TYPE_DISPLAY_NAME.get(
             source_type, source_type.replace("_", " ").title()
@@ -438,17 +438,17 @@ def create_alerts(
         finding_key = _uid(event) or str(uuid.uuid4())
         # TEMP: suffix ticket/display ids so already-ingested Flare UIDs are
         # treated as new alerts during re-test. Remove before shipping.
-        ingest_test_suffix = ":test-38"
+        ingest_test_suffix = ":test-58"
         alert_id = f"{tenant_key}:{finding_key}{ingest_test_suffix}"
         severity = _severity(event)
         event_time = _unix_timestamp(event, current_time)
         description = _description(event)
 
         alert = AlertInfo()
-        alert.display_id = f"{VENDOR_NAME}:{finding_key}{ingest_test_suffix}"
+        alert.display_id = f"{VENDOR_NAME}:{finding_key}"
         alert.ticket_id = alert_id
-        # Stable rule_generator so closed-case ticket lookup finds Flare alerts.
-        alert.rule_generator = VENDOR_NAME+"-test-38"
+        # Vendor plus Flare event type, e.g. Flare-listing.
+        alert.rule_generator = f"{VENDOR_NAME}{finding_key}{ingest_test_suffix} {source_type} {index}"
         alert.device_event_class_id = alert_id
         alert.name = _title(event)
         # Grouping key is the monitored hostname from identifiers[].name.
@@ -475,6 +475,7 @@ def create_alerts(
             "TenantId": tenant_key,
             "FlareUid": finding_key,
             "CaseId": alert_id,
+            "IngestIndex": index,
         }
         alerts.append(alert)
 

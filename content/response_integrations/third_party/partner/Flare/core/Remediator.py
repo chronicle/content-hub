@@ -4,7 +4,7 @@ Auto-remediation sync: closed SOAR Flare cases → Flare remediate.
 Uses SOAR SDK only (no Google service account):
   - Prefer high-level SiemplifyAction methods when present
   - On connectors (SiemplifyBase), call the same SDK HTTP endpoints via session
-  - First run: fetch closed cases since epoch (ALL_CLOSED_CASES)
+  - First run: record the current time and do not search older closed cases
   - Later runs: fetch closed since last_successful_check_timestamp
   - Flare remediate API uses a fixed batch size of 10
 """
@@ -342,8 +342,10 @@ class SoarRemediator:
 
     def get_query_start_time(self) -> Optional[datetime]:
         """
-        Return the last successful remediation timestamp, or None to mean
-        "fetch all closed cases" on the first run.
+        Return the last successful remediation timestamp.
+
+        None means this connector has not started remediation yet. The first
+        run records the current time and does not search older closed cases.
         """
         return parse_iso_timestamp(self.state.get("last_successful_check_timestamp"))
 
@@ -722,13 +724,50 @@ class SoarRemediator:
 
         return pending, skipped, per_item
 
+    def _result(
+        self,
+        message: str,
+        *,
+        applied: int = 0,
+        applied_uids: Optional[list] = None,
+        checked: int = 0,
+        skipped: int = 0,
+        pending_count: int = 0,
+        checkpoint_used: str = "",
+        new_checkpoint: Optional[str] = None,
+        errors: Optional[list] = None,
+    ) -> dict:
+        return {
+            "message": message,
+            "remediated_count": applied,
+            "remediated_uids": applied_uids or [],
+            "alerts_checked": checked,
+            "already_processed_skipped": skipped,
+            "pending_remediation_count": pending_count,
+            "checkpoint_used": checkpoint_used,
+            "new_checkpoint_saved": new_checkpoint,
+            "errors": errors or [],
+            "state": self.state,
+        }
+
     def run_once(self) -> dict:
         start_time = self.get_query_start_time()
         current_run = utc_now_iso()
-        checkpoint_label = (
-            start_time.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-            if start_time
-            else "ALL_CLOSED_CASES"
+        if start_time is None:
+            self.state["last_successful_check_timestamp"] = current_run
+            msg = (
+                "Remediation starts from this run. Cases closed before "
+                f"{current_run} are not sent to Flare."
+            )
+            self._log("info", msg)
+            return self._result(
+                msg,
+                checkpoint_used="START_FROM_NOW",
+                new_checkpoint=current_run,
+            )
+
+        checkpoint_label = start_time.astimezone(timezone.utc).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
         )
 
         closed_items = self.fetch_closed_flare_cases(start_time)
@@ -750,11 +789,13 @@ class SoarRemediator:
                     flare_url_for_uid(uid),
                 )
 
-        # Advance when we found closed items and either remediated or only saw
-        # already-processed ones. Do not advance on an empty lookup window.
-        has_work = bool(closed_items)
-        can_advance = has_work and not result["errors"] and (
-            result["applied"] > 0 or (skipped > 0 and not pending)
+        # Advance after a clean run, including when nothing was closed, so the
+        # next run does not repeat the same window. Keep the timestamp when
+        # Flare remediate failed, or when closed cases had no Flare UID.
+        can_advance = not result["errors"] and (
+            not closed_items
+            or result["applied"] > 0
+            or (skipped > 0 and not pending)
         )
 
         new_checkpoint = None
@@ -786,7 +827,7 @@ class SoarRemediator:
         elif not closed_items:
             msg = (
                 "No closed Flare SOAR cases/alerts since "
-                f"{checkpoint_label}."
+                f"{checkpoint_label}. Checkpoint advanced to {new_checkpoint}."
             )
         elif not pending and skipped:
             msg = (
@@ -805,18 +846,17 @@ class SoarRemediator:
             )
 
         self._log("info", msg)
-        return {
-            "message": msg,
-            "remediated_count": result["applied"],
-            "remediated_uids": pending[: result["applied"]] if result["applied"] else [],
-            "alerts_checked": len(closed_items),
-            "already_processed_skipped": skipped,
-            "pending_remediation_count": len(pending),
-            "checkpoint_used": checkpoint_label,
-            "new_checkpoint_saved": new_checkpoint,
-            "errors": result["errors"],
-            "state": self.state,
-        }
+        return self._result(
+            msg,
+            applied=result["applied"],
+            applied_uids=pending[: result["applied"]] if result["applied"] else [],
+            checked=len(closed_items),
+            skipped=skipped,
+            pending_count=len(pending),
+            checkpoint_used=checkpoint_label,
+            new_checkpoint=new_checkpoint,
+            errors=result["errors"],
+        )
 
 
 # Backwards-compatible alias

@@ -144,7 +144,8 @@ def test_create_alerts_sets_name_and_description(monkeypatch) -> None:
     assert len(alerts) == 1
     alert = alerts[0]
     assert alert.name == event["data"]["title"]
-    assert alert.rule_generator == VENDOR_NAME
+    assert alert.rule_generator == f"{VENDOR_NAME}-listing"
+    assert alert.extensions["IngestIndex"] == 1
     assert event["data"]["content"] in alert.description
     assert alert.events[0]["ThreatActor"] == "Elan Sel'Sabagno"
 
