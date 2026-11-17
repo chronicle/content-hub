@@ -165,25 +165,11 @@ def _host_from_value(value: str) -> str:
 
 
 def _destination_host(event: dict) -> str:
-    """Hostname SecOps uses for the Product=Flare DestinationHostName rule.
+    """Monitored identifier name, used as DestinationHostName and the grouping key.
 
-    Case membership stays in the Alert Grouping setting. This only supplies
-    the entity that setting matches.
+    Victim domain and other event fields are not used. An event with no
+    identifier name has no grouping key.
     """
-    data = _data(event)
-    for key in ("hostname", "domain", "host"):
-        raw = data.get(key)
-        if raw and _looks_like_host(str(raw)):
-            host = _host_from_value(str(raw))
-            if host and _looks_like_host(host):
-                return host
-
-    victim = _as_dict(data.get("victim_information"))
-    if victim.get("domain") and _looks_like_host(str(victim["domain"])):
-        host = _host_from_value(str(victim["domain"]))
-        if host and _looks_like_host(host):
-            return host
-
     for ident in _identifiers(event):
         if not isinstance(ident, dict) or not ident.get("name"):
             continue
@@ -438,22 +424,21 @@ def create_alerts(
         finding_key = _uid(event) or str(uuid.uuid4())
         # TEMP: suffix ticket/display ids so already-ingested Flare UIDs are
         # treated as new alerts during re-test. Remove before shipping.
-        ingest_test_suffix = ":test-58"
+        ingest_test_suffix = ":test-67"
         alert_id = f"{tenant_key}:{finding_key}{ingest_test_suffix}"
         severity = _severity(event)
         event_time = _unix_timestamp(event, current_time)
         description = _description(event)
 
         alert = AlertInfo()
-        alert.display_id = f"{VENDOR_NAME}:{finding_key}"
+        alert.display_id = f"{VENDOR_NAME}:{finding_key}{ingest_test_suffix}-{index}"
         alert.ticket_id = alert_id
         # Vendor plus Flare event type, e.g. Flare-listing.
-        alert.rule_generator = f"{VENDOR_NAME}{finding_key}{ingest_test_suffix} {source_type} {index}"
+        alert.rule_generator = f"{VENDOR_NAME} {ingest_test_suffix}-{index}"
         alert.device_event_class_id = alert_id
         alert.name = _title(event)
-        # Grouping key is the monitored hostname from identifiers[].name.
-        # Event type remains on the event as event_type when no host exists.
-        grouping_key = _destination_host(event) or source_type
+        # Identifier name only. No identifier name leaves the grouping key empty.
+        grouping_key = _destination_host(event)
         alert.source_grouping_identifier = grouping_key
         alert.sourceGroupIdentifier = grouping_key
         alert.start_time = event_time

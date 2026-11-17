@@ -523,11 +523,15 @@ class IngestionPipeline:
                 source_types = _values_in_both(self.source_types, alert_types)
             else:
                 source_types = list(alert_types)
+            alert_label = "{} ({})".format(
+                rule.get("alert_id"),
+                rule.get("alert_name") or "unnamed",
+            )
             self._log(
                 "info",
                 "Alert %s: UI severities=%s categories=%s; alert risks=%s "
                 "search_types=%s; sending severities=%s categories=%s.",
-                rule.get("alert_id"),
+                alert_label,
                 list(self.severities),
                 selected_categories or "(empty, using alert search_types)",
                 alert_severities,
@@ -540,7 +544,7 @@ class IngestionPipeline:
                     "info",
                     "Skipping alert %s: no severity or category is in both the "
                     "config UI and the alert rule.",
-                    rule.get("alert_id"),
+                    alert_label,
                 )
                 continue
             feed_state = reconcile_checkpoint(
@@ -564,7 +568,7 @@ class IngestionPipeline:
                         _identifier_id, **kwargs
                     )
 
-            feed_findings, feed_state, _fetched, _mode, skipped_duplicates = self._drain_feed(
+            feed_findings, feed_state, fetched_count, _mode, skipped_duplicates = self._drain_feed(
                 feed_state,
                 fetch_page,
                 severities=severities,
@@ -573,11 +577,18 @@ class IngestionPipeline:
                 seen=seen,
             )
             feeds[rule_key] = feed_state
+            self._log(
+                "info",
+                "Alert %s: fetched %s event(s); %s kept after dropping duplicates.",
+                alert_label,
+                fetched_count + skipped_duplicates,
+                fetched_count,
+            )
             if skipped_duplicates:
                 self._log(
                     "info",
                     "Alert %s: skipped %s event(s) already fetched from an earlier alert.",
-                    rule.get("alert_id"),
+                    alert_label,
                     skipped_duplicates,
                 )
             stamp = {

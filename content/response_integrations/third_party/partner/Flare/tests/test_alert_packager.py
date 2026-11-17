@@ -100,6 +100,51 @@ def test_build_event_dict_driller_fields() -> None:
     assert payload["url"] == event["data"]["url"]
 
 
+def test_grouping_uses_identifier_name_not_victim_domain(monkeypatch) -> None:
+    from ..core import AlertPackager as packager_mod
+    import soar_sdk.SiemplifyConnectorsDataModel as connectors_dm
+
+    monkeypatch.setattr(packager_mod, "unix_now", lambda: 1_700_000_000_000)
+
+    class FakeAlertInfo:
+        def __init__(self) -> None:
+            self.extensions = {}
+            self.events = []
+            self.case_tags = []
+
+    monkeypatch.setattr(connectors_dm, "AlertInfo", FakeAlertInfo)
+    siemplify = SimpleNamespace(
+        context=SimpleNamespace(
+            connector_info=SimpleNamespace(environment="Default Environment")
+        )
+    )
+    event = {
+        "metadata": {
+            "uid": "document/cactus_blog/testbench_ransomware_2026-10-18",
+            "type": "ransomleak",
+            "severity": "critical",
+        },
+        "identifiers": [{"id": 23077811, "name": "testbench.qa.flared.io"}],
+        "data": {
+            "victim_information": {"domain": "flare.io", "name": "Flare"},
+        },
+        "event_type": "ransomleak",
+    }
+    payload = build_event_dict(event, 1, 1, tenant_id=747671)
+    assert payload["DestinationHostName"] == "testbench.qa.flared.io"
+    assert payload["victim_domain"] == "flare.io"
+
+    alert = create_alerts([event], siemplify, tenant_id=747671)[0]
+    assert alert.source_grouping_identifier == "testbench.qa.flared.io"
+    assert alert.sourceGroupIdentifier == "testbench.qa.flared.io"
+
+    event.pop("identifiers")
+    ungrouped = create_alerts([event], siemplify, tenant_id=747671)[0]
+    assert ungrouped.source_grouping_identifier == ""
+    assert ungrouped.sourceGroupIdentifier == ""
+    assert "DestinationHostName" not in build_event_dict(event, 1, 1)
+
+
 def test_build_event_dict_null_safe_missing_nests() -> None:
     payload = build_event_dict({"metadata": {"uid": "a/b/c"}}, 1, 1)
     assert payload["product_log_id"] == "a/b/c"
