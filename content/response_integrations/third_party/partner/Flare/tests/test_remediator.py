@@ -67,3 +67,82 @@ class TestRemediationCheckpoint:
         assert result["new_checkpoint_saved"] is None
         assert result["state"]["last_successful_check_timestamp"] == "2026-11-01T00:00:00Z"
         remediator.flare.remediate_events.assert_not_called()
+
+
+TICKET = "747671:domain_ip_address/flare/scatterholt.vercel.tech/520415225:test-67"
+UID = "domain_ip_address/flare/scatterholt.vercel.tech/520415225"
+
+
+class TestTrackedCloseSync:
+    def test_first_run_stores_tickets_and_does_not_remediate(self) -> None:
+        remediator = _remediator({})
+        remediator.fetch_closed_flare_cases = Mock()
+
+        result = remediator.run_once(ingest_tickets=[TICKET])
+
+        remediator.fetch_closed_flare_cases.assert_not_called()
+        remediator.flare.remediate_events.assert_not_called()
+        assert result["checkpoint_used"] == "START_FROM_NOW"
+        assert result["state"]["tracked_tickets"] == [TICKET]
+
+    def test_tracked_closed_ticket_is_remediated(self) -> None:
+        remediator = _remediator(
+            {
+                "last_successful_check_timestamp": "2026-11-01T00:00:00Z",
+                "processed_alerts": {},
+                "tracked_tickets": [TICKET],
+            }
+        )
+        remediator.flare.remediate_events.return_value = {
+            "applied": 1,
+            "applied_uids": [UID],
+            "errors": [],
+        }
+        remediator._search_closed_cases = Mock(
+            return_value=[
+                {
+                    "id": "139297",
+                    "alerts": [
+                        {
+                            "ticket_id": TICKET,
+                            "extensions": {"FlareUid": UID},
+                        }
+                    ],
+                }
+            ]
+        )
+
+        result = remediator.run_once()
+
+        remediator.flare.remediate_events.assert_called_once()
+        assert remediator.flare.remediate_events.call_args.args[0] == [UID]
+        assert result["remediated_count"] == 1
+        assert result["new_checkpoint_saved"]
+
+    def test_untracked_closed_case_is_ignored(self) -> None:
+        remediator = _remediator(
+            {
+                "last_successful_check_timestamp": "2026-11-01T00:00:00Z",
+                "processed_alerts": {},
+                "tracked_tickets": [TICKET],
+            }
+        )
+        remediator._search_closed_cases = Mock(
+            return_value=[
+                {
+                    "id": "999",
+                    "alerts": [
+                        {
+                            "ticket_id": "747671:other-event",
+                            "extensions": {"FlareUid": "other-event"},
+                        }
+                    ],
+                }
+            ]
+        )
+
+        result = remediator.run_once()
+
+        remediator.flare.remediate_events.assert_not_called()
+        assert result["alerts_checked"] == 0
+        assert result["new_checkpoint_saved"]

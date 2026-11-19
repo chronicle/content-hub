@@ -145,6 +145,45 @@ def test_grouping_uses_identifier_name_not_victim_domain(monkeypatch) -> None:
     assert "DestinationHostName" not in build_event_dict(event, 1, 1)
 
 
+def test_severity_uses_metadata_not_tenant_override(monkeypatch) -> None:
+    from ..core import AlertPackager as packager_mod
+    import soar_sdk.SiemplifyConnectorsDataModel as connectors_dm
+
+    monkeypatch.setattr(packager_mod, "unix_now", lambda: 1_700_000_000_000)
+
+    class FakeAlertInfo:
+        def __init__(self) -> None:
+            self.extensions = {}
+            self.events = []
+            self.case_tags = []
+
+    monkeypatch.setattr(connectors_dm, "AlertInfo", FakeAlertInfo)
+    siemplify = SimpleNamespace(
+        context=SimpleNamespace(
+            connector_info=SimpleNamespace(environment="Default Environment")
+        )
+    )
+    event = {
+        "metadata": {
+            "uid": "driller/driller_github/testbench_source_code_2026-10-27",
+            "type": "driller",
+            "severity": "high",
+        },
+        "tenant_metadata": {
+            "severity": {"original": "high", "override": "high"},
+            "tags": ["Test 1"],
+        },
+        "identifiers": [{"id": 23077811, "name": "testbench.qa.flared.io"}],
+        "data": {"title": "Secret File yaml/secret_secrets.yaml"},
+        "event_type": "driller_source_code",
+    }
+    payload = build_event_dict(event, 1, 1, tenant_id=747671)
+    assert payload["Severity"] == "high"
+    alert = create_alerts([event], siemplify, tenant_id=747671)[0]
+    assert alert.priority == 80
+    assert alert.events[0]["Severity"] == "high"
+
+
 def test_build_event_dict_null_safe_missing_nests() -> None:
     payload = build_event_dict({"metadata": {"uid": "a/b/c"}}, 1, 1)
     assert payload["product_log_id"] == "a/b/c"
@@ -189,7 +228,7 @@ def test_create_alerts_sets_name_and_description(monkeypatch) -> None:
     assert len(alerts) == 1
     alert = alerts[0]
     assert alert.name == event["data"]["title"]
-    assert alert.rule_generator == f"{VENDOR_NAME}-listing"
+    assert alert.rule_generator == f"{VENDOR_NAME}-221320"
     assert alert.extensions["IngestIndex"] == 1
     assert event["data"]["content"] in alert.description
     assert alert.events[0]["ThreatActor"] == "Elan Sel'Sabagno"

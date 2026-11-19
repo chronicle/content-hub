@@ -50,16 +50,17 @@ def _tenant_meta(event: dict) -> dict:
 
 
 def _severity(event: dict) -> str:
+    """Flare event severity from metadata.severity, not tenant_metadata.severity.
+
+    tenant_metadata.severity is an object ({original, override}) and must not
+    be stringified into the SecOps Severity field.
+    """
     meta = _metadata(event)
-    tenant = _tenant_meta(event)
     data = _data(event)
-    raw = (
-        tenant.get("severity")
-        or data.get("severity")
-        or meta.get("severity")
-        or "info"
-    )
-    return str(raw).strip().lower() or "info"
+    for raw in (meta.get("severity"), data.get("severity")):
+        if isinstance(raw, str) and raw.strip():
+            return raw.strip().lower()
+    return "info"
 
 
 def _source_type(event: dict) -> str:
@@ -407,6 +408,12 @@ def create_alerts(
 
     alerts = []
     current_time = unix_now()
+    # Flare-13044 at 01:30:44 UTC. Same clock for every alert in this package.
+    rule_time = int(
+        datetime.datetime.fromtimestamp(
+            current_time / 1000, tz=datetime.timezone.utc
+        ).strftime("%H%M%S")
+    )
     tenant_key = str(tenant_id or "flare")
     safe_log(
         logger_instance,
@@ -424,7 +431,7 @@ def create_alerts(
         finding_key = _uid(event) or str(uuid.uuid4())
         # TEMP: suffix ticket/display ids so already-ingested Flare UIDs are
         # treated as new alerts during re-test. Remove before shipping.
-        ingest_test_suffix = ":test-67"
+        ingest_test_suffix = ":test-84"
         alert_id = f"{tenant_key}:{finding_key}{ingest_test_suffix}"
         severity = _severity(event)
         event_time = _unix_timestamp(event, current_time)
@@ -433,8 +440,7 @@ def create_alerts(
         alert = AlertInfo()
         alert.display_id = f"{VENDOR_NAME}:{finding_key}{ingest_test_suffix}-{index}"
         alert.ticket_id = alert_id
-        # Vendor plus Flare event type, e.g. Flare-listing.
-        alert.rule_generator = f"{VENDOR_NAME} {ingest_test_suffix}-{index}"
+        alert.rule_generator = f"{VENDOR_NAME}-{rule_time}"
         alert.device_event_class_id = alert_id
         alert.name = _title(event)
         # Identifier name only. No identifier name leaves the grouping key empty.

@@ -138,8 +138,8 @@ class TestFetchMode:
     def test_empty_connector_filters_match_events_mode(self) -> None:
         """Blank UI filters stay the full catalog in Events mode.
 
-        Alerts mode still intersects severities with the alert rule. A blank
-        category filter sends that rule's search_types.
+        Alerts mode sends the alert rule's risks and search_types when the
+        connector filters are blank.
         """
         alerts = [
             {
@@ -245,8 +245,8 @@ class TestFetchMode:
         assert stub.identifier_calls[0][1]["source_types"] == ["listing"]
         assert stub.identifier_calls[0][1]["severities"] == ["critical"]
 
-    def test_empty_category_filter_sends_alert_search_types(self) -> None:
-        """A blank category filter sends the alert rule's search_types as-is."""
+    def test_empty_filters_send_alert_risks_and_search_types(self) -> None:
+        """Blank severity and category filters send the alert rule values."""
         alert_types = [
             "ad",
             "blog_post",
@@ -262,7 +262,7 @@ class TestFetchMode:
                     "tenant_id": 747671,
                     "feed_definition": {"type": "identifier", "id": 23077811},
                     "search_types": alert_types,
-                    "risks": [1, 2, 3, 4, 5],
+                    "risks": [2, 3, 4, 5],
                 },
             ],
             pages={"23077811": {"items": [], "next": None}},
@@ -281,7 +281,6 @@ class TestFetchMode:
         assert len(stub.identifier_calls) == 1
         assert stub.identifier_calls[0][1]["source_types"] == alert_types
         assert stub.identifier_calls[0][1]["severities"] == [
-            "info",
             "low",
             "medium",
             "high",

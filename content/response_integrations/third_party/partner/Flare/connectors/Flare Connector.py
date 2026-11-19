@@ -122,6 +122,7 @@ def load_remediation_state(siemplify, tenant_id: int) -> dict:
     empty = {
         "last_successful_check_timestamp": None,
         "processed_alerts": {},
+        "tracked_tickets": [],
         "tenant_id": int(tenant_id),
     }
     try:
@@ -139,6 +140,7 @@ def load_remediation_state(siemplify, tenant_id: int) -> dict:
         if not data:
             return empty
         data.setdefault("processed_alerts", {})
+        data.setdefault("tracked_tickets", [])
         data["tenant_id"] = int(tenant_id)
         return data
     except Exception as exc:
@@ -295,7 +297,13 @@ def main(is_test_run: bool):
                     state=rem_state,
                     logger_instance=siemplify.LOGGER,
                 )
-                rem_result = remediator.run_once()
+                ticket_ids = [
+                    str(getattr(alert, "ticket_id", "") or "").strip()
+                    for alert in tenant_alerts
+                ]
+                rem_result = remediator.run_once(
+                    ingest_tickets=[ticket for ticket in ticket_ids if ticket]
+                )
                 if rem_result.get("message"):
                     siemplify.LOGGER.info(
                         f"Tenant {tenant_id}: {rem_result.get('message')}"

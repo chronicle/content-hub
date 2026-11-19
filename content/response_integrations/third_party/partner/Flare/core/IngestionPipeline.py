@@ -453,10 +453,8 @@ class IngestionPipeline:
         if not isinstance(feeds, dict):
             feeds = {}
 
-        # Empty severity filter expands to the full catalog, then each rule
-        # keeps only severities also on that rule. Categories are different:
-        # a filled Source Types Filter keeps only values also on the rule;
-        # an empty one sends that rule's search_types unchanged.
+        # Blank Severity / Source Types filters mean "use this alert rule".
+        # A filled filter keeps only values also on that rule.
         self._resolve_filters()
         rules, skipped_groups = self._identifier_rules(self.flare.list_alert_rules())
         if not rules:
@@ -486,13 +484,15 @@ class IngestionPipeline:
                 "message": empty_message,
             }
 
+        selected_severities = parse_csv_list(self.severity_filter_raw)
+        selected_categories = parse_csv_list(self.source_types_filter_raw)
         self._log(
             "info",
             "Found %s alert rule(s) for this tenant. Selected severities: %s. "
             "Selected categories: %s.",
             len(rules),
-            ", ".join(self.severities) or "(none)",
-            ", ".join(self.source_types) or "(none)",
+            ", ".join(selected_severities) or "(empty, using alert risks)",
+            ", ".join(selected_categories) or "(empty, using alert search_types)",
         )
 
         findings: list = []
@@ -515,10 +515,10 @@ class IngestionPipeline:
                 for type_name in (rule.get("search_types") or [])
                 if str(type_name).strip()
             ]
-            severities = _values_in_both(self.severities, alert_severities)
-            # Blank Source Types Filter means "use this alert rule's categories",
-            # not the connector catalog. A filled filter keeps the overlap only.
-            selected_categories = parse_csv_list(self.source_types_filter_raw)
+            if selected_severities:
+                severities = _values_in_both(self.severities, alert_severities)
+            else:
+                severities = list(alert_severities)
             if selected_categories:
                 source_types = _values_in_both(self.source_types, alert_types)
             else:
@@ -532,7 +532,7 @@ class IngestionPipeline:
                 "Alert %s: UI severities=%s categories=%s; alert risks=%s "
                 "search_types=%s; sending severities=%s categories=%s.",
                 alert_label,
-                list(self.severities),
+                selected_severities or "(empty, using alert risks)",
                 selected_categories or "(empty, using alert search_types)",
                 alert_severities,
                 alert_types,

@@ -97,6 +97,12 @@ DEFAULT_FLARE_PAGE_SIZE = 10
 DEFAULT_HTTP_TIMEOUT = (10, 60)
 # SOAR SDK HTTP fallbacks (CaseFullDetails, closed-case lookups, etc.).
 DEFAULT_SDK_HTTP_TIMEOUT = (10, 60)
+# Closed-case search used by auto-remediate. Title is the case name, not rule_generator.
+SOAR_CASE_SEARCH_PATH = "external/v1/search/CaseSearchEverything"
+SOAR_CASE_DETAILS_PATH = "external/v1/cases/GetCaseFullDetails/{case_id}"
+SOAR_SEARCH_PAGE_SIZE = 50
+SOAR_TIME_RANGE_MODIFIED = 1
+SOAR_DETAILS_GET_CAP = 25
 MAX_BACKFILL_RANGE_DAYS = 180
 MAX_FLARE_PAGE_SIZE = 10
 # Package / integration release version (keep defs in sync).

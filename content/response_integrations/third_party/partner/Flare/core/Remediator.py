@@ -20,6 +20,11 @@ from urllib.parse import quote, unquote
 from .constants import (
     DEFAULT_FLARE_ACTION_BATCH_SIZE,
     DEFAULT_SDK_HTTP_TIMEOUT,
+    SOAR_CASE_DETAILS_PATH,
+    SOAR_CASE_SEARCH_PATH,
+    SOAR_DETAILS_GET_CAP,
+    SOAR_SEARCH_PAGE_SIZE,
+    SOAR_TIME_RANGE_MODIFIED,
     VENDOR_NAME,
 )
 from .utils import (
@@ -184,6 +189,18 @@ def _iter_alert_events(alert_obj: Any) -> list:
     return []
 
 
+def _add_extension_flare_uid(alert: Any, found: set) -> None:
+    """Read the single FlareUid extension. Ignore the plural flare_uids list."""
+    if not isinstance(alert, dict):
+        return
+    extensions = alert.get("extensions") or alert.get("Extensions") or {}
+    if not isinstance(extensions, dict):
+        return
+    for key in ("FlareUid", "flareUid", "flare_uid"):
+        if key in extensions:
+            _add_uid_string(extensions.get(key), found)
+
+
 def extract_flare_uids_from_obj(obj: Any, found: Optional[set] = None) -> set:
     """
     Extract Flare UIDs only from events belonging to the fetched case/alert.
@@ -202,6 +219,7 @@ def extract_flare_uids_from_obj(obj: Any, found: Optional[set] = None) -> set:
     if alerts:
         for alert in alerts:
             events = _iter_alert_events(alert)
+            _add_extension_flare_uid(alert, found)
             if events:
                 for event in events:
                     _extract_uids_from_event(event, found)
@@ -614,63 +632,174 @@ class SoarRemediator:
             self._log("warning", "GetCasesIdByFilter HTTP lookup failed: %s", exc)
             return []
 
-    def fetch_closed_flare_cases(self, start_time: Optional[datetime]) -> list:
-        """Return list of (case_key, case_payload) for closed Flare cases."""
-        results: list = []
-        seen_keys: set = set()
-        ts_ms = self._query_start_ms(start_time)
+    def _remember_tickets(self, tickets: Optional[list]) -> None:
+        """Keep ticket ids this connector packaged so later closes can be matched."""
+        tracked = [
+            str(item).strip()
+            for item in (self.state.get("tracked_tickets") or [])
+            if str(item).strip()
+        ]
+        seen = set(tracked)
+        for ticket in tickets or []:
+            text = str(ticket or "").strip()
+            if text and text not in seen:
+                seen.add(text)
+                tracked.append(text)
+        self.state["tracked_tickets"] = tracked[-5000:]
 
-        ticket_ids = self._ticket_ids_closed_since(ts_ms)
-        if ticket_ids:
+    def _ticket_ids_in(self, obj: Any) -> set:
+        found: set = set()
+
+        def walk(node: Any) -> None:
+            if isinstance(node, dict):
+                for key in ("ticket_id", "TicketId", "ticketId"):
+                    value = node.get(key)
+                    if value not in (None, ""):
+                        found.add(str(value).strip())
+                for value in node.values():
+                    if isinstance(value, (dict, list)):
+                        walk(value)
+            elif isinstance(node, list):
+                for item in node:
+                    walk(item)
+
+        walk(obj)
+        return found
+
+    def _case_is_tracked(self, case_obj: Any) -> bool:
+        tracked = {
+            str(item).strip()
+            for item in (self.state.get("tracked_tickets") or [])
+            if str(item).strip()
+        }
+        if not tracked or not isinstance(case_obj, dict):
+            return False
+        return bool(self._ticket_ids_in(case_obj) & tracked)
+
+    def _api_root(self) -> str:
+        return str(
+            getattr(self.siemplify, "API_ROOT", "")
+            or getattr(self.siemplify, "api_root", "")
+            or ""
+        ).rstrip("/")
+
+    def _search_closed_cases(self, start_time: Optional[datetime]) -> list:
+        """Closed cases since the baseline. Does not filter by rule_generator."""
+        since_ms = self._query_start_ms(start_time)
+        until_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+        session = getattr(self.siemplify, "session", None)
+        root = self._api_root()
+        if session is not None and root:
+            return self._search_closed_cases_rest(session, root, since_ms, until_ms)
+        loaded = []
+        for case_id in self._closed_case_ids(start_time):
+            case_obj = self._enrich_case_payload(case_id, self._load_case(case_id))
+            if isinstance(case_obj, dict):
+                loaded.append(case_obj)
+            if len(loaded) >= SOAR_DETAILS_GET_CAP:
+                break
+        return loaded
+
+    def _search_closed_cases_rest(self, session, root: str, since_ms: int, until_ms: int) -> list:
+        url = f"{root}/{SOAR_CASE_SEARCH_PATH}?format=camel"
+        payload = {
+            "isCaseClosed": True,
+            "title": VENDOR_NAME,
+            "startTime": datetime.fromtimestamp(
+                max(0, since_ms) / 1000, tz=timezone.utc
+            ).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+            "endTime": datetime.fromtimestamp(
+                max(0, until_ms) / 1000, tz=timezone.utc
+            ).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+            "timeRangeFilter": SOAR_TIME_RANGE_MODIFIED,
+            "pageSize": SOAR_SEARCH_PAGE_SIZE,
+            "requestedPage": 0,
+        }
+        try:
+            environment = str(
+                self.siemplify.context.connector_info.environment or ""
+            ).strip()
+        except Exception:
+            environment = ""
+        if environment:
+            payload["environments"] = [environment]
+        try:
+            response = session.post(url, json=payload, timeout=DEFAULT_SDK_HTTP_TIMEOUT)
+            response.raise_for_status()
+            body = response.json() if callable(getattr(response, "json", None)) else {}
+        except Exception as exc:
+            self._log("warning", "Closed-case SOAR search failed: %s", exc)
+            return []
+        if isinstance(body, list):
+            rows = body
+        elif isinstance(body, dict):
+            rows = body.get("results") or body.get("Results") or []
+        else:
+            rows = []
+        cases = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            if row.get("ticket_id") or row.get("TicketId") or row.get("alerts") or row.get("events"):
+                cases.append(row)
+                continue
+            case_id = row.get("id") or row.get("Id") or row.get("caseId")
+            if not case_id:
+                continue
+            details = self._load_case_rest(session, root, str(case_id))
+            if isinstance(details, dict) and details:
+                merged = dict(row)
+                merged.update(details)
+                cases.append(merged)
+            if len(cases) >= SOAR_DETAILS_GET_CAP:
+                break
+        return cases
+
+    def _load_case_rest(self, session, root: str, case_id: str) -> dict:
+        path = SOAR_CASE_DETAILS_PATH.format(case_id=quote(str(case_id), safe=""))
+        url = f"{root}/{path}?format=camel"
+        try:
+            response = session.get(url, timeout=DEFAULT_SDK_HTTP_TIMEOUT)
+            response.raise_for_status()
+            payload = response.json() if callable(getattr(response, "json", None)) else {}
+        except Exception as exc:
+            self._log("warning", "GetCaseFullDetails failed for case %s: %s", case_id, exc)
+            return {}
+        return payload if isinstance(payload, dict) else {}
+
+    def fetch_closed_flare_cases(self, start_time: Optional[datetime]) -> list:
+        """Return tracked closed cases. Untracked closes are ignored."""
+        tracked = [
+            str(item).strip()
+            for item in (self.state.get("tracked_tickets") or [])
+            if str(item).strip()
+        ]
+        if not tracked:
             self._log(
                 "info",
-                "Closed-case ticket lookup returned %d id(s): %s",
-                len(ticket_ids),
-                ticket_ids[:10],
+                "No ingested Flare tickets are tracked yet, so closed cases were not checked.",
             )
+            return []
 
-        for ticket_id in ticket_ids:
-            ticket_key = str(ticket_id)
-            if not ticket_key or ticket_key in seen_keys:
+        results: list = []
+        seen_keys: set = set()
+        for case_obj in self._search_closed_cases(start_time):
+            if not isinstance(case_obj, dict) or not self._case_is_tracked(case_obj):
                 continue
-            cases = self._cases_from_ticket_id(ticket_key)
-            if cases:
-                for case_id, case_obj in cases:
-                    key = f"case:{case_id}"
-                    if key in seen_keys:
-                        continue
-                    seen_keys.add(key)
-                    results.append((key, case_obj))
-            else:
-                case_obj = self._enrich_case_payload(
-                    ticket_key, self._load_case(ticket_key)
-                )
-                if case_obj is not None:
-                    key = f"case:{ticket_key}"
-                    seen_keys.add(key)
-                    results.append((key, case_obj))
-                else:
-                    # Ticket-only stub — keep for debug; UID extract may still
-                    # succeed if the ticket itself embeds a Flare uid.
-                    key = f"ticket:{ticket_key}"
-                    seen_keys.add(key)
-                    results.append((key, {"ticket_id": ticket_key}))
-
-        for case_id in self._closed_case_ids(start_time):
-            key = f"case:{case_id}"
+            case_id = case_obj.get("id") or case_obj.get("Id") or case_obj.get("caseId")
+            key = f"case:{case_id}" if case_id not in (None, "") else "ticket:" + ",".join(
+                sorted(self._ticket_ids_in(case_obj))
+            )
             if key in seen_keys:
-                continue
-            case_obj = self._enrich_case_payload(case_id, self._load_case(case_id))
-            if case_obj is None:
-                continue
-            if (
-                not _case_is_flare(case_obj, self.rule_generator)
-                and not extract_flare_uids_from_obj(case_obj)
-            ):
                 continue
             seen_keys.add(key)
             results.append((key, case_obj))
-
+        if results:
+            self._log(
+                "info",
+                "Closed-case search kept %s tracked Flare case(s).",
+                len(results),
+            )
         return results
 
     def resolve_targets(self, closed_items: list) -> tuple:
@@ -750,7 +879,8 @@ class SoarRemediator:
             "state": self.state,
         }
 
-    def run_once(self) -> dict:
+    def run_once(self, ingest_tickets: Optional[list] = None) -> dict:
+        self._remember_tickets(ingest_tickets)
         start_time = self.get_query_start_time()
         current_run = utc_now_iso()
         if start_time is None:
