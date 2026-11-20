@@ -6,7 +6,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from ..core.AlertPackager import (
+    _case_rule_generator,
     _description,
+    _finding_title,
     _title,
     build_event_dict,
     create_alerts,
@@ -62,6 +64,8 @@ def test_build_event_dict_leaked_credential_fields() -> None:
 
     assert payload["product_log_id"] == event["metadata"]["uid"]
     assert payload["Severity"] == "high"
+    assert payload["severity"] == "high"
+    assert payload["sa_rule_severity"] == "high"
     assert payload["status"] == "open"
     assert payload["event_type"] == "leaked_credential"
     assert payload["exposure_type"] == "leaked_credential"
@@ -179,9 +183,14 @@ def test_severity_uses_metadata_not_tenant_override(monkeypatch) -> None:
     }
     payload = build_event_dict(event, 1, 1, tenant_id=747671)
     assert payload["Severity"] == "high"
+    assert payload["severity"] == "high"
+    assert payload["sa_rule_severity"] == "high"
     alert = create_alerts([event], siemplify, tenant_id=747671)[0]
     assert alert.priority == 80
+    assert alert.severity == "high"
+    assert alert.sa_rule_severity == "high"
     assert alert.events[0]["Severity"] == "high"
+    assert alert.events[0]["sa_rule_severity"] == "high"
 
 
 def test_build_event_dict_null_safe_missing_nests() -> None:
@@ -204,6 +213,18 @@ def test_description_strips_highlight_marks() -> None:
     assert _description(event) == "Targets example.com today."
 
 
+def test_case_rule_generator_uses_title_or_no_title() -> None:
+    listing = _by_type("listing")
+    assert _finding_title(listing) == listing["data"]["title"]
+    assert _case_rule_generator(listing) == (
+        f"{VENDOR_NAME}-{listing['data']['title']}"
+    )
+
+    leaked = _by_type("leaked_credential")
+    assert _finding_title(leaked) == ""
+    assert _case_rule_generator(leaked) == f"{VENDOR_NAME} - No Title"
+
+
 def test_create_alerts_sets_name_and_description(monkeypatch) -> None:
     from ..core import AlertPackager as packager_mod
     import soar_sdk.SiemplifyConnectorsDataModel as connectors_dm
@@ -215,6 +236,7 @@ def test_create_alerts_sets_name_and_description(monkeypatch) -> None:
             self.extensions = {}
             self.events = []
             self.case_tags = []
+            self.alert_metadata = {}
 
     monkeypatch.setattr(connectors_dm, "AlertInfo", FakeAlertInfo)
 
@@ -228,10 +250,55 @@ def test_create_alerts_sets_name_and_description(monkeypatch) -> None:
     assert len(alerts) == 1
     alert = alerts[0]
     assert alert.name == event["data"]["title"]
-    assert alert.rule_generator == f"{VENDOR_NAME}-221320"
+    assert alert.rule_generator == f"{VENDOR_NAME}-{event['data']['title']}"
+    assert alert.source_system_url == event["metadata"]["flare_url"]
+    assert alert.source_rule_identifier == event["metadata"]["uid"]
+    assert alert.alert_metadata == {}
     assert alert.extensions["IngestIndex"] == 1
     assert event["data"]["content"] in alert.description
     assert alert.events[0]["ThreatActor"] == "Elan Sel'Sabagno"
+
+
+def test_create_alerts_copies_alert_rule_into_metadata(monkeypatch) -> None:
+    from ..core import AlertPackager as packager_mod
+    import soar_sdk.SiemplifyConnectorsDataModel as connectors_dm
+
+    monkeypatch.setattr(packager_mod, "unix_now", lambda: 1_700_000_000_000)
+
+    class FakeAlertInfo:
+        def __init__(self) -> None:
+            self.extensions = {}
+            self.events = []
+            self.case_tags = []
+            self.alert_metadata = {}
+
+    monkeypatch.setattr(connectors_dm, "AlertInfo", FakeAlertInfo)
+    siemplify = SimpleNamespace(
+        context=SimpleNamespace(
+            connector_info=SimpleNamespace(environment="Default Environment")
+        )
+    )
+    event = _by_type("listing")
+    event["_flare_alert_rule"] = {
+        "alert_id": 437914,
+        "alert_name": "Regression & Re-Testing",
+        "alert_channel_id": 218400,
+        "alert_channel_name": "Metron<>Flare",
+        "alert_channel_type": "jira",
+        "search_types": ["blog_post", "bot", "leak"],
+        "risks": [2, 3, 4, 5],
+    }
+    alert = create_alerts([event], siemplify, tenant_id=99)[0]
+    assert alert.source_rule_identifier == "437914"
+    assert alert.alert_metadata == {
+        "alert_id": 437914,
+        "alert_name": "Regression & Re-Testing",
+        "alert_channel_id": 218400,
+        "alert_channel_name": "Metron<>Flare",
+        "alert_channel_type": "jira",
+        "search_types": "blog_post, bot, leak",
+        "risks": "2, 3, 4, 5",
+    }
 
 
 def test_build_event_dict_includes_alert_rule_fields() -> None:

@@ -78,13 +78,23 @@ def _uid(event: dict) -> str:
     return str(_metadata(event).get("uid") or event.get("uid") or "").strip()
 
 
+def _finding_title(event: dict) -> str:
+    """Top-level title, then data.title. Empty when neither is set."""
+    for candidate in (event.get("title"), _data(event).get("title")):
+        text = _nonempty_str(candidate)
+        if text:
+            return text
+    return ""
+
+
 def _title(event: dict) -> str:
     """Alert/event display name: prefer top-level title, then nested fallbacks."""
+    finding_title = _finding_title(event)
+    if finding_title:
+        return finding_title
     meta = _metadata(event)
     data = _data(event)
     for candidate in (
-        event.get("title"),
-        data.get("title"),
         data.get("name"),
         meta.get("title"),
         meta.get("name"),
@@ -94,6 +104,30 @@ def _title(event: dict) -> str:
             return text
     source_type = _source_type(event)
     return TYPE_DISPLAY_NAME.get(source_type, "Flare Threat Exposure Finding")
+
+
+def _case_rule_generator(event: dict) -> str:
+    """Case name shown as rule_generator: Flare-{title}, or Flare - No Title."""
+    finding_title = _finding_title(event)
+    if finding_title:
+        return f"{VENDOR_NAME}-{finding_title}"
+    return f"{VENDOR_NAME} - No Title"
+
+
+def _alert_rule_metadata(event: dict) -> dict:
+    """Alert-rule fields stamped onto the finding when Fetch Via Alerts is on."""
+    alert_rule = event.get("_flare_alert_rule")
+    if not isinstance(alert_rule, dict):
+        return {}
+    metadata: dict = {}
+    _set_if(metadata, "alert_id", alert_rule.get("alert_id"))
+    _set_if(metadata, "alert_name", alert_rule.get("alert_name"))
+    _set_if(metadata, "alert_channel_id", alert_rule.get("alert_channel_id"))
+    _set_if(metadata, "alert_channel_name", alert_rule.get("alert_channel_name"))
+    _set_if(metadata, "alert_channel_type", alert_rule.get("alert_channel_type"))
+    _set_if(metadata, "search_types", _csv_field(alert_rule.get("search_types")))
+    _set_if(metadata, "risks", _csv_field(alert_rule.get("risks")))
+    return metadata
 
 
 def _flare_url(event: dict) -> str:
@@ -325,6 +359,9 @@ def build_event_dict(
         "event_class_id": uid,
         "DeviceEventClassID": event_type,
         "Severity": severity,
+        # SecOps case severity reads these names. Without them the column is [unknown].
+        "severity": severity,
+        "sa_rule_severity": severity,
         "event_type": event_type,
         "exposure_type": event_type,
         "status": _status(event),
@@ -398,7 +435,7 @@ def create_alerts(
     """Build one AlertInfo per Flare finding, with exactly one event.
 
     Case grouping is left to the connector's Alert Grouping rule in Google
-    SecOps, which runs after return_package().
+    SecOps, which runs after return_package(). rule_generator is Flare-{title}.
     """
     # Import here so managers stay importable outside the SecOps runtime.
     from soar_sdk.SiemplifyConnectorsDataModel import AlertInfo
@@ -408,12 +445,6 @@ def create_alerts(
 
     alerts = []
     current_time = unix_now()
-    # Flare-13044 at 01:30:44 UTC. Same clock for every alert in this package.
-    rule_time = int(
-        datetime.datetime.fromtimestamp(
-            current_time / 1000, tz=datetime.timezone.utc
-        ).strftime("%H%M%S")
-    )
     tenant_key = str(tenant_id or "flare")
     safe_log(
         logger_instance,
@@ -431,16 +462,20 @@ def create_alerts(
         finding_key = _uid(event) or str(uuid.uuid4())
         # TEMP: suffix ticket/display ids so already-ingested Flare UIDs are
         # treated as new alerts during re-test. Remove before shipping.
-        ingest_test_suffix = ":test-84"
+        ingest_test_suffix = ":test-87"
         alert_id = f"{tenant_key}:{finding_key}{ingest_test_suffix}"
         severity = _severity(event)
         event_time = _unix_timestamp(event, current_time)
         description = _description(event)
+        alert_rule = event.get("_flare_alert_rule")
+        if not isinstance(alert_rule, dict):
+            alert_rule = {}
+        alert_metadata = _alert_rule_metadata(event)
 
         alert = AlertInfo()
         alert.display_id = f"{VENDOR_NAME}:{finding_key}{ingest_test_suffix}-{index}"
         alert.ticket_id = alert_id
-        alert.rule_generator = f"{VENDOR_NAME}-{rule_time}"
+        alert.rule_generator = _case_rule_generator(event)
         alert.device_event_class_id = alert_id
         alert.name = _title(event)
         # Identifier name only. No identifier name leaves the grouping key empty.
@@ -450,9 +485,16 @@ def create_alerts(
         alert.start_time = event_time
         alert.end_time = event_time
         alert.priority = SEVERITY_TO_ALERT_PRIORITY.get(severity, 40)
+        alert.severity = severity
+        alert.sa_rule_severity = severity
         alert.device_vendor = VENDOR_NAME
         alert.device_product = PRODUCT_NAME
         alert.environment = siemplify.context.connector_info.environment
+        alert.source_system_url = _flare_url(event)
+        alert.source_rule_identifier = (
+            _nonempty_str(alert_rule.get("alert_id")) or finding_key
+        )
+        alert.alert_metadata = alert_metadata
         alert.description = (
             description
             or f"1 Flare threat exposure finding of type {source_type}."
