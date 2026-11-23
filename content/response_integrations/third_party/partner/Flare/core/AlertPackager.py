@@ -138,6 +138,26 @@ def _flare_url(event: dict) -> str:
     return flare_url_for_uid(_uid(event))
 
 
+def _http_url(value: Any) -> str:
+    text = _nonempty_str(value)
+    if text.startswith(("http://", "https://")):
+        return text
+    return ""
+
+
+def _source_system_url(event: dict) -> str:
+    """Link back to Flare, or the finding page URL. Empty when neither is a URL."""
+    return _http_url(_metadata(event).get("flare_url")) or _http_url(
+        _data(event).get("url")
+    )
+
+
+def _source_rule_identifier(event: dict, finding_key: str) -> str:
+    """Finding source id (data.source.id). Falls back to the Flare uid."""
+    source = _as_dict(_data(event).get("source"))
+    return _nonempty_str(source.get("id")) or finding_key
+
+
 def _timestamp(event: dict) -> str:
     meta = _metadata(event)
     return str(
@@ -399,10 +419,13 @@ def build_event_dict(
         payload["DestinationHostName"] = host
     _set_if(payload, "identifier_id", ident_id)
     _set_if(payload, "identifier_name", ident_name)
-    _set_if(payload, "DestinationUserName", data.get("identity_name"))
+    identity_name = _nonempty_str(data.get("identity_name"))
+    _set_if(payload, "DestinationUserName", identity_name)
     if actor:
         payload["SourceUserName"] = actor
         payload["ThreatActor"] = actor
+    elif identity_name:
+        payload["SourceUserName"] = identity_name
 
     _set_if(payload, "victim_name", victim.get("display_name") or victim.get("name"))
     _set_if(payload, "victim_domain", victim.get("domain"))
@@ -467,15 +490,13 @@ def create_alerts(
         severity = _severity(event)
         event_time = _unix_timestamp(event, current_time)
         description = _description(event)
-        alert_rule = event.get("_flare_alert_rule")
-        if not isinstance(alert_rule, dict):
-            alert_rule = {}
         alert_metadata = _alert_rule_metadata(event)
+        source_url = _source_system_url(event)
 
         alert = AlertInfo()
         alert.display_id = f"{VENDOR_NAME}:{finding_key}{ingest_test_suffix}-{index}"
         alert.ticket_id = alert_id
-        alert.rule_generator = _case_rule_generator(event)
+        alert.rule_generator = f"{_case_rule_generator(event)}-{index}"
         alert.device_event_class_id = alert_id
         alert.name = _title(event)
         # Identifier name only. No identifier name leaves the grouping key empty.
@@ -490,10 +511,9 @@ def create_alerts(
         alert.device_vendor = VENDOR_NAME
         alert.device_product = PRODUCT_NAME
         alert.environment = siemplify.context.connector_info.environment
-        alert.source_system_url = _flare_url(event)
-        alert.source_rule_identifier = (
-            _nonempty_str(alert_rule.get("alert_id")) or finding_key
-        )
+        if source_url:
+            alert.source_system_url = source_url
+        alert.source_rule_identifier = _source_rule_identifier(event, finding_key)
         alert.alert_metadata = alert_metadata
         alert.description = (
             description

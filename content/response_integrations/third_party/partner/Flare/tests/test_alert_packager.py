@@ -70,6 +70,7 @@ def test_build_event_dict_leaked_credential_fields() -> None:
     assert payload["event_type"] == "leaked_credential"
     assert payload["exposure_type"] == "leaked_credential"
     assert payload["DestinationUserName"] == event["data"]["identity_name"]
+    assert payload["SourceUserName"] == event["data"]["identity_name"]
     assert payload["source_name"] == event["data"]["source"]["name"]
     assert payload["source_id"] == event["data"]["source"]["id"]
     assert payload["DestinationHostName"] == event["identifiers"][0]["name"]
@@ -250,13 +251,19 @@ def test_create_alerts_sets_name_and_description(monkeypatch) -> None:
     assert len(alerts) == 1
     alert = alerts[0]
     assert alert.name == event["data"]["title"]
-    assert alert.rule_generator == f"{VENDOR_NAME}-{event['data']['title']}"
+    assert alert.rule_generator == f"{VENDOR_NAME}-{event['data']['title']}-1"
     assert alert.source_system_url == event["metadata"]["flare_url"]
     assert alert.source_rule_identifier == event["metadata"]["uid"]
     assert alert.alert_metadata == {}
     assert alert.extensions["IngestIndex"] == 1
     assert event["data"]["content"] in alert.description
     assert alert.events[0]["ThreatActor"] == "Elan Sel'Sabagno"
+
+    leaked = _by_type("leaked_credential")
+    leaked_alert = create_alerts([leaked], siemplify, tenant_id=99)[0]
+    assert leaked_alert.source_system_url == leaked["metadata"]["flare_url"]
+    assert leaked_alert.source_rule_identifier == leaked["data"]["source"]["id"]
+    assert leaked_alert.events[0]["SourceUserName"] == leaked["data"]["identity_name"]
 
 
 def test_create_alerts_copies_alert_rule_into_metadata(monkeypatch) -> None:
@@ -289,7 +296,8 @@ def test_create_alerts_copies_alert_rule_into_metadata(monkeypatch) -> None:
         "risks": [2, 3, 4, 5],
     }
     alert = create_alerts([event], siemplify, tenant_id=99)[0]
-    assert alert.source_rule_identifier == "437914"
+    assert alert.source_rule_identifier == event["metadata"]["uid"]
+    assert alert.alert_metadata["alert_id"] == 437914
     assert alert.alert_metadata == {
         "alert_id": 437914,
         "alert_name": "Regression & Re-Testing",
