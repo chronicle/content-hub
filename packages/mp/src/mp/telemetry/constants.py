@@ -74,6 +74,7 @@ ALLOWED_COMMAND_ARGUMENTS: set[str] = {
     "custom",
     "include_blocks",
     "keep_zip",
+    "built",
     "raise_error_on_violations",
     "changed_files",
     "quiet",
