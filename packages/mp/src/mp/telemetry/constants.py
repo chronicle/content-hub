@@ -61,6 +61,8 @@ NAME_MAPPER: dict[str, str] = {
     "push_custom_field": "dev-env push custom-field",
     "pull_alert_grouping_rule": "dev-env pull alert-grouping-rule",
     "push_alert_grouping_rule": "dev-env push alert-grouping-rule",
+    "execute_action": "execute action",
+    "execute_ping": "execute ping",
 }
 
 ALLOWED_COMMAND_ARGUMENTS: set[str] = {

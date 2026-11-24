@@ -41,6 +41,7 @@ from .core.update_checker import UpdateChecker, get_mp_version, print_mp_version
 from .describe.regression_test import app as describe_regression_test_app
 from .describe.regression_test.accept_typer_app import app as describe_accept_app
 from .dev_env.typer_app import dev_env_app, login_app, pull_app, push_app
+from .execute.typer_app import execute_app
 from .format.typer_app import format_app
 from .pack.typer_app import pack_app
 from .run_pre_build_tests.typer_app import test_app
@@ -71,6 +72,7 @@ def _get_subcommands() -> tuple[tuple[typer.Typer, str | None], ...]:
         (pack_app, "pack"),
         (self_app, "self"),
         (dev_env_app, "dev-env"),
+        (execute_app, "execute"),
     )
 
 
