@@ -14,13 +14,18 @@ Builds and uploads local content to the remote SecOps tenant configured in `~/.m
 Pay close attention to source-path flag differences (`--src` vs `--custom` vs positional path; note `--custom` is a boolean flag on `push integration`, whereas `--custom <DIR>` is a directory path on `push view`):
 
 ```bash
-mp push integration <INTEGRATION> [--src <DIR>] [--staging] [--custom] [--keep-zip]
+mp push integration <INTEGRATION> [--staging] [--src <PATH> [--built] | --custom] [--keep-zip]
 mp push custom-integration-repository
 mp push playbook <PLAYBOOK> [--src <DIR>] [--include-blocks] [--keep-zip]
 mp push view [<VIEW_NAME_OR_ID>] [--custom <DIR>] [--validate] [--force] [--all]
 mp push custom-field [<FIELD_NAME_OR_YAML_PATH>] [--scope <alert|case|alert,case|shared>] [--force] [--all]
 mp push alert-grouping-rule [<RULE_NAME_OR_YAML_PATH>] [--force] [--all]
 ```
+
+- `mp push integration <INTEGRATION>`: folder name, identifier, or display name (`virus_total`, `VirusTotal`, `HTTP` for folder `http_integration`). Without `--src`, only non-built source folders in the standard tiers of `content/response_integrations/` are searched (only `custom/` with `--custom`); they are built and their minor version is bumped before upload.
+- `--src <PATH>`: a source parent folder, an already-built integration folder, or a `.zip` package. Only `--src` is searched, never the repository. Non-built source inside `--src` wins; otherwise an already-built folder or `.zip` is detected automatically.
+- `--built`: push an already-built package from `--src` without running `mp build` or bumping versions. Accepts SOAR V1 folders (`Integration-<Id>.def` + `ActionsDefinitions/` + `ActionsScripts/`), SecOps V2 IDE exports (`metadata.json` or `<Id>.json` + `Actions/`), and `.zip` archives of either. `--built` requires `--src`, and neither `--built` nor `--src` combines with `--custom` (exit `2`, before login).
+- `--keep-zip`: keep the uploaded archive. For `--built`, the normalized V1 `.zip` is copied after a successful upload to `out/content/response_integrations/custom/<Identifier>.zip` (or the current folder outside a repository). Existing files are never overwritten (the copy becomes `<Identifier>.upload[.<n>].zip`), and `--src` is never modified.
 
 ## Agentic Workflow
 
@@ -41,8 +46,13 @@ mp push alert-grouping-rule [<RULE_NAME_OR_YAML_PATH>] [--force] [--all]
    Run the approved command. When pushing views, inspect logs for `[VALIDATION WARNING] Widget Not Persisted by Platform` (indicates the target tenant omitted a widget due to disabled feature flags or missing modules).
    **Done when:** Command exits `0` and logs upload confirmation without unexpected omissions.
 
+4. **Run the pushed integration (optional)**:
+   After `mp push integration <INTEGRATION> --staging`, test it in the tenant with `mp execute ping <INTEGRATION> --json` and `mp execute action <INTEGRATION> "<Action>" --json` (`mp-execute` skill [SKILL.md](../mp-execute/SKILL.md)). Push again only when local or built files change; `mp execute` alone re-runs the deployed copy.
+   **Done when:** The `mp execute` commands exit `0`, or no in-platform run was requested.
+
 ## Key Gotchas
 
 - **Creation is blocked without `--force`**: `mp push view`, `mp push custom-field`, and `mp push alert-grouping-rule` update existing server entities by default and exit `1` if the entity (or a view widget) does not yet exist on the server unless `--force` is passed.
 - **No `--custom` flag on `custom-field` or `alert-grouping-rule`**: Unlike `mp pull`, `mp push custom-field` and `mp push alert-grouping-rule` do **not** accept `--custom` or `--src`. Pass an explicit `.yaml` file path as the positional argument to push a file outside `content/`.
+- **Already-built packages are staged, never edited**: `--built` (or an auto-detected built package under `--src`) is copied or extracted into a temporary folder, V2 exports are normalized to V1, unsafe packages (absolute paths, `..`, symlinks in archives or folders, encrypted entries) and action scripts that are not valid UTF-8 fail before upload, and the original files and timestamps are left untouched. Packages must be full integration exports, not items-only IDE exports.
 - **Automatic dev minor-version bump**: `mp push integration` hashes `pyproject.toml` dependencies into `<marketplace_path>/.integrations_cache/<built_integration_dir>/version_cache.yaml` (adding `+0.2` on the first push, then alternating `-0.1`/`+0.1` whenever the dependency hash changes) so SOAR rebuilds the integration's remote virtual environment when dependencies change.

@@ -90,26 +90,37 @@ Run `mp login` with no options to be prompted interactively.
 
 ### `push integration`
 
-Build and push an integration to the dev environment.
+Build and push an integration to the dev environment, or push an already-built integration folder or `.zip` package without building it.
 
 **Usage:**
 
 ```bash
-mp push integration <INTEGRATION> [OPTIONS]
+mp push integration <INTEGRATION> [--staging] [--src <PATH> [--built] | --custom] [--keep-zip]
 ```
 
 **Arguments:**
 
-* `INTEGRATION`: The name of the integration to build and push.
+* `INTEGRATION`: The folder name (`virus_total`), identifier (`VirusTotal`, or `HTTP` for the `http_integration` folder), or display name of the integration to push.
 
 **Options:**
 
-| Option       | Description                                           | Type   | Default |
-|:-------------|:------------------------------------------------------|:-------|:--------|
-| `--src`      | Source folder, where the content will be pushed from. | `Path` | `None`  |
-| `--staging`  | Push integration into staging mode.                   | `bool` | `False` |
-| `--custom`   | Push integration from the custom repository.          | `bool` | `False` |
-| `--keep-zip` | Keep the generated zip file after pushing.            | `bool` | `False` |
+| Option       | Description                                                                                                                                       | Type   | Default |
+|:-------------|:--------------------------------------------------------------------------------------------------------------------------------------------------|:-------|:--------|
+| `--src`      | Source folder, built integration folder, or `.zip` package to push from. Only `--src` is searched, never the repository.                             | `Path` | `None`  |
+| `--staging`  | Push integration into staging mode.                                                                                                               | `bool` | `False` |
+| `--custom`   | Push integration from the custom repository. Cannot be combined with `--src` or `--built`.                                                         | `bool` | `False` |
+| `--keep-zip` | Keep the generated zip file after pushing. For already-built packages, the zip is written to `out/content/response_integrations/custom/`.            | `bool` | `False` |
+| `--built`    | Push an already-built integration folder or `.zip` package from `--src` without building. Requires `--src`.                                         | `bool` | `False` |
+
+**How the integration is found:**
+
+* **Without `--src`**: only non-built source folders in the standard tiers of `content/response_integrations/` are searched, or only `content/response_integrations/custom/` with `--custom`. The integration is built, its minor version is bumped for the upload, and the build output is zipped and uploaded.
+* **`--src <PATH>`**: `<PATH>` can be a parent folder, an already-built folder, or a `.zip` package. Non-built source folders inside `--src` win; otherwise already-built folders and `.zip` packages are detected automatically and pushed without building.
+* **`--built --src <PATH>`**: only already-built packages are used and `mp build` never runs. Accepted formats are SOAR V1 folders (`Integration-<Identifier>.def`, `ActionsDefinitions/*.actiondef`, and `ActionsScripts/*.py`, such as the `mp build` output in `out/` or a SOAR export), Google SecOps V2 IDE exports (`metadata.json` or a top-level integration `.json` file plus `Actions/`), and `.zip` archives of either.
+
+Already-built packages are copied or extracted into a temporary folder, V2 exports are converted to the V1 layout that both platforms import, and the files in `--src` are never changed. Archives with absolute paths, `..` components, symlinks, or encrypted entries, unsafe integration identifiers, and action scripts that are not valid UTF-8 fail before anything is uploaded. Packages keep their own `IsCustom` values and must be full integration exports, not items-only IDE exports. With `--keep-zip`, the uploaded V1 archive is copied after a successful upload to `out/content/response_integrations/custom/<Identifier>.zip` (or to the current folder outside a configured repository). Existing files are never overwritten: when `<Identifier>.zip` already exists (for example, the original export), the copy is written as `<Identifier>.upload.zip` (or `<Identifier>.upload.<n>.zip`), and nothing is ever written inside a `--src` folder. Folder packages that contain symlinks are rejected, like `.zip` archives with symlink entries.
+
+Invalid combinations (`--built` without `--src`, or `--src` / `--built` with `--custom`) exit `2` before logging in. To run the pushed integration in the tenant, use [`mp execute`](execute.md).
 
 ### `push playbook`
 
