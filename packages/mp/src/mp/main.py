@@ -50,25 +50,59 @@ from .validate.typer_app import validate_app
 app: typer.Typer = typer.Typer()
 logger: logging.Logger = logging.getLogger(__name__)
 
+JSON_FLAG: str = "--json"
+
+
+def _get_subcommands() -> tuple[tuple[typer.Typer, str | None], ...]:
+    return (
+        (build_app, "build"),
+        (check_app, None),
+        (config_app, "config"),
+        (format_app, None),
+        (test_app, None),
+        (pull_app, None),
+        (push_app, None),
+        (login_app, None),
+        (validate_app, "validate"),
+        (describe.app, "describe"),
+        (describe_regression_test_app, "describe-regression-test"),
+        (describe_accept_app, "describe-accept"),
+        (describe_accept_app, "accept"),
+        (pack_app, "pack"),
+        (self_app, "self"),
+        (dev_env_app, "dev-env"),
+    )
+
+
+def _register_subcommands(target_app: typer.Typer) -> None:
+    """Mount every sub-application on the given root app exactly once.
+
+    Calling this more than once (for example from tests that invoke the root
+    app through `CliRunner`) does not register duplicate command groups.
+
+    Args:
+        target_app: The root Typer application to mount the sub-applications on.
+
+    """
+    registered: set[tuple[int, str | None]] = {
+        (id(group.typer_instance), group.name if isinstance(group.name, str) else None)
+        for group in target_app.registered_groups
+    }
+    for sub_app, name in _get_subcommands():
+        if (id(sub_app), name) in registered:
+            continue
+
+        # An explicit `name=None` would override the sub-app's own name, so omit it.
+        if name is None:
+            target_app.add_typer(sub_app)
+        else:
+            target_app.add_typer(sub_app, name=name)
+        registered.add((id(sub_app), name))
+
 
 def main() -> None:
     """Entry point for the `mp` CLI tool, initializing all sub-applications."""
-    app.add_typer(build_app, name="build")
-    app.add_typer(check_app)
-    app.add_typer(config_app, name="config")
-    app.add_typer(format_app)
-    app.add_typer(test_app)
-    app.add_typer(pull_app)
-    app.add_typer(push_app)
-    app.add_typer(login_app)
-    app.add_typer(validate_app, name="validate")
-    app.add_typer(describe.app, name="describe")
-    app.add_typer(describe_regression_test_app, name="describe-regression-test")
-    app.add_typer(describe_accept_app, name="describe-accept")
-    app.add_typer(describe_accept_app, name="accept")
-    app.add_typer(pack_app, name="pack")
-    app.add_typer(self_app, name="self")
-    app.add_typer(dev_env_app, name="dev-env")
+    _register_subcommands(app)
 
     try:
         app()
@@ -122,7 +156,7 @@ def global_options(
 ) -> None:
     """Set up mp tool and initialize background tasks."""
     mp.core.config.RuntimeParams(quiet=quiet, verbose=verbose).set_in_config()
-    setup_logging(verbose=verbose, quiet=quiet)
+    setup_logging(verbose=verbose, quiet=quiet, stderr=JSON_FLAG in sys.argv)
 
     checker: UpdateChecker = UpdateChecker()
     checker.start_background_check(get_mp_version())

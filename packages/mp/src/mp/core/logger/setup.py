@@ -21,27 +21,39 @@ import queue
 from logging.handlers import QueueHandler, QueueListener
 from typing import Any
 
+from rich.console import Console
 
-def setup_logging(*, verbose: bool = False, quiet: bool = False) -> None:
-    """Set up logging for the mp CLI."""
+
+def setup_logging(*, verbose: bool = False, quiet: bool = False, stderr: bool = False) -> None:
+    """Set up logging for the mp CLI.
+
+    Args:
+        verbose: Whether to log debug messages.
+        quiet: Whether to log only warnings and errors.
+        stderr: Whether to route all log records to stderr instead of stdout,
+            keeping stdout free for machine-readable output such as `--json`.
+
+    """
     level: int = _get_logger_level(quiet=quiet, verbose=verbose)
+
+    console_handler: dict[str, Any] = {
+        "class": "rich.logging.RichHandler",
+        "level": level,
+        "formatter": "rich_simple",
+        "rich_tracebacks": True,
+        "markup": True,
+        "show_time": False,
+        "show_level": False,
+        "show_path": False,
+    }
+    if stderr:
+        console_handler["console"] = Console(stderr=True)
 
     config: dict[str, Any] = {
         "version": 1,
         "disable_existing_loggers": False,
         "formatters": {"rich_simple": {"format": "%(message)s", "datefmt": "[%X]"}},
-        "handlers": {
-            "console": {
-                "class": "rich.logging.RichHandler",
-                "level": level,
-                "formatter": "rich_simple",
-                "rich_tracebacks": True,
-                "markup": True,
-                "show_time": False,
-                "show_level": False,
-                "show_path": False,
-            }
-        },
+        "handlers": {"console": console_handler},
         "loggers": {"root": {"level": level, "handlers": ["console"]}},
     }
 
