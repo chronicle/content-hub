@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime
+import ipaddress
 import json
 import re
 import uuid
@@ -234,6 +235,108 @@ def _destination_host(event: dict) -> str:
     return ""
 
 
+_HEX_RE = re.compile(r"^[0-9a-fA-F]+$")
+_HASH_LENGTHS = (32, 40, 64)
+# Real file-hash fields only. data.sha (Git commit SHA) and credential_hash are
+# not file hashes and are left as plain event fields.
+_FILE_HASH_KEYS = (
+    "sha256",
+    "sha1",
+    "md5",
+    "file_hash",
+    "file_sha256",
+    "file_sha1",
+    "file_md5",
+)
+
+
+def _join_unique(values: Any) -> str:
+    """Comma-join non-empty values once each, for delimiter-based entity mapping."""
+    seen: list[str] = []
+    for value in values:
+        text = _nonempty_str(value)
+        if text and text not in seen:
+            seen.append(text)
+    return ",".join(seen)
+
+
+def _is_ip(value: str) -> bool:
+    try:
+        ipaddress.ip_address(value.strip())
+    except ValueError:
+        return False
+    return True
+
+
+def _identifier_domains_and_ips(event: dict) -> tuple[list[str], list[str]]:
+    """Split identifier names into domains/hosts and IP addresses."""
+    domains: list[str] = []
+    ips: list[str] = []
+    for ident in _identifiers(event):
+        if not isinstance(ident, dict) or not ident.get("name"):
+            continue
+        value = _host_from_value(str(ident["name"]))
+        if not value:
+            continue
+        if _is_ip(value):
+            ips.append(value)
+        elif _looks_like_host(value):
+            domains.append(value)
+    return domains, ips
+
+
+def _event_ips(event: dict) -> str:
+    data = _data(event)
+    victim = _as_dict(data.get("victim_information"))
+    _domains, identifier_ips = _identifier_domains_and_ips(event)
+    candidates = [data.get("ip_address"), victim.get("ip_address"), *identifier_ips]
+    return _join_unique(
+        _nonempty_str(item) for item in candidates if _is_ip(_nonempty_str(item))
+    )
+
+
+def _event_domains(event: dict) -> str:
+    domains, _ips = _identifier_domains_and_ips(event)
+    return _join_unique(domains)
+
+
+def _event_hostnames(event: dict) -> str:
+    hostname = _nonempty_str(_data(event).get("hostname"))
+    if hostname and " " not in hostname and not _is_ip(hostname):
+        return hostname
+    return ""
+
+
+def _event_users(event: dict) -> str:
+    data = _data(event)
+    victim = _as_dict(data.get("victim_information"))
+    return _join_unique(
+        (
+            data.get("identity_name"),
+            victim.get("username"),
+            _actor_name(event),
+        )
+    )
+
+
+def _event_urls(event: dict) -> str:
+    data = _data(event)
+    urls = _join_unique(
+        _http_url(data.get(key)) for key in ("url", "site_url")
+    )
+    return urls or _nonempty_str(data.get("url"))
+
+
+def _event_file_hashes(event: dict) -> str:
+    data = _data(event)
+    hashes = []
+    for key in _FILE_HASH_KEYS:
+        text = _nonempty_str(data.get(key))
+        if len(text) in _HASH_LENGTHS and _HEX_RE.match(text):
+            hashes.append(text.lower())
+    return _join_unique(hashes)
+
+
 def _safe_json(value: Any) -> str:
     try:
         return json.dumps(value, default=str)
@@ -435,7 +538,14 @@ def build_event_dict(
     _set_if(payload, "victim_industry", victim.get("industry"))
     _set_if(payload, "victim_country", victim.get("country"))
 
-    _set_if(payload, "url", data.get("url"))
+    # Flat entity keys. Multiple values are comma-joined; the ontology splits
+    # them with the delimiter extract function (same pattern as the Vega ontology).
+    _set_if(payload, "domain", _event_domains(event))
+    _set_if(payload, "ip", _event_ips(event))
+    _set_if(payload, "hostname", _event_hostnames(event))
+    _set_if(payload, "user", _event_users(event))
+    _set_if(payload, "url", _event_urls(event))
+    _set_if(payload, "hash", _event_file_hashes(event))
     _set_if(payload, "repository", data.get("repository"))
     _set_if(payload, "sha", data.get("sha"))
     if event_type in ("driller", "driller_source_code") or data.get("repository"):
@@ -485,7 +595,7 @@ def create_alerts(
         finding_key = _uid(event) or str(uuid.uuid4())
         # TEMP: suffix ticket/display ids so already-ingested Flare UIDs are
         # treated as new alerts during re-test. Remove before shipping.
-        ingest_test_suffix = ":test-87"
+        ingest_test_suffix = ":test-88"
         alert_id = f"{tenant_key}:{finding_key}{ingest_test_suffix}"
         severity = _severity(event)
         event_time = _unix_timestamp(event, current_time)

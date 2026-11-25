@@ -309,6 +309,107 @@ def test_create_alerts_copies_alert_rule_into_metadata(monkeypatch) -> None:
     }
 
 
+def test_entity_fields_for_leaked_credential_identifier_and_user() -> None:
+    event = _by_type("leaked_credential")
+    payload = build_event_dict(event, 1, 1, tenant_id=1)
+    assert payload["domain"] == event["identifiers"][0]["name"]
+    assert payload["user"] == event["data"]["identity_name"]
+    assert "ip" not in payload
+    assert "hash" not in payload
+
+
+def test_entity_fields_for_service_event() -> None:
+    event = {
+        "metadata": {"uid": "service/driller_shodan/x/1", "type": "service"},
+        "identifiers": [{"id": 1, "name": "testbench.qa.flared.io"}],
+        "data": {
+            "url": "https://www.example.com",
+            "ip_address": "192.0.2.10",
+            "hostname": "www.example.com",
+        },
+        "event_type": "service",
+    }
+    payload = build_event_dict(event, 1, 1)
+    assert payload["ip"] == "192.0.2.10"
+    assert payload["hostname"] == "www.example.com"
+    assert payload["domain"] == "testbench.qa.flared.io"
+    assert payload["url"] == "https://www.example.com"
+
+
+def test_entity_fields_for_stealer_log_victim() -> None:
+    event = {
+        "metadata": {"uid": "bot/russian_market/1", "type": "bot"},
+        "identifiers": [{"id": 1, "name": "testbench.qa.flared.io"}],
+        "data": {
+            "victim_information": {"ip_address": "127.0.0.1", "username": "admin"},
+        },
+        "event_type": "bot",
+    }
+    payload = build_event_dict(event, 1, 1)
+    assert payload["ip"] == "127.0.0.1"
+    assert payload["user"] == "admin"
+
+
+def test_ip_identifier_is_ip_not_domain() -> None:
+    event = {
+        "metadata": {"uid": "service/x/2", "type": "service"},
+        "identifiers": [
+            {"id": 1, "name": "198.51.100.7"},
+            {"id": 2, "name": "testbench.qa.flared.io"},
+        ],
+        "data": {"ip_address": "198.51.100.7"},
+        "event_type": "service",
+    }
+    payload = build_event_dict(event, 1, 1)
+    assert payload["ip"] == "198.51.100.7"
+    assert payload["domain"] == "testbench.qa.flared.io"
+
+
+def test_commit_sha_and_credential_hash_are_not_file_hashes() -> None:
+    event = _by_type("driller_source_code")
+    assert event["data"]["sha"]
+    payload = build_event_dict(event, 1, 1)
+    assert payload["sha"] == event["data"]["sha"]
+    assert "hash" not in payload
+
+    credential = {
+        "metadata": {"uid": "leaked_credential/s/1", "type": "leaked_credential"},
+        "data": {"credential_hash": "a1b2c3d4e5f67890"},
+        "event_type": "leaked_credential",
+    }
+    assert "hash" not in build_event_dict(credential, 1, 1)
+
+
+def test_file_hash_only_from_real_hash_fields_and_valid_length() -> None:
+    sha256 = "a" * 64
+    event = {
+        "metadata": {"uid": "x/y/z", "type": "driller"},
+        "data": {"sha256": sha256, "md5": "not-a-hash", "sha1": "b" * 40},
+        "event_type": "driller",
+    }
+    assert build_event_dict(event, 1, 1)["hash"] == f"{sha256},{'b' * 40}"
+
+
+def test_multiple_values_are_comma_joined_and_deduped() -> None:
+    event = {
+        "metadata": {"uid": "x/y/z", "type": "service"},
+        "identifiers": [
+            {"id": 1, "name": "a.example.com"},
+            {"id": 2, "name": "b.example.com"},
+            {"id": 3, "name": "a.example.com"},
+        ],
+        "data": {
+            "identity_name": "user@example.com",
+            "victim_information": {"username": "user@example.com"},
+            "actor": {"name": "actor1"},
+        },
+        "event_type": "service",
+    }
+    payload = build_event_dict(event, 1, 1)
+    assert payload["domain"] == "a.example.com,b.example.com"
+    assert payload["user"] == "user@example.com,actor1"
+
+
 def test_build_event_dict_includes_alert_rule_fields() -> None:
     event = _by_type("listing")
     event["_flare_alert_rule"] = {
