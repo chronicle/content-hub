@@ -595,7 +595,7 @@ def create_alerts(
         finding_key = _uid(event) or str(uuid.uuid4())
         # TEMP: suffix ticket/display ids so already-ingested Flare UIDs are
         # treated as new alerts during re-test. Remove before shipping.
-        ingest_test_suffix = ":test-88"
+        ingest_test_suffix = ":test-91"
         alert_id = f"{tenant_key}:{finding_key}{ingest_test_suffix}"
         severity = _severity(event)
         event_time = _unix_timestamp(event, current_time)
@@ -630,7 +630,14 @@ def create_alerts(
             or f"1 Flare threat exposure finding of type {source_type}."
         )
         alert.case_tags = [VENDOR_NAME, source_type, display_type]
-        alert.events = [build_event_dict(event, event_time, event_time, tenant_id)]
+        event_payload = build_event_dict(event, event_time, event_time, tenant_id)
+        # TEMP: suffix the event type (for example ":test-89-service") so the
+        # tenant registers a fresh ontology event row during re-test. The
+        # connector EventClassId setting reads event_type. Remove before shipping.
+        test_event_type = f"{ingest_test_suffix}-{source_type}"
+        event_payload["event_type"] = ":test-90"
+        event_payload["DeviceEventClassID"] = test_event_type
+        alert.events = [event_payload]
         alert.extensions = {
             "SourceType": source_type,
             "SourceTypeDisplay": display_type,
