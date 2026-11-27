@@ -151,6 +151,7 @@ TYPE_DISPLAY_NAME = {
     "profile": "Profile exposure",
     "google": "Google",
     "domain": "Look-alike Domains",
+    "lookalike": "Look-alike Domains",
 }
 
 # HTTP status codes

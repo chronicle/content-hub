@@ -18,6 +18,7 @@ from .constants import (
     TYPE_DISPLAY_NAME,
     VENDOR_NAME,
 )
+from .event_type_field_mapping import map_event_type_fields, normalize_event_type
 from .utils import flare_url_for_uid, safe_log
 
 _MARK_RE = re.compile(r"</?mark>", re.IGNORECASE)
@@ -65,14 +66,21 @@ def _severity(event: dict) -> str:
 
 
 def _source_type(event: dict) -> str:
+    """Resolve the Flare event category.
+
+    Prefer top-level ``event_type`` (Get Event) and ``metadata.type`` (search
+    feed). Do not use ``data.type`` — for source-code events that field is the
+    resource/secret kind (``code``, ``aws_access_key``), not the event type.
+
+    Feed category ``domain`` is normalized to ``lookalike`` (Get Event type).
+    """
     meta = _metadata(event)
-    data = _data(event)
-    return str(
-        meta.get("type")
-        or data.get("type")
-        or event.get("event_type")
+    raw = str(
+        event.get("event_type")
+        or meta.get("type")
         or "unknown"
     ).strip() or "unknown"
+    return normalize_event_type(raw) or "unknown"
 
 
 def _uid(event: dict) -> str:
@@ -445,6 +453,9 @@ def build_event_dict(
 ) -> dict:
     """Flat SOAR event payload for AlertInfo.events.
 
+    MD Label fields are inserted first so they appear at the top of the event
+    in SecOps. Duplicate UID/type/severity keys are not repeated.
+
     ``tenant_id`` is the tenant the connector fetched this event for. Flare
     event metadata does not carry it, so the packaged event uses this value.
     """
@@ -454,7 +465,6 @@ def build_event_dict(
     meta = _metadata(event)
     data = _data(event)
     tenant = _tenant_meta(event)
-    victim = _as_dict(data.get("victim_information"))
     source = _as_dict(data.get("source"))
     context = _as_dict(data.get("context"))
     ident_id, ident_name = _first_identifier(event)
@@ -468,30 +478,28 @@ def build_event_dict(
         key: value for key, value in event.items() if key != "_flare_alert_rule"
     }
 
-    payload = {
-        "StartTime": start_time,
-        "EndTime": end_time,
-        "name": _title(event),
-        "device_vendor": VENDOR_NAME,
-        "device_product": DEVICE_PRODUCT,
-        # product_log_id / event_class_id / flare_uid stay the Flare UID so
-        # closed-case remediation can still find the event. The connector
-        # EventClassId setting points at event_type, which is the category.
-        "product_log_id": uid,
-        "flare_uid": uid,
-        "event_class_id": uid,
-        "DeviceEventClassID": event_type,
-        "Severity": severity,
-        # SecOps case severity reads these names. Without them the column is [unknown].
-        "severity": severity,
-        "sa_rule_severity": severity,
-        "event_type": event_type,
-        "exposure_type": event_type,
-        "status": _status(event),
-        "flare_url": _flare_url(event),
-        "tenant_id": str(tenant_id if tenant_id not in (None, "") else ""),
-        "details": _safe_json(event_for_details),
-    }
+    # 1) MD Labels first (top of the SecOps event field list).
+    payload: dict[str, Any] = {}
+    payload.update(map_event_type_fields(event, event_type))
+
+    # 2) Required SOAR / connector scaffolding (no duplicate UID/type keys).
+    payload["StartTime"] = start_time
+    payload["EndTime"] = end_time
+    payload["name"] = _title(event)
+    payload["device_vendor"] = VENDOR_NAME
+    payload["device_product"] = DEVICE_PRODUCT
+    # product_log_id is the SOAR id; flare_uid is used by remediation.
+    payload["product_log_id"] = uid
+    payload["flare_uid"] = uid
+    payload["DeviceEventClassID"] = event_type
+    # SecOps case severity reads these names.
+    payload["severity"] = severity
+    payload["sa_rule_severity"] = severity
+    payload["event_type"] = event_type
+    payload["status"] = _status(event)
+    payload["flare_url"] = _flare_url(event)
+    payload["tenant_id"] = str(tenant_id if tenant_id not in (None, "") else "")
+    payload["details"] = _safe_json(event_for_details)
 
     # Present only when the connector fetched this event from an alert rule.
     _set_if(payload, "alert_id", alert_rule.get("alert_id"))
@@ -504,7 +512,6 @@ def build_event_dict(
 
     _set_if(payload, "estimated_created_at", meta.get("estimated_created_at"))
     _set_if(payload, "matched_at", meta.get("matched_at"))
-    # Prefer matched_at for the generic creation stamp used elsewhere.
     if not payload.get("estimated_created_at") and not payload.get("matched_at"):
         _set_if(payload, "estimated_created_at", _timestamp(event))
 
@@ -521,7 +528,9 @@ def build_event_dict(
         # Alert Grouping (Product Flare, Group By Entities) matches this field.
         payload["DestinationHostName"] = host
     _set_if(payload, "identifier_id", ident_id)
-    _set_if(payload, "identifier_name", ident_name)
+    # Skip identifier_name when it duplicates the grouping host.
+    if ident_name and ident_name != host:
+        _set_if(payload, "identifier_name", ident_name)
     identity_name = _nonempty_str(data.get("identity_name"))
     _set_if(payload, "DestinationUserName", identity_name)
     if actor:
@@ -530,33 +539,22 @@ def build_event_dict(
     elif identity_name:
         payload["SourceUserName"] = identity_name
 
-    _set_if(payload, "victim_name", victim.get("display_name") or victim.get("name"))
-    _set_if(payload, "victim_domain", victim.get("domain"))
-    _set_if(payload, "victim_os", victim.get("os"))
-    _set_if(payload, "victim_isp", victim.get("isp"))
-    _set_if(payload, "victim_location", victim.get("location"))
-    _set_if(payload, "victim_industry", victim.get("industry"))
-    _set_if(payload, "victim_country", victim.get("country"))
-
-    # Flat entity keys. Multiple values are comma-joined; the ontology splits
-    # them with the delimiter extract function (same pattern as the Vega ontology).
-    _set_if(payload, "domain", _event_domains(event))
+    # Flat entity keys for ontology (distinct from MD Label keys).
+    domains = _event_domains(event)
+    lookalike_domain = _nonempty_str(data.get("domain"))
+    # Avoid a second domain key that only repeats the lookalike Label value.
+    if domains and domains != lookalike_domain:
+        _set_if(payload, "domain", domains)
+    elif domains and not lookalike_domain:
+        _set_if(payload, "domain", domains)
     _set_if(payload, "ip", _event_ips(event))
     _set_if(payload, "hostname", _event_hostnames(event))
     _set_if(payload, "user", _event_users(event))
     _set_if(payload, "url", _event_urls(event))
     _set_if(payload, "hash", _event_file_hashes(event))
-    _set_if(payload, "repository", data.get("repository"))
-    _set_if(payload, "sha", data.get("sha"))
-    if event_type in ("driller", "driller_source_code") or data.get("repository"):
-        _set_if(payload, "code_type", data.get("type"))
-    _set_if(payload, "price", data.get("price"))
-    _set_if(payload, "currency", data.get("currency"))
-    classification = _classification_summary(event)
-    if classification:
-        payload["classification"] = classification
 
     return payload
+
 
 
 def create_alerts(
@@ -595,7 +593,7 @@ def create_alerts(
         finding_key = _uid(event) or str(uuid.uuid4())
         # TEMP: suffix ticket/display ids so already-ingested Flare UIDs are
         # treated as new alerts during re-test. Remove before shipping.
-        ingest_test_suffix = ":test-91"
+        ingest_test_suffix = ":test-97"
         alert_id = f"{tenant_key}:{finding_key}{ingest_test_suffix}"
         severity = _severity(event)
         event_time = _unix_timestamp(event, current_time)
@@ -635,8 +633,8 @@ def create_alerts(
         # tenant registers a fresh ontology event row during re-test. The
         # connector EventClassId setting reads event_type. Remove before shipping.
         test_event_type = f"{ingest_test_suffix}-{source_type}"
-        event_payload["event_type"] = ":test-90"
-        event_payload["DeviceEventClassID"] = test_event_type
+        event_payload["event_type"] = source_type
+        event_payload["DeviceEventClassID"] = source_type
         alert.events = [event_payload]
         alert.extensions = {
             "SourceType": source_type,

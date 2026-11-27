@@ -63,12 +63,13 @@ def test_build_event_dict_leaked_credential_fields() -> None:
     payload = build_event_dict(event, 1, 1, tenant_id=747671)
 
     assert payload["product_log_id"] == event["metadata"]["uid"]
-    assert payload["Severity"] == "high"
     assert payload["severity"] == "high"
     assert payload["sa_rule_severity"] == "high"
     assert payload["status"] == "open"
     assert payload["event_type"] == "leaked_credential"
-    assert payload["exposure_type"] == "leaked_credential"
+    assert "exposure_type" not in payload
+    assert "event_class_id" not in payload
+    assert "Severity" not in payload
     assert payload["DestinationUserName"] == event["data"]["identity_name"]
     assert payload["SourceUserName"] == event["data"]["identity_name"]
     assert payload["source_name"] == event["data"]["source"]["name"]
@@ -78,6 +79,8 @@ def test_build_event_dict_leaked_credential_fields() -> None:
     assert payload["tenant_id"] == "747671"
     assert "password" not in payload
     assert "alert_id" not in payload
+    # MD Labels appear before scaffolding keys.
+    assert list(payload.keys())[0] == "Identity"
 
 
 def test_build_event_dict_listing_threat_fields() -> None:
@@ -87,10 +90,10 @@ def test_build_event_dict_listing_threat_fields() -> None:
     assert payload["name"] == event["data"]["title"]
     assert payload["ThreatActor"] == event["data"]["actor"]["name"]
     assert payload["SourceUserName"] == event["data"]["actor"]["name"]
-    assert payload["url"] == event["data"]["url"]
+    assert payload["Listing URL (text)"] == event["data"]["url"]
     assert payload["category"] == "Fraud"
-    assert payload["price"] == "1.0" or payload["price"] == 1.0
-    assert "is_carding" in payload["classification"]
+    assert payload["Price"] == "1.0 usd"
+    assert payload["Classified as"] == "Carding"
     assert payload["description"]
 
 
@@ -98,11 +101,10 @@ def test_build_event_dict_driller_fields() -> None:
     event = _by_type("driller_source_code")
     payload = build_event_dict(event, 1, 1, tenant_id=1)
 
-    assert payload["repository"] == event["data"]["repository"]
-    assert payload["sha"] == event["data"]["sha"]
-    assert payload["code_type"] == "code"
+    assert payload["Repository"] == event["data"]["repository"]
+    assert payload["Commit, kind"] == f"{event['data']['sha']}, {event['data']['type']}"
     assert payload["ThreatActor"] == event["data"]["actor"]["name"]
-    assert payload["url"] == event["data"]["url"]
+    assert payload["Source URL"] == event["data"]["url"]
 
 
 def test_grouping_uses_identifier_name_not_victim_domain(monkeypatch) -> None:
@@ -137,7 +139,7 @@ def test_grouping_uses_identifier_name_not_victim_domain(monkeypatch) -> None:
     }
     payload = build_event_dict(event, 1, 1, tenant_id=747671)
     assert payload["DestinationHostName"] == "testbench.qa.flared.io"
-    assert payload["victim_domain"] == "flare.io"
+    assert payload["Victim domain"] == "flare.io"
 
     alert = create_alerts([event], siemplify, tenant_id=747671)[0]
     assert alert.source_grouping_identifier == "testbench.qa.flared.io"
@@ -183,14 +185,13 @@ def test_severity_uses_metadata_not_tenant_override(monkeypatch) -> None:
         "event_type": "driller_source_code",
     }
     payload = build_event_dict(event, 1, 1, tenant_id=747671)
-    assert payload["Severity"] == "high"
     assert payload["severity"] == "high"
     assert payload["sa_rule_severity"] == "high"
     alert = create_alerts([event], siemplify, tenant_id=747671)[0]
     assert alert.priority == 80
     assert alert.severity == "high"
     assert alert.sa_rule_severity == "high"
-    assert alert.events[0]["Severity"] == "high"
+    assert alert.events[0]["severity"] == "high"
     assert alert.events[0]["sa_rule_severity"] == "high"
 
 
@@ -369,7 +370,8 @@ def test_commit_sha_and_credential_hash_are_not_file_hashes() -> None:
     event = _by_type("driller_source_code")
     assert event["data"]["sha"]
     payload = build_event_dict(event, 1, 1)
-    assert payload["sha"] == event["data"]["sha"]
+    assert event["data"]["sha"] in payload["Commit, kind"]
+    assert "sha" not in payload
     assert "hash" not in payload
 
     credential = {
@@ -431,3 +433,217 @@ def test_build_event_dict_includes_alert_rule_fields() -> None:
     assert payload["search_types"] == "blog_post, bot, leak"
     assert payload["risks"] == "2, 3, 4, 5"
     assert "_flare_alert_rule" not in payload["details"]
+
+
+def test_event_type_fields_leaked_credential_labels() -> None:
+    event = _by_type("leaked_credential")
+    payload = build_event_dict(event, 1, 1, tenant_id=1)
+
+    assert payload["Identity"] == "iman@testbench.qa.flared.io"
+    assert payload["Password or hash"] == "cooler-2026-09-30T00:00:00+00:00"
+    assert payload["Source"] == "QA Testbench source"
+    assert payload["Imported into Flare"] == "2026-09-30T00:00:00Z"
+    assert payload["Source ID"] == "2024_qa_testbench"
+
+
+def test_event_type_fields_listing_combined_and_flags() -> None:
+    event = _by_type("listing")
+    payload = build_event_dict(event, 1, 1, tenant_id=1)
+
+    assert payload["Description"] == event["data"]["content"]
+    assert payload["Classified as"] == "Carding"
+    assert payload["Listing type"] == "Guide"
+    assert payload["Price"] == "1.0 usd"
+    assert payload["Seller"] == "Elan Sel'Sabagno"
+    assert payload["Market category"] == "Fraud"
+    assert payload["In stock"] == ""
+    assert payload["Escrow required"] == ""
+    assert payload["Listing URL (text)"] == event["data"]["url"]
+    assert payload["Ships from"] == "Worldwide"
+    assert payload["Ships to"] == "Core world"
+    assert payload["Seller ID"] == "Elan Sel'Sabagno"
+
+
+def test_event_type_fields_service_empty_when_missing() -> None:
+    event = {
+        "metadata": {"type": "service", "uid": "service/1", "severity": "low"},
+        "data": {
+            "ip_address": "198.51.100.7",
+            "port": 8443,
+            "product": "Apache httpd",
+        },
+        "event_type": "service",
+    }
+    payload = build_event_dict(event, 1, 1)
+
+    assert payload["IP address, port"] == "198.51.100.7, 8443"
+    assert payload["Product"] == "Apache httpd"
+    assert payload["Protocol"] == ""
+    assert payload["Hostname"] == ""
+    assert payload["Network owner, ASN"] == ""
+    assert payload["Country"] == ""
+    assert payload["Service URL (text)"] == ""
+    assert payload["Service response (monospace)"] == ""
+    assert payload["Possible vulnerabilities (CVE, plain text)"] == ""
+
+
+def test_event_type_fields_chat_message_forward_condition() -> None:
+    event = {
+        "metadata": {"type": "chat_message", "uid": "chat/1", "severity": "low"},
+        "data": {
+            "content": "hello",
+            "was_forwarded": False,
+            "forward_info": {"forwarded_from_username": "someone"},
+            "actor": {"name": "author"},
+            "context": {"conversation_name": "room"},
+        },
+        "event_type": "chat_message",
+    }
+    payload = build_event_dict(event, 1, 1)
+    assert payload["Message"] == "hello"
+    assert payload["Forwarded"] == "No"
+    assert payload["Forwarded from"] == ""
+    assert payload["Author"] == "author"
+    assert payload["Channel or group"] == "room"
+    assert payload["Posted at"] == ""
+    assert payload["Parent UID"] == ""
+    assert payload["Author ID"] == ""
+    assert payload["Conversation ID"] == ""
+
+    event["data"]["was_forwarded"] = True
+    forwarded = build_event_dict(event, 1, 1)
+    assert forwarded["Forwarded"] == "Yes"
+    assert forwarded["Forwarded from"] == "someone"
+
+
+def test_event_type_fields_bot_price_combine() -> None:
+    event = {
+        "metadata": {"type": "bot", "uid": "bot/1", "severity": "medium"},
+        "data": {
+            "name": "EXAMPLE-BOT-01",
+            "price": 10,
+            "currency": "USD",
+            "url": "http://bot.example/item/1",
+            "victim_information": {
+                "country_code": "US",
+                "os": "Windows 11",
+            },
+        },
+        "event_type": "bot",
+    }
+    payload = build_event_dict(event, 1, 1)
+    assert payload["Listing name"] == "EXAMPLE-BOT-01"
+    assert payload["Price"] == "10 USD"
+    assert payload["Listing URL (text, not a link)"] == "http://bot.example/item/1"
+    assert payload["Country"] == "US"
+    assert payload["Operating system"] == "Windows 11"
+    assert payload["Malware installed at"] == ""
+    assert payload["Internet provider"] == ""
+    assert payload["Location"] == ""
+    assert payload["Seller ID"] == ""
+
+
+def test_event_type_fields_chat_message_from_event_json() -> None:
+    """Regression: full Get Event chat_message must fill Conversation fields."""
+    # tests/ -> Flare -> partner -> third_party -> response_integrations -> content -> repo
+    event_path = Path(__file__).resolve().parents[6] / "event.json"
+    bundle = json.loads(event_path.read_text())
+    event = bundle["chat_message"]
+    payload = build_event_dict(event, 1, 1, tenant_id=1)
+
+    assert payload["Message"] == "Anyone have fresh logs for example.com?"
+    assert payload["Author"] == "example_actor"
+    assert payload["Channel or group"] == "example-leaks-chat"
+    assert payload["Posted at"] == "2026-11-15T21:44:00"
+    assert payload["Forwarded"] == "Yes"
+    assert payload["Forwarded from"] == "example_source"
+    assert payload["Parent UID"] == "parent_uid"
+    assert payload["Author ID"] == "7432892726"
+    assert payload["Conversation ID"] == "end_index"
+
+
+def test_source_type_ignores_data_type_for_driller() -> None:
+    """data.type is resource kind (code), not the event category."""
+    from ..core.AlertPackager import _source_type
+
+    event_path = Path(__file__).resolve().parents[6] / "event.json"
+    bundle = json.loads(event_path.read_text())
+    event = bundle["driller_source_code"]
+    assert _source_type(event) == "driller_source_code"
+    payload = build_event_dict(event, 1, 1, tenant_id=1)
+    assert payload["Repository"] == "example-org/example-app"
+    assert payload["Commit, kind"] == "4e1d0c9, code"
+    assert payload["event_type"] == "driller_source_code"
+
+
+def test_domain_feed_maps_lookalike_labels_first() -> None:
+    """Search type domain + Get Event lookalike must emit MD Labels at top."""
+    from ..core.AlertPackager import _source_type
+
+    event = {
+        "metadata": {
+            "uid": "domain/certstream/scattervolt.com",
+            "type": "domain",
+            "severity": "info",
+            "flare_url": "https://app.flare.io/#/domain/certstream/scattervolt.com",
+            "estimated_created_at": "2026-10-03T11:24:21.654000Z",
+            "matched_at": "2026-10-03T11:26:12.451721Z",
+        },
+        "title": None,
+        "identifiers": [{"id": 22419757, "name": "scatterholt.com"}],
+        "highlights": {},
+        "data": {
+            "domain": "scattervolt.com",
+            "registered_at": "2026-10-31T16:36:00.148000Z",
+            "identifier_domains": ["scatterholt.com"],
+            "feed": "certstream",
+            "cert_data": {"fingerprint": "20:D3:4F:19"},
+            "subject": "/CN=scattervolt.com",
+            "issuer": "/C=US/CN=WE1/O=Google Trust Services",
+        },
+        "event_type": "lookalike",
+    }
+    assert _source_type(event) == "lookalike"
+    # Feed-only type still maps through normalize_event_type.
+    feed_only = {**event}
+    feed_only.pop("event_type")
+    assert _source_type(feed_only) == "lookalike"
+
+    payload = build_event_dict(event, 1, 1, tenant_id=747671)
+    keys = list(payload.keys())
+    assert keys[0] == "Lookalike domain (text, not a link)"
+    assert payload["Lookalike domain (text, not a link)"] == "scattervolt.com"
+    assert payload["Imitates"] == "scatterholt.com"
+    assert payload["Registered at"] == "2026-10-31T16:36:00.148000Z"
+    assert payload["Certificate issuer"] == "/C=US/CN=WE1/O=Google Trust Services"
+    assert payload["Certificate subject"] == "/CN=scattervolt.com"
+    assert payload["Feed"] == "certstream"
+    assert "fingerprint" in payload["Certificate data"]
+    assert payload["event_type"] == "lookalike"
+    assert "exposure_type" not in payload
+    assert "event_class_id" not in payload
+    assert payload["domain"] == "scatterholt.com"
+
+
+def test_event_type_fields_stealer_hides_hostname_when_none() -> None:
+    event = {
+        "metadata": {"type": "stealer_log", "uid": "stealer/1", "severity": "high"},
+        "data": {
+            "malware_information": {"malware_family": "Lumastealer"},
+            "victim_information": {
+                "username": "desktop-user",
+                "hardware": ["CPU: Example"],
+                "ip_address": "203.0.113.24",
+            },
+        },
+        "event_type": "stealer_log",
+    }
+    payload = build_event_dict(event, 1, 1)
+    assert payload["Malware family"] == "Lumastealer"
+    assert payload["Device user"] == "desktop-user"
+    assert payload["IP address"] == "203.0.113.24"
+    assert "Hostname" not in payload
+
+    event["data"]["victim_information"]["hardware"] = ["HOSTNAME: DESKTOP-EXAMPLE"]
+    with_host = build_event_dict(event, 1, 1)
+    assert with_host["Hostname"] == "DESKTOP-EXAMPLE"

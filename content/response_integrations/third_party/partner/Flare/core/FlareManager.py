@@ -499,10 +499,23 @@ class FlareManager:
             if not isinstance(full_detail, dict):
                 return event
 
-            if "data" in full_detail:
+            # Some responses wrap the typed event one level deeper.
+            if "data" not in full_detail:
+                for wrapper_key in ("event", "activity", "result"):
+                    wrapped = full_detail.get(wrapper_key)
+                    if isinstance(wrapped, dict) and "data" in wrapped:
+                        full_detail = wrapped
+                        break
+
+            if isinstance(full_detail.get("data"), dict):
                 event["data"] = full_detail["data"]
             if full_detail.get("event_type"):
                 event["event_type"] = full_detail["event_type"]
+            if full_detail.get("title") is not None and event.get("title") in (
+                None,
+                "",
+            ):
+                event["title"] = full_detail.get("title")
 
             detail_meta = full_detail.get("metadata")
             if isinstance(detail_meta, dict):
