@@ -288,30 +288,43 @@ def main(is_test_run: bool):
                     (tenant_id, summary.get("checkpoint") or {})
                 )
 
-            if _truthy(auto_remediate) and not is_test_run:
-                rem_state = load_remediation_state(siemplify, tenant_id)
-                remediator = SoarRemediator(
-                    flare_manager=flare,
-                    siemplify=siemplify,
-                    rule_generator=VENDOR_NAME,
-                    state=rem_state,
-                    logger_instance=siemplify.LOGGER,
-                )
-                ticket_ids = [
-                    str(getattr(alert, "ticket_id", "") or "").strip()
-                    for alert in tenant_alerts
-                ]
-                rem_result = remediator.run_once(
-                    ingest_tickets=[ticket for ticket in ticket_ids if ticket]
-                )
-                if rem_result.get("message"):
-                    siemplify.LOGGER.info(
-                        f"Tenant {tenant_id}: {rem_result.get('message')}"
+            if not is_test_run:
+                if _truthy(auto_remediate):
+                    rem_state = load_remediation_state(siemplify, tenant_id)
+                    remediator = SoarRemediator(
+                        flare_manager=flare,
+                        siemplify=siemplify,
+                        rule_generator=VENDOR_NAME,
+                        state=rem_state,
+                        logger_instance=siemplify.LOGGER,
                     )
-                if rem_result.get("state"):
-                    save_remediation_state(
-                        siemplify, tenant_id, rem_result["state"]
+                    ticket_ids = [
+                        str(getattr(alert, "ticket_id", "") or "").strip()
+                        for alert in tenant_alerts
+                    ]
+                    rem_result = remediator.run_once(
+                        ingest_tickets=[ticket for ticket in ticket_ids if ticket]
                     )
+                    if rem_result.get("message"):
+                        siemplify.LOGGER.info(
+                            f"Tenant {tenant_id}: {rem_result.get('message')}"
+                        )
+                    if rem_result.get("state"):
+                        save_remediation_state(
+                            siemplify, tenant_id, rem_result["state"]
+                        )
+                else:
+                    # Auto Remediate off: clear the watermark so the next enable
+                    # baselines to "now" and does not remediate closes from the
+                    # off period. Keep tracked_tickets / processed_alerts.
+                    rem_state = load_remediation_state(siemplify, tenant_id)
+                    if rem_state.get("last_successful_check_timestamp"):
+                        rem_state["last_successful_check_timestamp"] = None
+                        save_remediation_state(siemplify, tenant_id, rem_state)
+                        siemplify.LOGGER.info(
+                            f"Tenant {tenant_id}: Auto Remediate off — "
+                            "remediation checkpoint cleared for next enable."
+                        )
 
         siemplify.LOGGER.info(
             f"All tenants: fetched {total_fetched} event(s); "

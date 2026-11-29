@@ -103,6 +103,9 @@ SOAR_CASE_DETAILS_PATH = "external/v1/cases/GetCaseFullDetails/{case_id}"
 SOAR_SEARCH_PAGE_SIZE = 50
 SOAR_TIME_RANGE_MODIFIED = 1
 SOAR_DETAILS_GET_CAP = 25
+# Overlap when querying closed cases so SOAR indexing lag cannot drop a close
+# that happened near the previous checkpoint. Deduped via processed_alerts.
+REMEDIATION_CLOSE_LOOKBACK_SECONDS = 300
 MAX_BACKFILL_RANGE_DAYS = 180
 MAX_FLARE_PAGE_SIZE = 10
 # Package / integration release version (keep defs in sync).
@@ -125,33 +128,58 @@ SEVERITY_TO_ALERT_PRIORITY = {
     "low": 40,
     "info": 20,
 }
-TYPE_DISPLAY_NAME = {
-    "paste": "Paste site exposure",
-    "chat_message": "Chat message exposure",
-    "driller": "Source code exposure",
-    "driller_source_code": "Source code exposure",
-    "service": "Exposed service",
-    "forum_post": "Hacker forum post",
-    "forum_content": "Hacker forum content",
-    "listing": "Dark web marketplace listing",
-    "blog_post": "Threat blog post",
-    "blog_content": "Threat blog content",
-    "bot": "Stealer log / bot exposure",
+# Human labels from flare-metron-field-mapping Title prefixes (event types
+# and feed filter categories). Used for Source Types UI / tags — not alert names.
+MD_TYPE_LABEL = {
+    # Event types
     "leaked_credential": "Leaked credential",
-    "valid_credential": "Valid leaked credential",
-    "invalid_credential": "Invalid leaked credential",
-    "mitigated_credential": "Mitigated leaked credential",
+    "valid_credential": "Valid credential",
+    "invalid_credential": "Invalid credential",
+    "mitigated_credential": "Mitigated credential",
+    "stealer_log": "Stealer log",
+    "bot": "Bot for sale",
     "ransomleak": "Ransomware leak",
-    "infected_devices": "Infected device",
-    "financial_data": "Financial data exposure",
-    "social_media": "Social media exposure",
-    "source_code": "Source code exposure",
-    "buckets": "Cloud bucket exposure",
-    "leak": "Data leak",
-    "profile": "Profile exposure",
-    "google": "Google",
-    "domain": "Look-alike Domains",
-    "lookalike": "Look-alike Domains",
+    "cc": "Credit card",
+    "forum_post": "Forum post",
+    "forum_topic": "Forum topic",
+    "forum_profile": "Forum profile",
+    "seller": "Market seller",
+    "listing": "Market listing",
+    "chat_message": "Chat message",
+    "blog_post": "Blog post",
+    "paste": "Paste",
+    "driller": "Source code",
+    "driller_source_code": "Source code",
+    "source_code_secret": "Secret in source code",
+    "driller_forum_post": "Stack Exchange post",
+    "driller_forum_topic": "Stack Exchange question",
+    "driller_google": "Google result",
+    "social_media_account": "Social media account",
+    "lookalike": "Lookalike domain",
+    "domain": "Lookalike domain",
+    "domain_title": "Lookalike update",
+    "domain_certificate": "Lookalike update",
+    "domain_favicon": "Lookalike update",
+    "domain_dns_records": "Lookalike update",
+    "domain_ip_address": "Lookalike update",
+    "domain_screenshot": "Lookalike update",
+    "domain_whois_rdap": "Lookalike update",
+    "service": "Exposed service",
+    "bucket": "Exposed bucket",
+    "bucket_object": "Exposed bucket file",
+    "docker_repository": "Docker repository",
+    "docker_image": "Docker image",
+    "experimental": "Experimental",
+    # Feed filter categories (query 1 filters.type)
+    "infected_devices": "Stealer log",
+    "financial_data": "Credit card",
+    "forum_content": "Forum post",
+    "profile": "Forum profile",
+    "blog_content": "Blog post",
+    "source_code": "Source code",
+    "google": "Google result",
+    "social_media": "Social media account",
+    "buckets": "Exposed bucket",
 }
 
 # HTTP status codes

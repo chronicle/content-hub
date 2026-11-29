@@ -13,9 +13,9 @@ from soar_sdk.SiemplifyUtils import unix_now
 
 from .constants import (
     DEVICE_PRODUCT,
+    MD_TYPE_LABEL,
     PRODUCT_NAME,
     SEVERITY_TO_ALERT_PRIORITY,
-    TYPE_DISPLAY_NAME,
     VENDOR_NAME,
 )
 from .event_type_field_mapping import map_event_type_fields, normalize_event_type
@@ -96,23 +96,177 @@ def _finding_title(event: dict) -> str:
     return ""
 
 
-def _title(event: dict) -> str:
-    """Alert/event display name: prefer top-level title, then nested fallbacks."""
-    finding_title = _finding_title(event)
-    if finding_title:
-        return finding_title
-    meta = _metadata(event)
-    data = _data(event)
+def _path_text(root: Any, *parts: str) -> str:
+    """Walk nested dict keys; return stripped string or empty."""
+    cur: Any = root
+    for part in parts:
+        if not isinstance(cur, dict):
+            return ""
+        cur = cur.get(part)
+    return _nonempty_str(cur)
+
+
+
+def _csv_or_text(value: Any) -> str:
+    if isinstance(value, list):
+        return ", ".join(_nonempty_str(item) for item in value if _nonempty_str(item))
+    return _nonempty_str(value)
+
+
+def _parent_data(event: dict) -> dict:
+    for key in ("parent", "_parent", "parent_event"):
+        parent = event.get(key)
+        if isinstance(parent, dict):
+            data = _as_dict(parent.get("data"))
+            return data or parent
+    return _as_dict(_data(event).get("parent"))
+
+
+def _feed_item_title(event: dict) -> str:
+    """Best available feed-item title for templates that reference it."""
     for candidate in (
-        data.get("name"),
-        meta.get("title"),
-        meta.get("name"),
+        event.get("title"),
+        _data(event).get("title"),
+        _metadata(event).get("title"),
+        _data(event).get("name"),
     ):
         text = _nonempty_str(candidate)
         if text:
             return text
+    return ""
+
+
+def _md_title_for_event(event: dict) -> str:
+    """Build the Metron MD Title for this event_type.
+
+    Missing placeholders become empty strings (e.g. ``Forum topic: `` when
+    ``data.title`` is absent). Uses Metron MD Title templates.
+    """
     source_type = _source_type(event)
-    return TYPE_DISPLAY_NAME.get(source_type, "Flare Threat Exposure Finding")
+    data = _data(event)
+    victim = _as_dict(data.get("victim_information"))
+    malware = _as_dict(data.get("malware_information"))
+    context = _as_dict(data.get("context"))
+    actor = _as_dict(data.get("actor"))
+    source = _as_dict(data.get("source"))
+    bucket = _as_dict(data.get("bucket"))
+    parent = _parent_data(event)
+
+    if source_type == "leaked_credential":
+        identity = _path_text(data, "identity_name")
+        source_name = _path_text(source, "name")
+        return f"Leaked credential: {identity} ({source_name})"
+    if source_type == "valid_credential":
+        return f"Valid credential: {_path_text(data, 'identity_name')}"
+    if source_type == "invalid_credential":
+        return f"Invalid credential: {_path_text(data, 'identity_name')}"
+    if source_type == "mitigated_credential":
+        identity = _path_text(data, "identity_name")
+        action = _path_text(data, "mitigation_action")
+        return f"Mitigated credential: {identity} (action taken: {action})"
+    if source_type == "stealer_log":
+        family = _path_text(malware, "malware_family")
+        user = _path_text(victim, "username")
+        return f"Stealer log: {family} infection, user {user}"
+    if source_type == "bot":
+        country = _path_text(victim, "country_code")
+        os_name = _path_text(victim, "os")
+        price = _path_text(data, "price")
+        currency = _path_text(data, "currency")
+        return f"Bot for sale: {country}, {os_name}, {price} {currency}"
+    if source_type == "ransomleak":
+        return f"Ransomware leak: {_path_text(victim, 'name')}"
+    if source_type == "cc":
+        brand = _path_text(data, "brand")
+        bin_num = _path_text(data, "bin")
+        bank = _path_text(data, "bank")
+        return f"Credit card: {brand} {bin_num}, {bank}"
+    if source_type == "forum_post":
+        return f"Forum post: {_path_text(context, 'topic_title')}"
+    if source_type == "forum_topic":
+        return f"Forum topic: {_path_text(data, 'title')}"
+    if source_type == "forum_profile":
+        return f"Forum profile: {_path_text(data, 'username')}"
+    if source_type == "seller":
+        return f"Market seller: {_path_text(data, 'username')}"
+    if source_type == "listing":
+        return f"Market listing: {_path_text(data, 'title')}"
+    if source_type == "chat_message":
+        return f"Chat message in {_path_text(context, 'conversation_name')}"
+    if source_type == "blog_post":
+        return f"Blog post: {_path_text(data, 'description')}"
+    if source_type == "paste":
+        return f"Paste: {_path_text(data, 'title')}"
+    if source_type in ("driller_source_code", "driller"):
+        repo = _path_text(data, "repository")
+        file_title = _path_text(data, "title")
+        return f"Source code: {repo}, {file_title}"
+    if source_type == "source_code_secret":
+        secret_type = _path_text(data, "type")
+        repo = _path_text(parent, "repository") or _path_text(data, "repository")
+        return f"Secret in source code: {secret_type} in {repo}"
+    if source_type == "driller_forum_post":
+        return f"Stack Exchange post: {_path_text(data, 'topic_title')}"
+    if source_type == "driller_forum_topic":
+        return f"Stack Exchange question: {_path_text(data, 'title')}"
+    if source_type == "driller_google":
+        return f"Google result: {_path_text(data, 'title')}"
+    if source_type == "social_media_account":
+        username = _path_text(data, "username")
+        site = _path_text(data, "site")
+        return f"Social media account: {username} on {site}"
+    if source_type == "lookalike":
+        domain = _path_text(data, "domain")
+        imitates = _csv_or_text(data.get("identifier_domains"))
+        return f"Lookalike domain: {domain} (imitates {imitates})"
+    if source_type.startswith("domain_"):
+        return f"Lookalike update ({source_type}): {_feed_item_title(event)}"
+    if source_type == "service":
+        ip_address = _path_text(data, "ip_address")
+        port = _path_text(data, "port")
+        product = _path_text(data, "product")
+        return f"Exposed service: {ip_address}:{port} ({product})"
+    if source_type == "bucket":
+        host = _path_text(bucket, "host")
+        provider = _path_text(bucket, "provider")
+        return f"Exposed bucket: {host} ({provider})"
+    if source_type == "bucket_object":
+        return f"Exposed bucket file: {_path_text(data, 'url')}"
+    if source_type == "docker_repository":
+        return f"Docker repository: {_path_text(data, 'url')}"
+    if source_type == "docker_image":
+        tags = data.get("tags") if isinstance(data.get("tags"), list) else []
+        if tags and isinstance(tags[0], dict):
+            repo = _path_text(tags[0], "repository_name")
+            name = _path_text(tags[0], "name")
+            return f"Docker image: {repo}:{name}"
+        digest = _path_text(data, "digest")
+        return f"Docker image: {digest}" if digest else "Docker image: "
+    if source_type == "experimental":
+        source_name = _path_text(data, "source")
+        if source_name:
+            return f"Experimental: {source_name}"
+        feed_title = _feed_item_title(event)
+        return f"Experimental: {feed_title}" if feed_title else "Experimental: "
+
+    # Unknown type: best-effort feed title, else empty-ish typed fallback.
+    feed_title = _feed_item_title(event)
+    if feed_title:
+        return feed_title
+    label = source_type.replace("_", " ").strip() or "Flare finding"
+    return f"{label}: "
+
+
+def _title(event: dict) -> str:
+    """Alert/event display name.
+
+    Prefer top-level Flare ``title`` when present; otherwise the Metron MD
+    Title template for the event type (missing fields stay empty).
+    """
+    top = _nonempty_str(event.get("title"))
+    if top:
+        return top
+    return _md_title_for_event(event)
 
 
 def _case_rule_generator(event: dict) -> str:
@@ -478,28 +632,30 @@ def build_event_dict(
         key: value for key, value in event.items() if key != "_flare_alert_rule"
     }
 
-    # 1) MD Labels first (top of the SecOps event field list).
+    # 1) MD Labels first (full set — never truncated).
     payload: dict[str, Any] = {}
     payload.update(map_event_type_fields(event, event_type))
 
-    # 2) Required SOAR / connector scaffolding (no duplicate UID/type keys).
+    # 2) Highest-priority scaffolding immediately after Labels.
+    payload["details"] = _safe_json(event_for_details)
+    # flare_uid is used by remediation; product_log_id is the SOAR id.
+    payload["flare_uid"] = uid
+    payload["flare_url"] = _flare_url(event)
+
+    # 3) Remaining SOAR / connector scaffolding (no duplicate UID/type keys).
     payload["StartTime"] = start_time
     payload["EndTime"] = end_time
     payload["name"] = _title(event)
     payload["device_vendor"] = VENDOR_NAME
     payload["device_product"] = DEVICE_PRODUCT
-    # product_log_id is the SOAR id; flare_uid is used by remediation.
     payload["product_log_id"] = uid
-    payload["flare_uid"] = uid
     payload["DeviceEventClassID"] = event_type
     # SecOps case severity reads these names.
     payload["severity"] = severity
     payload["sa_rule_severity"] = severity
     payload["event_type"] = event_type
     payload["status"] = _status(event)
-    payload["flare_url"] = _flare_url(event)
     payload["tenant_id"] = str(tenant_id if tenant_id not in (None, "") else "")
-    payload["details"] = _safe_json(event_for_details)
 
     # Present only when the connector fetched this event from an alert rule.
     _set_if(payload, "alert_id", alert_rule.get("alert_id"))
@@ -587,13 +743,13 @@ def create_alerts(
 
     for index, event in enumerate(events, start=1):
         source_type = _source_type(event)
-        display_type = TYPE_DISPLAY_NAME.get(
+        display_type = MD_TYPE_LABEL.get(
             source_type, source_type.replace("_", " ").title()
         )
         finding_key = _uid(event) or str(uuid.uuid4())
         # TEMP: suffix ticket/display ids so already-ingested Flare UIDs are
         # treated as new alerts during re-test. Remove before shipping.
-        ingest_test_suffix = ":test-97"
+        ingest_test_suffix = ":test-98"
         alert_id = f"{tenant_key}:{finding_key}{ingest_test_suffix}"
         severity = _severity(event)
         event_time = _unix_timestamp(event, current_time)
@@ -627,7 +783,7 @@ def create_alerts(
             description
             or f"1 Flare threat exposure finding of type {source_type}."
         )
-        alert.case_tags = [VENDOR_NAME, source_type, display_type]
+        alert.case_tags = [VENDOR_NAME, source_type]
         event_payload = build_event_dict(event, event_time, event_time, tenant_id)
         # TEMP: suffix the event type (for example ":test-89-service") so the
         # tenant registers a fresh ontology event row during re-test. The

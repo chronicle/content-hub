@@ -13,7 +13,7 @@ from ..core.AlertPackager import (
     build_event_dict,
     create_alerts,
 )
-from ..core.constants import TYPE_DISPLAY_NAME, VENDOR_NAME
+from ..core.constants import VENDOR_NAME
 
 MOCKS = Path(__file__).parent / "mocks" / "packaging_events.json"
 
@@ -38,25 +38,100 @@ def test_title_prefers_top_level_title() -> None:
     assert _title(event) == "Explicit Top Title"
 
 
-def test_title_falls_back_to_data_title_when_top_null() -> None:
+def test_title_uses_md_template_when_top_null() -> None:
     event = _by_type("listing")
     assert event.get("title") is None
-    assert _title(event) == event["data"]["title"]
+    assert _title(event) == f"Market listing: {event['data']['title']}"
 
 
-def test_title_falls_back_to_type_display_name() -> None:
+def test_title_uses_md_template_for_leaked_credential() -> None:
     event = _by_type("leaked_credential")
     assert event.get("title") is None
-    assert not event.get("data", {}).get("title")
-    assert _title(event) == TYPE_DISPLAY_NAME["leaked_credential"]
+    identity = event["data"]["identity_name"]
+    source = event["data"]["source"]["name"]
+    assert _title(event) == f"Leaked credential: {identity} ({source})"
 
 
-def test_driller_source_code_display_name() -> None:
-    assert TYPE_DISPLAY_NAME["driller_source_code"] == "Source code exposure"
-    assert _title(_by_type("driller_source_code")) == (
-        _by_type("driller_source_code")["data"]["title"]
+def test_title_md_template_keeps_prefix_when_fields_missing() -> None:
+    event = {
+        "event_type": "forum_topic",
+        "metadata": {"uid": "forum_topic/x/1", "type": "forum_topic"},
+        "title": None,
+        "data": {},
+    }
+    assert _title(event) == "Forum topic: "
+
+
+def test_driller_source_code_uses_md_title() -> None:
+    event = _by_type("driller_source_code")
+    data = event["data"]
+    assert _title(event) == (
+        f"Source code: {data.get('repository') or ''}, {data.get('title') or ''}"
     )
 
+
+
+
+def test_labels_then_details_flare_uid_flare_url_order() -> None:
+    """Labels first (full set); then details, flare_uid, flare_url."""
+    from ..core.event_type_field_mapping import map_event_type_fields
+
+    event = {
+        "event_type": "service",
+        "metadata": {
+            "uid": "service/driller_shodan/testbench.qa.flared.io/2026-11-01",
+            "type": "service",
+            "severity": "low",
+            "flare_url": (
+                "https://app.flare.io/#/service/driller_shodan/"
+                "testbench.qa.flared.io/2026-11-01"
+            ),
+        },
+        "data": {
+            "ip_address": "87.98.154.146",
+            "port": 80,
+            "service": "http",
+            "url": "http://testbench.qa.flared.io",
+        },
+        "identifiers": [{"id": 23077811, "name": "testbench.qa.flared.io"}],
+    }
+    labels = list(map_event_type_fields(event).keys())
+    assert labels, "expected MD Labels for service"
+    payload = build_event_dict(event, 1, 1, tenant_id=747671)
+    keys = list(payload.keys())
+
+    # Every Label is present and appears before scaffolding.
+    for label in labels:
+        assert label in payload
+    label_indexes = [keys.index(label) for label in labels]
+    assert label_indexes == sorted(label_indexes)
+    assert max(label_indexes) < keys.index("details")
+    assert keys.index("details") < keys.index("flare_uid") < keys.index("flare_url")
+    assert payload["flare_uid"] == event["metadata"]["uid"]
+    assert payload["flare_url"]
+    assert payload["details"]
+
+
+def test_stealer_log_keeps_all_labels_untruncated() -> None:
+    from ..core.event_type_field_mapping import map_event_type_fields
+
+    event = {
+        "event_type": "stealer_log",
+        "metadata": {
+            "uid": "stealer_log/example/1",
+            "type": "stealer_log",
+            "severity": "high",
+            "flare_url": "https://app.flare.io/#/stealer_log/example/1",
+        },
+        "data": {},
+    }
+    labels = map_event_type_fields(event)
+    assert len(labels) >= 17
+    payload = build_event_dict(event, 1, 1, tenant_id=1)
+    for label in labels:
+        assert label in payload
+    keys = list(payload.keys())
+    assert keys.index(list(labels.keys())[-1]) < keys.index("details")
 
 def test_build_event_dict_leaked_credential_fields() -> None:
     event = _by_type("leaked_credential")
@@ -87,7 +162,7 @@ def test_build_event_dict_listing_threat_fields() -> None:
     event = _by_type("listing")
     payload = build_event_dict(event, 1, 1, tenant_id=1)
 
-    assert payload["name"] == event["data"]["title"]
+    assert payload["name"] == f"Market listing: {event['data']['title']}"
     assert payload["ThreatActor"] == event["data"]["actor"]["name"]
     assert payload["SourceUserName"] == event["data"]["actor"]["name"]
     assert payload["Listing URL (text)"] == event["data"]["url"]
@@ -251,7 +326,7 @@ def test_create_alerts_sets_name_and_description(monkeypatch) -> None:
     alerts = create_alerts([event], siemplify, tenant_id=99)
     assert len(alerts) == 1
     alert = alerts[0]
-    assert alert.name == event["data"]["title"]
+    assert alert.name == f"Market listing: {event['data']['title']}"
     assert alert.rule_generator == f"{VENDOR_NAME}-{event['data']['title']}-1"
     assert alert.source_system_url == event["metadata"]["flare_url"]
     assert alert.source_rule_identifier == event["metadata"]["uid"]

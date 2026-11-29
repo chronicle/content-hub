@@ -172,7 +172,8 @@ class TestFetchMode:
         assert alert_kwargs["severities"] == ["critical"]
         assert alert_kwargs["source_types"] == ["leak"]
 
-    def test_alerts_mode_keeps_only_shared_severities(self) -> None:
+    def test_alerts_mode_ignores_connector_severity_filter(self) -> None:
+        """Connector Severity Filter is discarded; each alert's risks are used."""
         stub = _StubFlare(
             alerts=[
                 {
@@ -206,13 +207,15 @@ class TestFetchMode:
             fetch_mode="Alerts",
         ).run({})
 
-        assert len(stub.identifier_calls) == 1
-        identifier_id, kwargs = stub.identifier_calls[0]
-        assert identifier_id == "23077811"
-        assert kwargs["severities"] == ["high"]
-        assert kwargs["source_types"] == ["listing"]
+        assert len(stub.identifier_calls) == 2
+        by_id = {call[0]: call[1] for call in stub.identifier_calls}
+        assert by_id["23077811"]["severities"] == ["low", "medium", "high", "critical"]
+        assert by_id["23077811"]["source_types"] == ["listing"]
+        assert by_id["22419757"]["severities"] == ["critical"]
+        assert by_id["22419757"]["source_types"] == ["listing"]
 
-    def test_alerts_mode_keeps_only_shared_categories(self) -> None:
+    def test_alerts_mode_ignores_connector_source_types_filter(self) -> None:
+        """Connector Source Types Filter is discarded; alert search_types are used."""
         stub = _StubFlare(
             alerts=[
                 {
@@ -242,7 +245,7 @@ class TestFetchMode:
         ).run({})
 
         assert len(stub.identifier_calls) == 1
-        assert stub.identifier_calls[0][1]["source_types"] == ["listing"]
+        assert stub.identifier_calls[0][1]["source_types"] == ["listing", "bot"]
         assert stub.identifier_calls[0][1]["severities"] == ["critical"]
 
     def test_empty_filters_send_alert_risks_and_search_types(self) -> None:
@@ -308,8 +311,8 @@ class TestFetchMode:
         IngestionPipeline(
             flare_manager=stub,
             tenant_id=747671,
-            severity_filter="high,medium,low",
-            source_types_filter="",
+            severity_filter="info,critical",
+            source_types_filter="paste",
             ingest_full_event=False,
             backfill_range_days="0",
             fetch_mode="Alerts",
@@ -317,7 +320,8 @@ class TestFetchMode:
 
         assert stub.identifier_calls == []
         assert len(stub.event_calls) == 1
-        assert stub.event_calls[0]["severities"] == ["high", "medium", "low"]
+        # Connector filters ignored; risks [2,3,4] → low, medium, high.
+        assert stub.event_calls[0]["severities"] == ["low", "medium", "high"]
         assert stub.event_calls[0]["source_types"] == search_types
 
     def test_later_alert_drops_events_already_fetched(self) -> None:
@@ -376,7 +380,12 @@ class TestFetchMode:
             fetch_mode="Alerts",
         ).run({})
 
-        assert [call_id for call_id, _kwargs in stub.identifier_calls] == ["23077811"]
+        # Connector filters ignored, so both identifier alerts run (not only
+        # those that overlap the Severity Filter).
+        assert [call_id for call_id, _kwargs in stub.identifier_calls] == [
+            "23077811",
+            "22419757",
+        ]
         assert len(stub.event_calls) == 1
         assert enriched == [
             "listing/src/same",
@@ -387,8 +396,8 @@ class TestFetchMode:
         assert summary["findings"][0]["_flare_alert_rule"]["alert_id"] == 436059
         assert summary["findings"][2]["_flare_alert_rule"]["alert_id"] == 445042
         assert "436059" in summary["checkpoint"]["alert_feeds"]
+        assert "437914" in summary["checkpoint"]["alert_feeds"]
         assert "445042" in summary["checkpoint"]["alert_feeds"]
-        assert "437914" not in summary["checkpoint"]["alert_feeds"]
 
     def test_run_collects_every_page_before_packaging(self) -> None:
         stub = _StubFlare(

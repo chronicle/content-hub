@@ -67,7 +67,7 @@ from .constants import (
     SERVER_ERROR,
     SEVERITY_OPTIONS,
     TOO_MANY_REQUESTS,
-    TYPE_DISPLAY_NAME,
+    MD_TYPE_LABEL,
     UNAUTHORIZED,
 )
 from .exceptions import (
@@ -338,11 +338,11 @@ class FlareManager:
         """
         options = extract_filter_options(
             self.fetch_available_source_types(),
-            extra_label_map=TYPE_DISPLAY_NAME,
+            extra_label_map=MD_TYPE_LABEL,
         )
         if options:
             return options
-        return [{"key": key, "labels": {key, display}} for key, display in TYPE_DISPLAY_NAME.items()]
+        return [{"key": key, "labels": {key, display}} for key, display in MD_TYPE_LABEL.items()]
 
     def fetch_tenants(self) -> list:
         """Tenants this API key can access. Raises on auth/API failure."""

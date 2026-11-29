@@ -453,9 +453,8 @@ class IngestionPipeline:
         if not isinstance(feeds, dict):
             feeds = {}
 
-        # Blank Severity / Source Types filters mean "use this alert rule".
-        # A filled filter keeps only values also on that rule.
-        self._resolve_filters()
+        # Fetch Via Alerts ignores connector Severity / Source Types filters.
+        # Each rule uses its own risks[] and search_types[] from the alerts API.
         rules, skipped_groups = self._identifier_rules(self.flare.list_alert_rules())
         if not rules:
             if skipped_groups:
@@ -479,20 +478,27 @@ class IngestionPipeline:
                 "fetched": 0,
                 "findings": [],
                 "checkpoint": state,
-                "resolved_severities": list(self.severities),
-                "resolved_source_types": list(self.source_types),
+                "resolved_severities": [],
+                "resolved_source_types": [],
                 "message": empty_message,
             }
 
-        selected_severities = parse_csv_list(self.severity_filter_raw)
-        selected_categories = parse_csv_list(self.source_types_filter_raw)
+        connector_severity = parse_csv_list(self.severity_filter_raw)
+        connector_types = parse_csv_list(self.source_types_filter_raw)
+        if connector_severity or connector_types:
+            self._log(
+                "info",
+                "Fetch Via Alerts is on: ignoring connector Severity Filter (%s) "
+                "and Source Types Filter (%s). Using each alert rule's risks and "
+                "search_types instead.",
+                ", ".join(connector_severity) or "(empty)",
+                ", ".join(connector_types) or "(empty)",
+            )
         self._log(
             "info",
-            "Found %s alert rule(s) for this tenant. Selected severities: %s. "
-            "Selected categories: %s.",
+            "Found %s alert rule(s) for this tenant. Severity and source types "
+            "come from each alert rule (risks / search_types).",
             len(rules),
-            ", ".join(selected_severities) or "(empty, using alert risks)",
-            ", ".join(selected_categories) or "(empty, using alert search_types)",
         )
 
         findings: list = []
@@ -509,41 +515,27 @@ class IngestionPipeline:
                 )
                 break
             identifier_id = rule["identifier_id"]
-            alert_severities = risks_to_severities(rule.get("risks"))
-            alert_types = [
+            severities = risks_to_severities(rule.get("risks"))
+            source_types = [
                 str(type_name).strip()
                 for type_name in (rule.get("search_types") or [])
                 if str(type_name).strip()
             ]
-            if selected_severities:
-                severities = _values_in_both(self.severities, alert_severities)
-            else:
-                severities = list(alert_severities)
-            if selected_categories:
-                source_types = _values_in_both(self.source_types, alert_types)
-            else:
-                source_types = list(alert_types)
             alert_label = "{} ({})".format(
                 rule.get("alert_id"),
                 rule.get("alert_name") or "unnamed",
             )
             self._log(
                 "info",
-                "Alert %s: UI severities=%s categories=%s; alert risks=%s "
-                "search_types=%s; sending severities=%s categories=%s.",
+                "Alert %s: using alert risks→severities=%s search_types=%s.",
                 alert_label,
-                selected_severities or "(empty, using alert risks)",
-                selected_categories or "(empty, using alert search_types)",
-                alert_severities,
-                alert_types,
                 severities,
                 source_types,
             )
             if not severities or not source_types:
                 self._log(
                     "info",
-                    "Skipping alert %s: no severity or category is in both the "
-                    "config UI and the alert rule.",
+                    "Skipping alert %s: alert rule has no risks or search_types.",
                     alert_label,
                 )
                 continue
@@ -555,8 +547,8 @@ class IngestionPipeline:
                     "feed_kind": rule.get("feed_kind"),
                     "identifier_id": identifier_id,
                     "alert_id": rule.get("alert_id"),
-                    "selected_severities": list(self.severities),
-                    "selected_types": list(self.source_types),
+                    "selected_severities": list(severities),
+                    "selected_types": list(source_types),
                 },
                 logger_instance=self.logger,
             )
@@ -611,9 +603,9 @@ class IngestionPipeline:
         state["fetch_mode"] = FETCH_MODE_ALERTS
         if not findings:
             message = (
-                "No events were fetched from the alert rules. The selected "
-                "severities or categories did not match any alert rule, or the "
-                "matching rules returned no events."
+                "No events were fetched from the alert rules. The rules had no "
+                "matching events for their risks/search_types, or all rules were "
+                "skipped."
             )
             self._log("info", message)
         else:
@@ -625,8 +617,8 @@ class IngestionPipeline:
             "fetched": len(findings),
             "findings": findings,
             "checkpoint": state,
-            "resolved_severities": list(self.severities),
-            "resolved_source_types": list(self.source_types),
+            "resolved_severities": [],
+            "resolved_source_types": [],
             "message": message,
         }
 

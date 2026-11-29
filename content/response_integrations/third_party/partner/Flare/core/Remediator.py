@@ -20,6 +20,7 @@ from urllib.parse import quote, unquote
 from .constants import (
     DEFAULT_FLARE_ACTION_BATCH_SIZE,
     DEFAULT_SDK_HTTP_TIMEOUT,
+    REMEDIATION_CLOSE_LOOKBACK_SECONDS,
     SOAR_CASE_DETAILS_PATH,
     SOAR_CASE_SEARCH_PATH,
     SOAR_DETAILS_GET_CAP,
@@ -45,6 +46,39 @@ _EPOCH_MS = 0
 _FLARE_URL_UID_RE = re.compile(
     r"(?:app\.flare\.io/#/|firework/events/)([^\s\"'<>]+)",
     re.IGNORECASE,
+)
+
+# CaseFullDetails / AlertsFullDetails keys across snake + camel formats.
+_CASE_ALERT_LIST_KEYS = (
+    "alerts",
+    "Alarms",
+    "cyber_alerts",
+    "cyberAlerts",
+    "Alerts",
+    "alertCards",
+    "alert_cards",
+)
+_ALERT_EVENT_LIST_KEYS = (
+    "events",
+    "Events",
+    "security_events",
+    "securityEvents",
+    "SecurityEvents",
+    "securityEventCards",
+    "security_event_cards",
+    "involvedRelations",
+    "involved_relations",
+)
+_EVENT_NEST_KEYS = (
+    "additional_properties",
+    "additionalProperties",
+    "AdditionalProperties",
+    "fields",
+    "Fields",
+    "_rawDataFields",
+    "_raw_Data_Fields",
+    "rawDataFields",
+    "raw_data_fields",
 )
 
 
@@ -82,6 +116,48 @@ def _uid_from_flare_url(url: Any, found: set) -> None:
             found.add(uid)
 
 
+def _as_mapping(value: Any) -> Optional[dict]:
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped.startswith("{") and stripped.endswith("}"):
+            try:
+                parsed = json.loads(stripped)
+            except Exception:
+                return None
+            return parsed if isinstance(parsed, dict) else None
+    return None
+
+
+def _fields_from_event_card(card: dict) -> dict:
+    """Flatten SOAR event-card field groups into a plain dict."""
+    payload: dict = {}
+    groups = card.get("fields")
+    if not isinstance(groups, list):
+        groups = card.get("Fields") or []
+    for group in groups:
+        if not isinstance(group, dict):
+            continue
+        items = group.get("items")
+        if not isinstance(items, list):
+            items = group.get("Items") or []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            key = str(
+                item.get("originalName")
+                or item.get("OriginalName")
+                or item.get("name")
+                or item.get("Name")
+                or ""
+            ).strip()
+            if not key:
+                continue
+            payload[key] = item.get("value") if "value" in item else item.get("Value")
+    return payload
+
+
 def _extract_uids_from_event(event: Any, found: set) -> None:
     """Extract UIDs from a single SOAR/Flare event object only."""
     if event is None:
@@ -96,14 +172,24 @@ def _extract_uids_from_event(event: Any, found: set) -> None:
         except Exception:
             return
 
-    meta = event.get("metadata")
+    # Merge nested SOAR bags so Label / product_log_id survive camelCase + raw fields.
+    merged = dict(event)
+    for nest_key in _EVENT_NEST_KEYS:
+        nested = _as_mapping(event.get(nest_key))
+        if nested:
+            for key, value in nested.items():
+                merged.setdefault(key, value)
+    for key, value in _fields_from_event_card(event).items():
+        merged.setdefault(key, value)
+
+    meta = merged.get("metadata")
     if isinstance(meta, dict):
         if "uid" in meta:
             _add_uid_string(meta.get("uid"), found)
         if meta.get("flare_url"):
             _uid_from_flare_url(meta.get("flare_url"), found)
 
-    # CaseFullDetails keeps the Flare uid in event_class_id.
+    # CaseFullDetails keeps the Flare uid in product_log_id / flare_uid Labels.
     # DeviceEventClassID is the event category (event_type), not the uid.
     for key in (
         "product_log_id",
@@ -112,20 +198,32 @@ def _extract_uids_from_event(event: Any, found: set) -> None:
         "flareUid",
         "event_class_id",
         "EventClassId",
+        "eventClassId",
     ):
-        if key in event:
-            _add_uid_string(event.get(key), found)
-    if event.get("flare_url"):
-        _uid_from_flare_url(event.get("flare_url"), found)
+        if key in merged:
+            _add_uid_string(merged.get(key), found)
+    if merged.get("flare_url"):
+        _uid_from_flare_url(merged.get("flare_url"), found)
 
-    # Nested bags sometimes hold the original connector fields.
-    for nest_key in ("additional_properties", "AdditionalProperties", "fields", "Fields"):
-        nested = event.get(nest_key)
-        if isinstance(nested, dict):
+    # Dive into nested bags that still look like full event payloads.
+    for nest_key in _EVENT_NEST_KEYS:
+        nested = _as_mapping(event.get(nest_key))
+        if not nested:
+            continue
+        if any(
+            k in nested
+            for k in (
+                "metadata",
+                "details",
+                "product_log_id",
+                "flare_uid",
+                "events",
+            )
+        ):
             _extract_uids_from_event(nested, found)
 
     # Connector packs the original Flare event JSON into details.
-    details = event.get("details")
+    details = merged.get("details")
     if isinstance(details, str):
         stripped = details.strip()
         if stripped.startswith("{") or stripped.startswith("["):
@@ -147,16 +245,38 @@ def _iter_case_alerts(case_obj: Any) -> list:
     if case_obj is None:
         return []
     if isinstance(case_obj, dict):
-        for key in ("alerts", "Alarms", "cyber_alerts", "Alerts"):
+        collected: list = []
+        seen: set = set()
+        for key in _CASE_ALERT_LIST_KEYS:
             alerts = case_obj.get(key)
-            if isinstance(alerts, list) and alerts:
-                return alerts
+            if not isinstance(alerts, list):
+                continue
+            for alert in alerts:
+                if not isinstance(alert, dict):
+                    continue
+                marker = id(alert)
+                if marker in seen:
+                    continue
+                seen.add(marker)
+                collected.append(alert)
+        if collected:
+            return collected
         # Enriched connector payload
-        nested = case_obj.get("alerts_full_details")
+        nested = case_obj.get("alerts_full_details") or case_obj.get("alertsFullDetails")
         if nested is not None:
             return _iter_case_alerts(nested)
         # Ticket stub / already an alert-shaped object
-        if any(k in case_obj for k in ("events", "Events", "ticket_id", "TicketId")):
+        if any(
+            k in case_obj
+            for k in (
+                "events",
+                "Events",
+                "securityEvents",
+                "ticket_id",
+                "TicketId",
+                "ticketId",
+            )
+        ):
             return [case_obj]
         return []
     try:
@@ -172,15 +292,25 @@ def _iter_alert_events(alert_obj: Any) -> list:
     if alert_obj is None:
         return []
     if isinstance(alert_obj, dict):
-        for key in ("events", "Events", "security_events", "SecurityEvents"):
+        collected: list = []
+        seen: set = set()
+        for key in _ALERT_EVENT_LIST_KEYS:
             events = alert_obj.get(key)
-            if isinstance(events, list):
-                return events
-        return []
+            if not isinstance(events, list):
+                continue
+            for event in events:
+                if not isinstance(event, dict):
+                    continue
+                marker = id(event)
+                if marker in seen:
+                    continue
+                seen.add(marker)
+                collected.append(event)
+        return collected
     try:
         events = getattr(alert_obj, "events", None)
         if isinstance(events, list):
-            return events
+            return [item for item in events if isinstance(item, dict)]
         attrs = getattr(alert_obj, "__dict__", None)
         if isinstance(attrs, dict):
             return _iter_alert_events(attrs)
@@ -203,10 +333,10 @@ def _add_extension_flare_uid(alert: Any, found: set) -> None:
 
 def extract_flare_uids_from_obj(obj: Any, found: Optional[set] = None) -> set:
     """
-    Extract Flare UIDs only from events belonging to the fetched case/alert.
+    Extract Flare UIDs from every alert/event on the fetched case.
 
-    Does not scrape the whole case blob (wall/comments/related) — only alert
-    events (and their details / product_log_id / metadata.uid).
+    Only real Flare uid fields are used (flare_uid / product_log_id /
+    extensions.FlareUid / metadata.uid). ticket_id is never passed to remediate.
     """
     if found is None:
         found = set()
@@ -223,23 +353,27 @@ def extract_flare_uids_from_obj(obj: Any, found: Optional[set] = None) -> set:
             if events:
                 for event in events:
                     _extract_uids_from_event(event, found)
-            else:
+            elif isinstance(alert, dict):
                 # Alert with no nested events: allow explicit uid fields only.
-                if isinstance(alert, dict):
-                    for key in (
-                        "product_log_id",
-                        "flare_uid",
-                        "event_class_id",
-                        "EventClassId",
-                    ):
-                        if key in alert:
-                            _add_uid_string(alert.get(key), found)
-                    # Do NOT use alert.extensions.flare_uids — older merged
-                    # cases can carry oversized CSV lists from prior runs.
+                for key in (
+                    "product_log_id",
+                    "productLogId",
+                    "flare_uid",
+                    "flareUid",
+                    "event_class_id",
+                    "EventClassId",
+                    "eventClassId",
+                ):
+                    if key in alert:
+                        _add_uid_string(alert.get(key), found)
+                # Do NOT use alert.extensions.flare_uids — older merged
+                # cases can carry oversized CSV lists from prior runs.
 
         # If cyber_alerts events were thin, also try alerts_full_details.
-        if not found and isinstance(obj, dict) and obj.get("alerts_full_details") is not None:
-            extract_flare_uids_from_obj(obj.get("alerts_full_details"), found)
+        if not found and isinstance(obj, dict):
+            nested = obj.get("alerts_full_details") or obj.get("alertsFullDetails")
+            if nested is not None:
+                extract_flare_uids_from_obj(nested, found)
         return found
 
     # Fallback: treat payload as a single event/alert.
@@ -264,6 +398,27 @@ def extract_flare_uids_from_obj(obj: Any, found: Optional[set] = None) -> set:
     except Exception:
         pass
 
+    return found
+
+
+
+def _collect_ticket_ids(obj: Any) -> set:
+    found: set = set()
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            for key in ("ticket_id", "TicketId", "ticketId"):
+                value = node.get(key)
+                if value not in (None, ""):
+                    found.add(str(value).strip())
+            for value in node.values():
+                if isinstance(value, (dict, list)):
+                    walk(value)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+
+    walk(obj)
     return found
 
 
@@ -368,9 +523,17 @@ class SoarRemediator:
         return parse_iso_timestamp(self.state.get("last_successful_check_timestamp"))
 
     def _query_start_ms(self, start_time: Optional[datetime]) -> int:
+        """Closed-case search lower bound, with a short lookback overlap.
+
+        Checkpoint still advances to the current run time. The lookback only
+        widens the next search so a close that SOAR indexed late is not skipped.
+        Already-remediated cases are skipped via processed_alerts.
+        """
         if start_time is None:
             return _EPOCH_MS
-        return int(start_time.timestamp() * 1000)
+        ms = int(start_time.timestamp() * 1000)
+        lookback_ms = int(REMEDIATION_CLOSE_LOOKBACK_SECONDS) * 1000
+        return max(0, ms - lookback_ms)
 
     # ------------------------------------------------------------------
     # SDK / HTTP helpers (works on SiemplifyAction and connector SiemplifyBase)
@@ -648,23 +811,7 @@ class SoarRemediator:
         self.state["tracked_tickets"] = tracked[-5000:]
 
     def _ticket_ids_in(self, obj: Any) -> set:
-        found: set = set()
-
-        def walk(node: Any) -> None:
-            if isinstance(node, dict):
-                for key in ("ticket_id", "TicketId", "ticketId"):
-                    value = node.get(key)
-                    if value not in (None, ""):
-                        found.add(str(value).strip())
-                for value in node.values():
-                    if isinstance(value, (dict, list)):
-                        walk(value)
-            elif isinstance(node, list):
-                for item in node:
-                    walk(item)
-
-        walk(obj)
-        return found
+        return _collect_ticket_ids(obj)
 
     def _case_is_tracked(self, case_obj: Any) -> bool:
         tracked = {
@@ -740,17 +887,32 @@ class SoarRemediator:
         for row in rows:
             if not isinstance(row, dict):
                 continue
-            if row.get("ticket_id") or row.get("TicketId") or row.get("alerts") or row.get("events"):
-                cases.append(row)
-                continue
             case_id = row.get("id") or row.get("Id") or row.get("caseId")
-            if not case_id:
-                continue
-            details = self._load_case_rest(session, root, str(case_id))
-            if isinstance(details, dict) and details:
-                merged = dict(row)
-                merged.update(details)
-                cases.append(merged)
+            merged = dict(row)
+            # Search rows are often thin (title/status only). Always load
+            # CaseFullDetails so multi-alert cyberAlerts/securityEvents are present.
+            if case_id:
+                details = self._load_case_rest(session, root, str(case_id))
+                if isinstance(details, dict) and details:
+                    merged.update(details)
+                enriched = self._enrich_case_payload(case_id, merged)
+                if isinstance(enriched, dict):
+                    merged = enriched
+            if not (
+                merged.get("ticket_id")
+                or merged.get("TicketId")
+                or merged.get("ticketId")
+                or merged.get("alerts")
+                or merged.get("cyberAlerts")
+                or merged.get("cyber_alerts")
+                or merged.get("events")
+                or merged.get("securityEvents")
+                or extract_flare_uids_from_obj(merged)
+            ):
+                # Still keep the row when tracking might match later via enrich.
+                if not case_id:
+                    continue
+            cases.append(merged)
             if len(cases) >= SOAR_DETAILS_GET_CAP:
                 break
         return cases
@@ -919,9 +1081,10 @@ class SoarRemediator:
                     flare_url_for_uid(uid),
                 )
 
-        # Advance after a clean run, including when nothing was closed, so the
-        # next run does not repeat the same window. Keep the timestamp when
-        # Flare remediate failed, or when closed cases had no Flare UID.
+        # Advance after a clean run (including empty windows) to current_run.
+        # Search uses checkpoint minus REMEDIATION_CLOSE_LOOKBACK_SECONDS so
+        # SOAR lag near the boundary cannot drop a close. Keep the timestamp
+        # when Flare remediate failed, or when closed cases had no Flare UID.
         can_advance = not result["errors"] and (
             not closed_items
             or result["applied"] > 0
