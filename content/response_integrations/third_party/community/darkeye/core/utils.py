@@ -2,9 +2,13 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from .constants import API_ERROR_MESSAGE_LIMIT
 from .exceptions import DarkEyeInvalidEntityError
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
 # Both APIs treat * and ? as wildcards, so only plain domain names and addresses are queried.
 DOMAIN_REGEX: re.Pattern[str] = re.compile(r"^[a-z0-9-]+(\.[a-z0-9-]+)+$")
@@ -75,9 +79,9 @@ def normalize_email(value: str) -> str:
         raise DarkEyeInvalidEntityError(msg)
     try:
         domain = normalize_domain(domain)
-    except DarkEyeInvalidEntityError:
+    except DarkEyeInvalidEntityError as error:
         msg = f"{value} is not a plain email address."
-        raise DarkEyeInvalidEntityError(msg) from None
+        raise DarkEyeInvalidEntityError(msg) from error
     return f"{local_part}@{domain}"
 
 
@@ -152,6 +156,31 @@ def has_next_page(data: dict[str, Any]) -> bool:
     if isinstance(pagination, dict) and "has_next" in pagination:
         return bool(pagination.get("has_next"))
     return bool(data.get("has_next"))
+
+
+def api_error_message(data: Any, secrets: Iterable[str] = ()) -> str:  # noqa: ANN401
+    """Return the error text an API body gives, cleaned and capped, or "" if it has none.
+
+    Any of the given secrets that appears in the text is masked, so an API key is never echoed.
+
+    Args:
+        data: The decoded JSON body.
+        secrets: Values to mask, such as the API key sent with the request.
+
+    Returns:
+        str: The error text.
+    """
+    if not isinstance(data, dict):
+        return ""
+    for field in ("error", "message"):
+        value: Any = data.get(field)
+        text: str = clean(value) if isinstance(value, str) else ""
+        if text:
+            for secret in secrets:
+                if secret:
+                    text = text.replace(secret, "***")
+            return text[:API_ERROR_MESSAGE_LIMIT]
+    return ""
 
 
 def status_message(status_code: int) -> str:

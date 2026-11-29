@@ -4,7 +4,7 @@ import dataclasses
 from typing import TYPE_CHECKING
 
 from TIPCommon.base.utils import CreateSession
-from TIPCommon.extraction import extract_script_param
+from TIPCommon.extraction import extract_configuration_param
 
 from .constants import (
     BREACH_HOUSE_KEY_PARAM,
@@ -40,22 +40,21 @@ def build_integration_params(soar_action: ChronicleSOAR) -> IntegrationParameter
     Raises:
         DarkEyeConfigurationError: If neither API key is configured.
     """
-    input_dictionary = soar_action.get_configuration(INTEGRATION_IDENTIFIER)
-    haveibeenransom_api_key: str = extract_script_param(
+    haveibeenransom_api_key: str = extract_configuration_param(
         soar_action,
-        input_dictionary=input_dictionary,
+        provider_name=INTEGRATION_IDENTIFIER,
         param_name=HAVEIBEENRANSOM_KEY_PARAM,
         default_value="",
     )
-    breach_house_api_key: str = extract_script_param(
+    breach_house_api_key: str = extract_configuration_param(
         soar_action,
-        input_dictionary=input_dictionary,
+        provider_name=INTEGRATION_IDENTIFIER,
         param_name=BREACH_HOUSE_KEY_PARAM,
         default_value="",
     )
-    verify_ssl: bool = extract_script_param(
+    verify_ssl: bool = extract_configuration_param(
         soar_action,
-        input_dictionary=input_dictionary,
+        provider_name=INTEGRATION_IDENTIFIER,
         param_name=VERIFY_SSL_PARAM,
         default_value=DEFAULT_VERIFY_SSL,
         input_type=bool,

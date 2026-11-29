@@ -20,7 +20,7 @@ from .constants import (
 )
 from .data_models import ProductResult, Record
 from .exceptions import DarkEyeProductError
-from .utils import clean, has_next_page, status_message
+from .utils import api_error_message, clean, has_next_page, status_message
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -190,15 +190,17 @@ class DarkEyeApiClient(Apiable):
                 allow_redirects=False,
             )
         except requests.RequestException as error:
-            # The exception names the error type only: its text can hold the request URL.
+            # The message names the error type only, to keep the request URL out of the action output.
             msg: str = f"request failed ({type(error).__name__})."
-            raise DarkEyeProductError(product, msg) from None
+            raise DarkEyeProductError(product, msg) from error
         if response.status_code != 200:
             raise DarkEyeProductError(product, status_message(response.status_code), response.status_code)
         try:
             data: Any = response.json()
-        except ValueError:
-            raise DarkEyeProductError(product, "returned invalid JSON.") from None
+        except ValueError as error:
+            raise DarkEyeProductError(product, "returned invalid JSON.") from error
         if not isinstance(data, dict) or data.get("success") is False:
-            raise DarkEyeProductError(product, "returned an unexpected response.")
+            detail: str = api_error_message(data, [self.api_keys[product]])
+            msg = f"returned an error: {detail}" if detail else "returned an unexpected response."
+            raise DarkEyeProductError(product, msg)
         return data

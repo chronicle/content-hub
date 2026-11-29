@@ -3,7 +3,14 @@ from __future__ import annotations
 import pytest
 
 from darkeye.core.exceptions import DarkEyeInvalidEntityError
-from darkeye.core.utils import clean, is_about_domain, mentions_email, normalize_domain, normalize_email
+from darkeye.core.utils import (
+    api_error_message,
+    clean,
+    is_about_domain,
+    mentions_email,
+    normalize_domain,
+    normalize_email,
+)
 
 
 def test_clean_normalizes_text_and_drops_controls() -> None:
@@ -57,3 +64,12 @@ def test_is_about_domain(website: str, title: str, expected: bool) -> None:
 )
 def test_mentions_email(text: str, expected: bool) -> None:
     assert mentions_email("bob@example.com", text) is expected
+
+
+def test_api_error_message() -> None:
+    assert api_error_message({"success": False, "error": " Plan  limit\u200b reached "}) == "Plan limit reached"
+    assert api_error_message({"message": "Key secret-key is invalid"}, ["secret-key"]) == "Key *** is invalid"
+    assert api_error_message({"error": {"code": 1}, "message": "Bad request"}) == "Bad request"
+    assert api_error_message({"success": False}) == ""
+    assert api_error_message(["error"]) == ""
+    assert len(api_error_message({"error": "x" * 500})) == 200

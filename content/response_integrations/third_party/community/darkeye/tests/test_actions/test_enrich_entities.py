@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import datetime
 import json
+from typing import Any
 
 from integration_testing.common import create_entity
 from integration_testing.platform.script_output import MockActionOutput
@@ -37,7 +38,7 @@ def entity_results(action_output: MockActionOutput) -> dict[str, SingleJson]:
     return {item["Entity"]: item["EntityResult"] for item in json_result}
 
 
-def requests_to(session: DarkEyeSession, host: str) -> list:
+def requests_to(session: DarkEyeSession, host: str) -> list[Any]:
     return [record.request for record in session.request_history if record.request.url.netloc == host]
 
 
@@ -204,6 +205,26 @@ def test_every_product_failing_is_not_an_empty_result(
     assert "Action wasn't able to enrich the following entities using DarkEye: example.com" in message
     assert "HaveIBeenRansom: returned HTTP 500." in message
     assert CONFIG["Breach House API Key"] not in message
+    assert action_output.results.result_value is False
+
+
+@set_metadata(
+    integration_config=HAVEIBEENRANSOM_ONLY_CONFIG,
+    entities=[DOMAIN_ENTITY],
+    input_context=dict(INPUT_CONTEXT),
+)
+def test_api_error_message_is_shown_without_the_key(
+    action_output: MockActionOutput,
+    darkeye: DarkEye,
+) -> None:
+    key: str = CONFIG["HaveIBeenRansom API Key"]
+    darkeye.set_haveibeenransom_pages("domain", DOMAIN, [{"success": False, "error": f"Key {key} is over quota"}])
+
+    enrich_entities.main()
+
+    message: str = action_output.results.output_message
+    assert "HaveIBeenRansom: returned an error: Key *** is over quota" in message
+    assert key not in message
     assert action_output.results.result_value is False
 
 
