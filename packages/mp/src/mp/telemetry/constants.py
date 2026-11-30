@@ -61,6 +61,7 @@ NAME_MAPPER: dict[str, str] = {
     "push_custom_field": "dev-env push custom-field",
     "pull_alert_grouping_rule": "dev-env pull alert-grouping-rule",
     "push_alert_grouping_rule": "dev-env push alert-grouping-rule",
+    "duplicate_playbook": "dev-env duplicate playbook",
 }
 
 ALLOWED_COMMAND_ARGUMENTS: set[str] = {
@@ -73,6 +74,9 @@ ALLOWED_COMMAND_ARGUMENTS: set[str] = {
     "is_staging",
     "custom",
     "include_blocks",
+    "replace",
+    "enable",
+    "duplicate_blocks",
     "keep_zip",
     "raise_error_on_violations",
     "changed_files",
