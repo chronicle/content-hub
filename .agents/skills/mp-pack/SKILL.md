@@ -5,9 +5,9 @@ description: Packages a Content Hub response integration into a SOAR-importable 
 
 # `mp pack` Skill
 
-Builds an integration in a temporary directory, marks `IsCustom = true` in `Integration-*.def`, optionally checks out a historical integration version via a temporary Git worktree or renames identifiers for beta testing, and outputs `<identifier><YYYYMMDD>.zip` to `<marketplace_path>/out/pack/` (or `--dst`).
+Builds an integration in a temporary directory, marks `IsCustom = true` in `Integration-*.def`, optionally checks out a historical integration version via a temporary Git worktree or renames identifiers across definition files for beta testing, and outputs `<identifier><YYYYMMDD>.zip` to `<marketplace_path>/out/pack/` (or `--dst`).
 
-> **Invocation & Prerequisite**: Run `mp ...` (`wmp` on Windows) or `uv run --frozen --project packages/mp mp ...` from the `content-hub` root. Ensure `mp config --root-path` points to `content-hub` unless **both** `--src` and `--dst` are passed (see `mp-config` skill [SKILL.md](../mp-config/SKILL.md)).
+> **Invocation & Prerequisite**: Run `mp ...` (`wmp` on Windows) or `uv run --frozen --project packages/mp mp ...` from the `content-hub` root. `mp config --root-path` must always point to `content-hub` (see `mp-config` skill [SKILL.md](../mp-config/SKILL.md)); `--src` is only used together with `--version`.
 
 ## Exact Command Syntax
 
@@ -19,10 +19,10 @@ mp pack integration <INTEGRATION> [OPTIONS]
 | :--- | :--- | :--- |
 | `<INTEGRATION>` | | Integration folder name or identifier (required). |
 | `--non-interactive` / `--interactive` | | `--interactive` is the default and opens a `questionary` TTY prompt when a TTY is attached. **Always pass `--non-interactive` in agent runs.** |
-| `--src <DIR>` | | Existing source directory containing the integration. Defaults to searching configured `content/`. |
+| `--src <DIR>` | | Existing source directory containing the integration. Only honored together with `--version`; without `--version`, `mp pack` always builds from configured `content/`. |
 | `--dst <DIR>` | `-d` | Existing destination directory for `<identifier><YYYYMMDD>.zip`. Defaults to `<marketplace_path>/out/pack`. |
-| `--beta <NAME>` | `-b` | Renames integration identifier and display name across definitions and scripts so it installs side-by-side as a beta package. |
-| `--version <VER>` | `-v` | Historical integration version string (for example, `5.0`), located in Git history via `git log -S` and checked out in a temporary Git worktree when it differs from the current `pyproject.toml` version. |
+| `--beta <NAME>` | `-b` | Renames integration identifier and display name across definition metadata files (not Python scripts) so it installs side-by-side as a beta package. |
+| `--version <VER>` | `-v` | Exact historical integration version string matching `pyproject.toml` (for example, `5.0`, not `5`), located in Git history via `git log -S` and checked out in a temporary Git worktree when it differs from the current version. |
 
 ## Agentic Workflow
 
@@ -47,4 +47,5 @@ mp pack integration <INTEGRATION> [OPTIONS]
 ## Key Gotchas
 
 - **Always pass `--non-interactive`**: In pseudo-TTY agent shells (`is_tty() == True`), omitting `--non-interactive` launches an interactive `questionary` checkbox prompt that blocks execution indefinitely.
-- **`-v` means `--version` (not `--verbose`), and takes a version number (not a Git SHA/tag)**: `mp pack` searches `git log -S` for `"integration_version: <VER>"` or `version = "<VER>"`; passing a commit SHA or branch name raises `BadParameter` and exits `1`. For verbose logs, place `-v` before `pack`: `mp -v pack integration <name> --non-interactive`.
+- **`--src` is ignored unless `--version` is also passed**: Without `--version`, `mp pack` always builds from the configured `content/` repository (even if `--src` is passed).
+- **`-v` means `--version` (not `--verbose`), requires an exact version string, and uses `git log -S`**: Pass the exact `pyproject.toml` version string (for example `5.0`, not `5` and not a Git SHA/tag). Because `git log -S --all -n 1` matches the most recent commit that added **or removed** that string, verify the `Version` field inside `Integration-*.def` in the output ZIP matches the requested version. For verbose logs, place `-v` before `pack`: `mp -v pack integration <name> --non-interactive`.

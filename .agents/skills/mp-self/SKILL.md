@@ -25,7 +25,7 @@ mp self update
    which mp   # On Windows: where wmp
    mp --version
    ```
-   - **Local checkout guard**: If you are invoking `uv run --project packages/mp mp ...` or the active `mp` binary lives inside `<content-hub>/packages/mp/.venv/`, **stop and do not run `mp self update`**. Running `mp self update` inside `packages/mp/.venv` overwrites the editable local `packages/mp` package with remote `origin/main` until `uv sync --dev --project packages/mp` is re-run.
+   - **Local checkout guard**: If you are invoking `uv run --project packages/mp mp ...` or the active `mp` binary lives inside `<content-hub>/packages/mp/.venv/`, **stop and do not run `mp self update`**. Running `mp self update` inside `packages/mp/.venv` overwrites the editable local `packages/mp` package with GitHub `chronicle/content-hub` `main` until `uv sync --dev --project packages/mp` is re-run.
    - **Standalone install**: If `mp` is installed as a standalone tool (for example, `~/.local/bin/mp` via `uv tool install`), proceed to step 2.
    **Done when:** Active `mp` binary is confirmed to be a standalone installation outside `packages/mp/.venv`.
 

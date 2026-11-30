@@ -11,7 +11,7 @@ Builds and uploads local content to the remote SecOps tenant configured in `~/.m
 
 ## Exact Subcommands & Flags
 
-Pay close attention to source-path flag differences (`--src` vs `--custom` vs positional path):
+Pay close attention to source-path flag differences (`--src` vs `--custom` vs positional path; note `--custom` is a boolean flag on `push integration`, whereas `--custom <DIR>` is a directory path on `push view`):
 
 ```bash
 mp push integration <INTEGRATION> [--src <DIR>] [--staging] [--custom] [--keep-zip]
@@ -45,4 +45,4 @@ mp push alert-grouping-rule [<RULE_NAME_OR_YAML_PATH>] [--force] [--all]
 
 - **Creation is blocked without `--force`**: `mp push view`, `mp push custom-field`, and `mp push alert-grouping-rule` update existing server entities by default and exit `1` if the entity (or a view widget) does not yet exist on the server unless `--force` is passed.
 - **No `--custom` flag on `custom-field` or `alert-grouping-rule`**: Unlike `mp pull`, `mp push custom-field` and `mp push alert-grouping-rule` do **not** accept `--custom` or `--src`. Pass an explicit `.yaml` file path as the positional argument to push a file outside `content/`.
-- **Automatic dev minor-version bump**: `mp push integration` hashes `pyproject.toml` dependencies into `<marketplace_path>/.integrations_cache/version_cache.yaml` and increments the minor version inside the built `.def` so SOAR rebuilds the integration's remote virtual environment when dependencies change.
+- **Automatic dev minor-version bump**: `mp push integration` hashes `pyproject.toml` dependencies into `<marketplace_path>/.integrations_cache/<built_integration_dir>/version_cache.yaml` (adding `+0.2` on the first push, then alternating `-0.1`/`+0.1` whenever the dependency hash changes) so SOAR rebuilds the integration's remote virtual environment when dependencies change.

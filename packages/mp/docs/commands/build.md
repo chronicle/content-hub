@@ -76,7 +76,7 @@ mp build repository [REPOSITORIES]... [OPTIONS]
     *   `third_party`: Community and partner integrations.
     *   `custom`: Custom integrations.
     *   `playbooks`: Playbooks.
-    *   `all_content`: Commercial integrations, third-party integrations, and playbooks.
+    *   `all_content`: Accepted by the parser, but currently builds playbooks only. Pass `google third_party playbooks` explicitly to build both integrations and playbooks.
 
 **Options:**
 

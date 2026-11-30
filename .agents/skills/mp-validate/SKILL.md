@@ -19,7 +19,7 @@ BROWSER=true mp validate playbook <PLAYBOOK_NAMES>... [--quiet|-q] [--verbose|-v
 BROWSER=true mp validate repository <google|third_party|playbooks|all_content>... [--quiet|-q] [--verbose|-v]
 ```
 
-- Pass integration or playbook **directory names** (for example, `telegram`), not filesystem paths (`content/response_integrations/.../telegram` will not match).
+- Pass integration or playbook **directory names** (for example, `telegram`), not filesystem paths (`content/response_integrations/.../telegram` will not match). *(Note: `repository custom` is accepted by the enum parser but validates nothing.)*
 
 ## Agentic Workflow
 
@@ -38,8 +38,8 @@ BROWSER=true mp validate repository <google|third_party|playbooks|all_content>..
 
 3. **Resolve reported rule failures**:
    - **`Uv Lock`**: Run `uv lock --project <integration_dir>` so `uv.lock` matches `pyproject.toml`.
-   - **`Integration Version Bump` / `Version Consistency` / `Release Notes Date`**: Modified integrations must increment `version` in `pyproject.toml` by `+1.0`, add matching `version:` entries in `release_notes.yaml` with `publish_time` formatted as `YYYY-MM-DD`, and keep versions consistent across `pyproject.toml` and `release_notes.yaml`.
-   - **`Required Dev Dependencies` / `Verify SSL` / `Ping` / `Json Result Example`**: Ensure `soar-sdk`, `pytest`, and `pytest-json-report` are in `dev` dependencies, `Verify SSL` and `Ping` exist, and `resources/<action>_JsonResult_example.json` is present.
+   - **`Integration Version Bump` / `Version Consistency Check` / `Release Notes Date Validation`**: Modified integrations must increment `version` in `pyproject.toml` by `+1.0`, add matching `version:` entries in `release_notes.yaml` with `publish_time` formatted as `YYYY-MM-DD`, and keep versions consistent across `pyproject.toml` and `release_notes.yaml`.
+   - **`Required Dev Dependencies` / `SSL Integration Validation` / `Ping Action Existence Validation` / `JSON Result Example Validation`**: Ensure `soar-sdk`, `pytest`, and `pytest-json-report` are in `dev` dependencies, `Verify SSL` and `Ping` exist, and `resources/<action>_JsonResult_example.json` is present.
    **Done when:** Re-running `mp validate` exits `0` with zero failed validations.
 
 ## Key Gotchas

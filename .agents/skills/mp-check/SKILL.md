@@ -23,8 +23,8 @@ mp check [OPTIONS] [FILE_PATHS]...
 | `--unsafe-fixes` | Applies unsafe `ruff` autofixes (requires `--fix` or raises `BadParameter`). |
 | `--changed-files` | Checks files from `git diff HEAD^ HEAD --name-only --diff-filter=ACMRTUXB` (last commit only). |
 | `--static-type-check` | Runs `ty check` after `ruff check`. |
-| `--raise-error-on-violations` | Converts `LinterWarning` / `TypeCheckerWarning` into errors (exit code `1`). |
-| `--quiet` / `--verbose` | Long-form options only (`-q` and `-v` are rejected on `mp check`, and root `mp -v check` is overwritten by `check`'s defaults). |
+| `--raise-error-on-violations` | Converts `LinterWarning` / `TypeCheckerWarning` into errors (exit code `1`). Note: when `ruff` raises a lint error, `ty` is skipped until lint passes. |
+| `--quiet` / `--verbose` | Long-form options only (`-q`/`-v` are rejected on `mp check`). Sets tool verbosity (`ruff`/`ty`); pair with root `mp -v` (`mp -v check ... --verbose`) for `mp`'s own `DEBUG` logs. |
 
 ## Agentic Workflow
 
@@ -33,7 +33,7 @@ mp check [OPTIONS] [FILE_PATHS]...
    ```bash
    mp check <path_to_integration_or_py_files> --static-type-check --raise-error-on-violations --output-format concise
    ```
-   **Done when:** Output lists exact diagnostics (or prints `All checks passed!` and exits `0`).
+   **Done when:** Output lists exact diagnostics (note: `ty` only runs once `ruff` reports zero lint violations under `--raise-error-on-violations`), or prints `All checks passed!` and exits `0`.
 
 2. **Apply safe autofixes if needed, then re-verify**:
    ```bash
