@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING
 
 import defusedxml.ElementTree as SafeElementTree
@@ -24,6 +25,8 @@ from mp.core import exclusions
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+logger: logging.Logger = logging.getLogger(__name__)
 
 
 def validate_param_name(name: str) -> str:
@@ -165,13 +168,40 @@ def validate_png_content(path: Path) -> bytes:
     """
     try:
         with Image.open(path) as img:
-            img.verify()
-
-            if img.format != "PNG":
-                msg = f"Invalid image format. Expected PNG but found {img.format} at {path}"
-                raise ValueError(msg)
-
+            _verify_png_image(img, path)
         return path.read_bytes()
     except UnidentifiedImageError as e:
         msg = f"File is not a valid image or is corrupted: {path}"
         raise ValueError(msg) from e
+
+
+def _verify_png_image(img: Image.Image, path: Path) -> None:
+    img_format: str | None = img.format
+    if img_format != "PNG":
+        msg = f"Invalid image format. Expected PNG but found {img_format} at {path}"
+        raise ValueError(msg)
+
+    try:
+        img.verify()
+    except SyntaxError as err:
+        if not _has_positive_dimensions(img.size):
+            msg = f"Corrupted PNG file at {path}: {err}"
+            raise ValueError(msg) from err
+        logger.warning("Non-fatal PNG checksum issue in %s: %s", path, err)
+
+
+def _has_positive_dimensions(raw_size: object) -> bool:
+    if not isinstance(raw_size, tuple):
+        return False
+    try:
+        width, height = raw_size
+    except ValueError:
+        return False
+    return (
+        isinstance(width, int)
+        and not isinstance(width, bool)
+        and isinstance(height, int)
+        and not isinstance(height, bool)
+        and width > 0
+        and height > 0
+    )

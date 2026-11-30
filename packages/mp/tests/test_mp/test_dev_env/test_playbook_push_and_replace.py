@@ -1,0 +1,321 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+from __future__ import annotations
+
+import json
+from typing import TYPE_CHECKING
+from unittest import mock
+
+import pytest
+import typer
+
+from mp.dev_env.sub_commands.playbook import push as pb_push
+from mp.dev_env.sub_commands.playbook import push_ops, workflow_ops
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from mp.core.custom_types import SingleJson
+
+
+def _make_built_playbook_doc(
+    *,
+    wf_id: str,
+    name: str,
+    is_block: bool = False,
+    nested_block_id: str | None = None,
+    block_step_name: str = "Enrichment Hosts",
+) -> SingleJson:
+    steps: list[SingleJson] = []
+    if nested_block_id is not None:
+        steps.append(
+            {
+                "Identifier": "step-block-1",
+                "OriginalStepIdentifier": "step-block-1",
+                "ParentWorkflowIdentifier": wf_id,
+                "ParentStepIdentifiers": [],
+                "ParentStepIdentifier": "",
+                "InstanceName": block_step_name,
+                "Name": block_step_name,
+                "ActionProvider": "Flow",
+                "ActionName": "NestedAction",
+                "Type": 5,
+                "Integration": "Siemplify",
+                "Parameters": [
+                    {
+                        "ParentStepIdentifier": "step-block-1",
+                        "ParentWorkflowIdentifier": wf_id,
+                        "Name": "NestedWorkflowIdentifier",
+                        "Value": nested_block_id,
+                        "DefaultValue": nested_block_id,
+                    }
+                ],
+                "ParallelActions": [],
+            }
+        )
+    return {
+        "CategoryName": "Default",
+        "Definition": {
+            "Identifier": wf_id,
+            "IsEnable": False,
+            "Name": name,
+            "OriginalWorkflowIdentifier": wf_id,
+            "PlaybookType": 1 if is_block else 0,
+            "ExecutionScope": 0 if is_block else 2,
+            "Steps": steps,
+            "Triggers": [
+                {
+                    "Identifier": "trig-1",
+                    "DefinitionIdentifier": wf_id,
+                    "WorkflowName": name,
+                    "Type": 11,
+                }
+            ],
+        },
+    }
+
+
+def test_stage_built_playbooks_remaps_existing_server_block_and_parallel_steps(tmp_path: Path) -> None:
+    pb_file: Path = tmp_path / "pb.json"
+    doc: SingleJson = _make_built_playbook_doc(
+        wf_id="pb-local-id",
+        name="Case Alert Workflow 2",
+        nested_block_id="dev-block-uuid",
+    )
+    doc["Definition"]["Steps"].append(
+        {
+            "Identifier": "parallel-container",
+            "Type": 0,
+            "ParallelActions": [
+                {
+                    "Identifier": "nested-in-parallel",
+                    "Name": "Enrichment Hosts",
+                    "Type": 5,
+                    "Parameters": [
+                        {"Name": "NestedWorkflowIdentifier", "Value": "stale-parallel-id", "DefaultValue": ""}
+                    ],
+                }
+            ],
+        }
+    )
+    pb_file.write_text(json.dumps(doc), encoding="utf-8")
+
+    staging_dir: Path = tmp_path / "staged"
+    staging_dir.mkdir()
+    installed_cards: list[SingleJson] = [
+        {"name": "Enrichment Hosts", "identifier": "server-block-uuid-999", "playbookType": "NESTED"}
+    ]
+    staged = push_ops.stage_built_playbooks_for_zip(
+        [pb_file],
+        staging_dir,
+        installed_cards=installed_cards,
+        local_block_names_by_id={"dev-block-uuid": "Enrichment Hosts"},
+    )
+    loaded: SingleJson = json.loads(staged[0].read_text(encoding="utf-8"))
+    assert loaded["Definition"]["Steps"][0]["Parameters"][0]["Value"] == "server-block-uuid-999"
+    assert loaded["Definition"]["Steps"][0]["Parameters"][0]["DefaultValue"] == "server-block-uuid-999"
+    parallel_param = loaded["Definition"]["Steps"][1]["ParallelActions"][0]["Parameters"][0]
+    assert parallel_param["Value"] == "server-block-uuid-999"
+
+
+def test_push_playbook_without_options_uses_direct_upload(tmp_path: Path) -> None:
+    zip_path: Path = tmp_path / "flow.zip"
+    zip_path.write_bytes(b"PK")
+    api: mock.MagicMock = mock.MagicMock()
+    api.upload_playbook.return_value = {"ok": True}
+
+    res = push_ops.push_playbook_with_options(api, zip_path, push_ops.PlaybookPushOptions())
+    assert res == {"ok": True}
+    api.upload_playbook.assert_called_once_with(zip_path)
+    api.list_playbooks.assert_not_called()
+
+
+def test_push_playbook_replace_folder_enable_and_nested_block_chain(tmp_path: Path) -> None:
+    zip_path: Path = tmp_path / "case_alert_workflow.zip"
+    zip_path.write_bytes(b"PK\x03\x04dummy")
+
+    before_cards: list[SingleJson] = [
+        {"name": "Case Alert Workflow", "identifier": "orig-pb", "categoryName": "Default", "playbookType": 0},
+        {"name": "Parent Block", "identifier": "orig-blk-parent", "categoryName": "Default", "playbookType": 1},
+        {"name": "Child Block", "identifier": "orig-blk-child", "categoryName": "Default", "playbookType": 1},
+    ]
+    after_cards: list[SingleJson] = [
+        *before_cards,
+        {"name": "IMPORT 1 - Case Alert Workflow", "identifier": "tmp-pb", "playbookType": 0},
+        {"name": "IMPORT 1 - Parent Block", "identifier": "tmp-blk-parent", "playbookType": 1},
+        {"name": "IMPORT 1 - Child Block", "identifier": "tmp-blk-child", "playbookType": 1},
+    ]
+    full_infos: dict[str, SingleJson] = {
+        "orig-blk-child": {"id": 9, "identifier": "orig-blk-child", "name": "Child Block", "isEnabled": True},
+        "tmp-blk-child": {"id": 19, "identifier": "tmp-blk-child", "name": "IMPORT 1 - Child Block", "steps": []},
+        "orig-blk-parent": {"id": 10, "identifier": "orig-blk-parent", "name": "Parent Block", "isEnabled": True},
+        "tmp-blk-parent": {
+            "id": 20,
+            "identifier": "tmp-blk-parent",
+            "name": "IMPORT 1 - Parent Block",
+            "steps": [
+                {
+                    "id": 88,
+                    "identifier": "st-sub",
+                    "parameters": [
+                        {"name": "NestedWorkflowIdentifier", "value": "tmp-blk-child", "defaultValue": "tmp-blk-child"}
+                    ],
+                }
+            ],
+        },
+        "orig-pb": {
+            "id": 11,
+            "identifier": "orig-pb",
+            "name": "Case Alert Workflow",
+            "categoryId": 1,
+            "categoryName": "Default",
+            "isEnabled": False,
+        },
+        "tmp-pb": {
+            "id": 21,
+            "identifier": "tmp-pb",
+            "name": "IMPORT 1 - Case Alert Workflow",
+            "steps": [
+                {
+                    "id": 101,
+                    "identifier": "step-b",
+                    "parameters": [
+                        {
+                            "name": "NestedWorkflowIdentifier",
+                            "value": "tmp-blk-parent",
+                            "defaultValue": "tmp-blk-parent",
+                        }
+                    ],
+                }
+            ],
+            "trigger": {"id": 55, "type": 18},
+        },
+    }
+
+    api: mock.MagicMock = mock.MagicMock()
+    api.list_playbook_categories.return_value = []
+    api.create_playbook_category.return_value = {"id": 7, "name": "Staging Playbooks"}
+    api.upload_playbook.return_value = ["IMPORT 1 - Case Alert Workflow"]
+    api.list_playbooks.return_value = after_cards
+    api.get_playbook_full_info.side_effect = lambda wf_id: full_infos[wf_id]
+
+    saved_defs: list[SingleJson] = []
+    api.save_playbook_definition.side_effect = lambda d: saved_defs.append(d) or d
+
+    opts = push_ops.PlaybookPushOptions(replace=True, folder="Staging Playbooks", enable=True)
+    push_ops.push_playbook_with_options(api, zip_path, opts, pre_cards=before_cards)
+
+    assert len(saved_defs) == 3
+    by_id = {d["identifier"]: d for d in saved_defs}
+    # Nested block-in-block reference updated to preserved child UUID
+    assert by_id["orig-blk-parent"]["steps"][0]["parameters"][0]["value"] == "orig-blk-child"
+    # Main playbook updated in place, moved, enabled, and linked to preserved parent block
+    assert by_id["orig-pb"]["isEnabled"] is True
+    assert by_id["orig-pb"]["categoryId"] == 7
+    assert by_id["orig-pb"]["categoryName"] == "Staging Playbooks"
+    assert by_id["orig-pb"]["steps"][0]["parameters"][0]["value"] == "orig-blk-parent"
+    assert by_id["orig-pb"]["trigger"]["id"] == 0
+    api.delete_playbooks.assert_called_once_with(["tmp-blk-parent", "tmp-blk-child", "tmp-pb"])
+
+
+def test_push_playbook_replace_cleans_up_temp_blocks_even_when_playbook_save_fails(tmp_path: Path) -> None:
+    zip_path: Path = tmp_path / "fail_case.zip"
+    zip_path.write_bytes(b"PK")
+
+    before_cards: list[SingleJson] = [
+        {"name": "Flow", "identifier": "orig-pb", "playbookType": 0},
+        {"name": "Shared Blk", "identifier": "orig-blk", "playbookType": 1},
+    ]
+    after_cards: list[SingleJson] = [
+        *before_cards,
+        {"name": "IMPORT 1 - Flow", "identifier": "tmp-pb", "playbookType": 0},
+        {"name": "IMPORT 1 - Shared Blk", "identifier": "tmp-blk", "playbookType": 1},
+    ]
+    api: mock.MagicMock = mock.MagicMock()
+    api.list_playbooks.return_value = after_cards
+    api.get_playbook_full_info.side_effect = lambda wf_id: {"id": "10", "identifier": wf_id, "name": wf_id, "steps": []}
+    api.save_playbook_definition.side_effect = [{}, RuntimeError("Backend save error")]
+
+    opts = push_ops.PlaybookPushOptions(replace=True)
+    with pytest.raises(RuntimeError, match="Backend save error"):
+        push_ops.push_playbook_with_options(api, zip_path, opts, pre_cards=before_cards)
+
+    # Already-replaced temporary block must still be cleaned up in finally
+    api.delete_playbooks.assert_called_once_with(["tmp-blk"])
+
+
+def test_merge_workflow_full_info_handles_string_and_bool_ids_safely() -> None:
+    old_full_str: SingleJson = {
+        "id": "42",
+        "identifier": "orig-uuid",
+        "name": "Original Flow",
+        "isEnabled": True,
+        "categoryId": 3,
+        "categoryName": "Dev",
+    }
+    new_full: SingleJson = {
+        "id": "99",
+        "identifier": "temp-uuid",
+        "name": "IMPORT 1 - Original Flow",
+        "isEnabled": False,
+        "steps": [{"id": "100", "parallelActions": [{"id": "101"}]}],
+        "trigger": {"id": "50"},
+    }
+    merged = workflow_ops.merge_workflow_full_info(old_full_str, new_full)
+    assert merged["id"] == "42"
+    assert merged["isEnabled"] is True
+    assert merged["categoryName"] == "Dev"
+    assert merged["steps"][0]["id"] == "0"
+    assert merged["steps"][0]["parallelActions"][0]["id"] == "0"
+    assert merged["trigger"]["id"] == "0"
+
+    # Guard bool id: bool is subclass of int, must not use integer zero_id
+    old_full_bool: SingleJson = {"id": True, "identifier": "orig-uuid", "name": "Original Flow"}
+    merged_bool = workflow_ops.merge_workflow_full_info(old_full_bool, new_full)
+    assert merged_bool["steps"][0]["id"] == "0"
+
+
+def test_push_playbook_cli_preserves_typer_exit_on_error(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(pb_push.utils, "get_playbook_path_by_name", lambda _p, src=None: tmp_path)
+    monkeypatch.setattr("mp.core.utils.get_playbook_dependent_blocks_ids", lambda _p: set())
+    monkeypatch.setattr(pb_push.utils, "build_playbook", lambda _c, src=None: None)
+    monkeypatch.setattr(pb_push, "_package_and_upload_playbook", mock.MagicMock(side_effect=typer.Exit(2)))
+    with pytest.raises(typer.Exit) as exc_info:
+        pb_push.push_playbook("my_pb")
+    assert exc_info.value.exit_code == 2
+
+
+def test_collect_local_block_names_by_id_scans_default_repos_when_src_none(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    block_dir: Path = tmp_path / "commercial" / "sample_block"
+    block_dir.mkdir(parents=True)
+    (block_dir / "definition.yaml").write_text("identifier: blk-id-1\n", encoding="utf-8")
+
+    fake_meta = mock.MagicMock()
+    fake_meta.type_ = push_ops.PlaybookType.BLOCK
+    fake_meta.identifier = "blk-id-1"
+    fake_meta.name = "Sample Block"
+
+    monkeypatch.setattr(push_ops.mp.core.file_utils, "create_or_get_playbooks_root_dir", lambda: tmp_path)
+    monkeypatch.setattr(
+        push_ops.mp.core.constants,
+        "PLAYBOOKS_DIRS_NAMES_DICT",
+        {push_ops.mp.core.constants.COMMERCIAL_REPO_NAME: ["commercial"]},
+    )
+    monkeypatch.setattr(push_ops.PlaybookMetadata, "from_non_built_path", lambda _p: fake_meta)
+
+    assert push_ops.collect_local_block_names_by_id(src=None) == {"blk-id-1": "Sample Block"}

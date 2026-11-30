@@ -77,6 +77,9 @@ def get_block_names_by_ids(ids_to_find: set[str], src: Path | None = None) -> se
     Returns:
         A set of directory names (strings) of the found blocks.
 
+    Raises:
+        typer.Exit: If any dependent block cannot be found.
+
     """
     if src is not None:
         found_blocks, remaining_ids = _get_block_names_by_ids_from_src(ids_to_find, src)
@@ -84,8 +87,9 @@ def get_block_names_by_ids(ids_to_find: set[str], src: Path | None = None) -> se
         found_blocks, remaining_ids = _get_block_names_by_ids_from_defaults(ids_to_find)
 
     if remaining_ids:
-        missing_str = ", ".join(remaining_ids)
+        missing_str = ", ".join(sorted(remaining_ids))
         logger.error("Could not find the following blocks: %s", missing_str)
+        raise typer.Exit(1)
 
     return found_blocks
 
@@ -132,8 +136,13 @@ def _scan_folder_for_ids(source_folder: Path, remaining_ids: set[str]) -> set[st
     for block_path in source_folder.iterdir():
         if not block_path.is_dir():
             continue
+        if not (block_path / mp.core.constants.DEFINITION_FILE).is_file():
+            continue
 
-        meta = PlaybookMetadata.from_non_built_path(block_path)
+        try:
+            meta = PlaybookMetadata.from_non_built_path(block_path)
+        except ValueError:
+            continue
 
         if meta.type_ == PlaybookType.BLOCK and meta.identifier in remaining_ids:
             found_in_folder.add(block_path.name)
@@ -216,25 +225,48 @@ def zip_built_playbook(playbook_name: str, built_paths: list[Path]) -> Path:
     return zip_path
 
 
-def find_playbook_identifier(playbook_name: str, installed_playbook: list[dict[str, Any]]) -> str:
-    """Find playbook identifier from given playbook name.
+def find_playbook_identifier(
+    playbook_name: str,
+    installed_playbook: list[dict[str, Any]],
+    *,
+    folder: str | None = None,
+) -> str:
+    """Find playbook identifier from given playbook name or UUID, optionally scoped to a folder.
 
     Args:
-        playbook_name: The name of the playbook to find identifier for.
+        playbook_name: The name or identifier of the playbook to find.
         installed_playbook: The list of installed playbooks to search in.
+        folder: Optional SOAR folder (category) name filter.
 
     Returns:
-        str: The identifier of the playbook if found, otherwise raises an exception.
+        str: The identifier of the playbook if found.
 
     Raises:
         typer.Exit: If the playbook is not found in installed playbooks.
 
     """
-    for playbook_meta in installed_playbook:
-        if playbook_meta["name"] == playbook_name:
-            return playbook_meta["identifier"]
+    candidates: list[dict[str, Any]] = installed_playbook
+    if folder is not None:
+        folder_cf: str = folder.strip().casefold()
+        candidates = [
+            pb
+            for pb in installed_playbook
+            if str(pb.get("categoryName") or "").strip().casefold() == folder_cf
+        ]
 
-    logger.error("Playbook '%s' not found in installed playbooks in SOAR platform.", playbook_name)
+    for playbook_meta in candidates:
+        if playbook_meta.get("name") == playbook_name or playbook_meta.get("identifier") == playbook_name:
+            return str(playbook_meta["identifier"])
+
+    target_cf: str = playbook_name.strip().casefold()
+    for playbook_meta in candidates:
+        if str(playbook_meta.get("name") or "").strip().casefold() == target_cf:
+            return str(playbook_meta["identifier"])
+
+    if folder is not None:
+        logger.error("Playbook '%s' not found in folder '%s' on SOAR platform.", playbook_name, folder)
+    else:
+        logger.error("Playbook '%s' not found in installed playbooks in SOAR platform.", playbook_name)
     raise typer.Exit(1)
 
 

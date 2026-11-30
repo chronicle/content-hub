@@ -147,11 +147,54 @@ class ChronicleClient(DevEnvClient):
         )
         return results
 
-    def _resolve_integration_name(self, integration: str) -> str:
+    def list_integration_instances(self, integration_id: str = "-", *, max_pages: int = 100) -> list[SingleJson]:
+        """List integration instances for a given integration identifier or all ('-').
+
+        Args:
+            integration_id: Integration identifier, or '-' to list across all integrations.
+            max_pages: Maximum number of pages to retrieve to prevent infinite loops.
+
+        Returns:
+            list[SingleJson]: Raw integration instance dictionaries from Chronicle API.
+
+        """
+        url: str = self._endpoint(f"integrations/{integration_id}/integrationInstances")
+        params: SingleJson = {"pageSize": 1000}
+        results: list[SingleJson] = []
+
+        for _ in range(max_pages):
+            resp: requests.Response = self.session.get(url, params=params, timeout=DEFAULT_TIMEOUT)
+            resp.raise_for_status()
+            body: Any = resp.json()
+            if not isinstance(body, dict):
+                return results
+            items: Any = body.get("integrationInstances") or []
+            if isinstance(items, list):
+                results.extend(item for item in items if isinstance(item, dict))
+            next_token: Any = body.get("nextPageToken")
+            if not next_token:
+                return results
+            params = {**params, "pageToken": next_token}
+
+        logger.warning("Reached maximum pagination limit (%d pages) while listing integration instances.", max_pages)
+        return results
+
+    def _resolve_integration_name(self, integration: str, *, is_staging: bool = False) -> str:
         target: str = integration.strip().lower()
-        for item in self.list_integrations():
-            if item.name and _matches_integration(item, target):
+        items: list[Integration] = self.list_integrations()
+        for item in items:
+            if item.name and _matches_integration(item, target, is_staging=is_staging):
                 return item.name
+
+        if not is_staging:
+            for item in items:
+                if item.name and _matches_integration(item, target):
+                    logger.warning(
+                        "Production integration '%s' not found; falling back to staged '%s'.",
+                        integration,
+                        item.name,
+                    )
+                    return item.name
 
         logger.error(
             "Integration '%s' not found in instance %s.",
@@ -160,17 +203,18 @@ class ChronicleClient(DevEnvClient):
         )
         raise typer.Exit(1)
 
-    def download_integration(self, integration_name: str) -> bytes:
+    def download_integration(self, integration_name: str, *, is_staging: bool = False) -> bytes:
         """Export an integration package and return raw ZIP bytes.
 
         Args:
             integration_name: The integration name or identifier to export.
+            is_staging: Whether to prefer staged integration packages.
 
         Returns:
             The integration package as raw ZIP bytes.
 
         """
-        name: str = self._resolve_integration_name(integration_name)
+        name: str = self._resolve_integration_name(integration_name, is_staging=is_staging)
         url: str = f"{self.base_url}/v1/{name}:export"
         resp: requests.Response = self.session.get(
             url, params={"alt": "media"}, timeout=DEFAULT_TIMEOUT
@@ -342,7 +386,7 @@ class ChronicleClient(DevEnvClient):
             WorkflowMenuCardsResponse.model_validate(resp.json())
         )
         return [
-            {"name": card.name, "identifier": card.identifier}
+            card.model_dump(by_alias=True, exclude_none=True)
             for card in cards.payload
             if card.name and card.identifier
         ]
@@ -371,6 +415,118 @@ class ChronicleClient(DevEnvClient):
         resp.raise_for_status()
         encoded_blob: str = base64.b64encode(_extract_zip_bytes(resp)).decode()
         return {"blob": encoded_blob}
+
+    def list_playbook_categories(self) -> list[SingleJson]:
+        """List all playbook categories (folders) from the Chronicle instance.
+
+        Returns:
+            list[SingleJson]: Category metadata objects.
+
+        """
+        url: str = self._endpoint("legacyPlaybooks:legacyGetWorkflowCategories", version="v1alpha")
+        resp: requests.Response = self.session.get(url, timeout=DEFAULT_TIMEOUT)
+        resp.raise_for_status()
+        body: Any = resp.json()
+        raw_items: list[SingleJson] = (body.get("payload") or []) if isinstance(body, dict) else (body or [])
+        normalized: list[SingleJson] = []
+        for cat in raw_items:
+            if isinstance(cat, dict):
+                entry: SingleJson = dict(cat)
+                raw_id: Any = entry.get("id")
+                if raw_id is not None and not isinstance(raw_id, bool):
+                    entry["id"] = int(raw_id)
+                normalized.append(entry)
+        return normalized
+
+    def create_playbook_category(self, name: str) -> SingleJson:
+        """Create a new playbook category (folder) on the Chronicle instance.
+
+        Args:
+            name: The category display name.
+
+        Returns:
+            SingleJson: The created category metadata.
+
+        """
+        url: str = self._endpoint("legacyPlaybooks:legacyAddOrUpdatePlaybookCategory", version="v1alpha")
+        now_ms: int = int(time.time() * 1000)
+        payload: SingleJson = {
+            "id": 0,
+            "name": name,
+            "creationTimeUnixTimeInMs": now_ms,
+            "modificationTimeUnixTimeInMs": now_ms,
+            "isDefaultCategory": False,
+            "type": "REGULAR",
+        }
+        resp: requests.Response = self.session.post(url, json=payload, timeout=DEFAULT_TIMEOUT)
+        resp.raise_for_status()
+        created: SingleJson = resp.json()
+        raw_created_id: Any = created.get("id")
+        if raw_created_id is not None and not isinstance(raw_created_id, bool):
+            created["id"] = int(raw_created_id)
+        return created
+
+    def move_playbooks_to_category(self, category_id: int, identifiers: list[str]) -> None:
+        """Move playbooks to a specific category ID on the Chronicle instance.
+
+        Args:
+            category_id: Target category numeric ID.
+            identifiers: Playbook identifiers to move.
+
+        """
+        if not identifiers:
+            return
+        url: str = self._endpoint("legacyPlaybooks:legacyMoveDefinitionsToCategory", version="v1alpha")
+        payload: SingleJson = {"category": category_id, "identifiers": identifiers}
+        resp: requests.Response = self.session.post(url, json=payload, timeout=DEFAULT_TIMEOUT)
+        resp.raise_for_status()
+
+    def get_playbook_full_info(self, playbook_identifier: str) -> SingleJson:
+        """Fetch full workflow definition details by identifier.
+
+        Args:
+            playbook_identifier: Playbook or block UUID.
+
+        Returns:
+            SingleJson: Full workflow definition object.
+
+        """
+        url: str = self._endpoint("legacyPlaybooks:legacyGetWorkflowFullInfoByIdentifier", version="v1alpha")
+        resp: requests.Response = self.session.get(
+            url, params={"workflowIdentifier": playbook_identifier}, timeout=DEFAULT_TIMEOUT
+        )
+        resp.raise_for_status()
+        data: SingleJson = resp.json()
+        return data
+
+    def save_playbook_definition(self, workflow_definition: SingleJson) -> SingleJson:
+        """Save or update a workflow definition in place.
+
+        Args:
+            workflow_definition: Full workflow definition object.
+
+        Returns:
+            SingleJson: Saved workflow definition object.
+
+        """
+        url: str = self._endpoint("legacyPlaybooks:legacySaveWorkflowDefinitions", version="v1alpha")
+        resp: requests.Response = self.session.post(url, json=workflow_definition, timeout=DEFAULT_TIMEOUT)
+        resp.raise_for_status()
+        data: SingleJson = resp.json()
+        return data
+
+    def delete_playbooks(self, identifiers: list[str]) -> None:
+        """Delete one or more playbooks or blocks by identifier.
+
+        Args:
+            identifiers: Playbook or block UUIDs to delete.
+
+        """
+        if not identifiers:
+            return
+        url: str = self._endpoint("legacyPlaybooks:legacyDeleteWorkflows", version="v1alpha")
+        resp: requests.Response = self.session.post(url, json={"identifiers": identifiers}, timeout=DEFAULT_TIMEOUT)
+        resp.raise_for_status()
 
     def _media_upload(
         self,
