@@ -1890,6 +1890,8 @@ class EmailManager:
     @staticmethod
     def _decode_safelinks_url(url: str) -> str:
         """Extract the target URL from a verified Outlook SafeLinks URL."""
+        if not url:
+            return url
         try:
             parsed_url = urlparse(url)
             hostname = (parsed_url.hostname or "").lower()
@@ -1907,7 +1909,7 @@ class EmailManager:
                 )
                 if url_values:
                     return url_values[0]
-        except Exception:
+        except ValueError:
             pass
         return url
 

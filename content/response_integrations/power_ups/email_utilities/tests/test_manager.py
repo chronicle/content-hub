@@ -23,6 +23,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from ..actions.ParseBase64Email import body as parse_base64_body
+from ..core import EmailParserRegex
 from ..core.EmailManager import EmailBody, EmailManager, EmailUtils
 from ..core.EmailParser import EmlParser
 from ..core.EmailUtilitiesManager import (
@@ -348,6 +349,10 @@ def test_create_entities_safelinks_hostname_validation(
 
 def test_unused_url_regex_simple_removed() -> None:
     """Test unused ReDoS-vulnerable url_regex_simple is removed from EmailParserRegex."""
-    from ..core import EmailParserRegex
-
     assert not hasattr(EmailParserRegex, "url_regex_simple")
+
+
+def test_decode_safelinks_url_empty_returns_input() -> None:
+    """Test _decode_safelinks_url returns empty or None inputs unchanged."""
+    assert EmailManager._decode_safelinks_url("") == ""
+    assert EmailManager._decode_safelinks_url(None) is None  # type: ignore[arg-type]
