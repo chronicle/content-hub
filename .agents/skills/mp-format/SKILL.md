@@ -41,4 +41,4 @@ mp format [OPTIONS] [FILE_PATHS]...
 
 - **`--changed-files` ignores uncommitted edits**: `mp format --changed-files` diffs `HEAD^` against `HEAD` (the last committed change), **not** unstaged/staged working-tree changes and **not** `origin/main`. Always pass explicit `FILE_PATHS` before committing.
 - **Empty or non-Python paths are silent no-ops**: Running `mp format` with no arguments, or passing a non-Python file path such as `.../my_integration/definition.yaml`, logs `"No files found to check"` or `"No relevant python files to format"` and exits `0` without formatting anything.
-- **No `-q`/`-v` shorthands, and root `-v` is reset**: `mp format -v` fails with `No such option`, and `mp -v format ...` is overwritten by `format`'s default `verbose=False`. Pass `mp format --verbose ...` when debug output is needed.
+- **No `-q`/`-v` shorthands, and pair root `-v` with `--verbose` for full logs**: `mp format -v` fails with `No such option`. Subcommand `--verbose` turns on `ruff` verbosity, while root `mp -v` turns on `mp`'s own `DEBUG` logs; pass `mp -v format --verbose ...` for both.

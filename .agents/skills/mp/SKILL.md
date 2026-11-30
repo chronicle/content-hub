@@ -85,7 +85,7 @@ Run in order from the repository root for `<integration_dir>` (with directory na
 5. **Run Unit Tests**: `BROWSER=true <mp> test --integration <integration_name>`
 6. **Verify Build Compilation**: `<mp> build integration <integration_name>`
 
-**Done when:** Every step exits `0`, logs confirm `<integration_name>` was actually processed (misspelled names exit `0` silently), `out/content/response_integrations/` contains the built `Integration-*.def`, and `git status` has no stray untracked files.
+**Done when:** Every step exits `0`, logs confirm `<integration_name>` was actually processed (misspelled names log an error but still exit `0`), `out/content/response_integrations/` contains the built `Integration-*.def`, and `git status` has no stray untracked files.
 
 ### Playbook Pre-PR Pipeline (Local Only)
 
@@ -96,7 +96,7 @@ Run in order from the repository root for `<integration_dir>` (with directory na
 
 ## Global Agent & Sandbox Guardrails
 
-- **Sandbox & network awareness**: Every `mp` invocation writes `[RUNTIME]` flags to `.mp_config`, runs a 2s background GitHub `main` version check, and posts sanitized command telemetry unless `report: false` is set in `~/.mp_cache/config.yaml` or CI env vars are active. Sandboxed agent runners (Codex CLI, Claude Code, Gemini CLI) need write access to `~/.config/mp-cli-tool/` (or custom `XDG_CONFIG_HOME`) and `~/.mp_cache/`.
-- **Verbosity flags**: Subcommands that define their own `--verbose`/`--quiet` options (`check`, `format`, `build`, `validate`, `test`) overwrite root `mp -v`/`-q`; pass `--verbose` directly on the subcommand when debugging.
+- **Sandbox & network awareness**: Every `mp` invocation writes `[RUNTIME]` flags to `.mp_config`, runs a 2s background GitHub `main` version check, and posts sanitized telemetry for tracked commands unless `report: false` is set in `~/.config/mp-cli-tool/telemetry_config.yaml` (or CI env vars are active). Sandboxed agent runners (Codex CLI, Claude Code, Gemini CLI) need write access to `~/.config/mp-cli-tool/` (or custom `XDG_CONFIG_HOME`).
+- **Verbosity flags**: Root `mp -v` enables `mp`'s own `DEBUG` logs (`setup_logging`), while subcommand `--verbose` sets the `[RUNTIME]` flag for tool verbosity (`ruff`, `ty`, `uv`, `pip`) and stack traces. For full debug output on `check`, `format`, `build`, `validate`, or `test`, pass both: `mp -v <cmd> --verbose`.
 - **Working-tree cleanliness**: `out/`, `downloads/`, `.integrations_cache/`, and `.mp_cache/` are gitignored, whereas interrupted `<integration_dir>/.report.json` files are **not** gitignored. Ensure `git status` has no stray untracked artifacts before committing.
-- **`packages/mp` CI gates**: Modifying `packages/mp/src/**` or `packages/mp/tests/**` triggers `package_version_check.yml` (`cd packages/mp && uv version --bump patch && uv lock --check`) and should add a matching release note entry to `packages/mp/RN.json`; any `packages/mp/**` change also runs `lint.yml` / `mp_code_check.yml` (`ruff check`, `ty check`, `pyrefly check`) and `test_mp.yml` (`pytest tests`).
+- **`packages/mp` CI gates**: Modifying `packages/mp/src/**` or `packages/mp/tests/**` triggers `package_version_check.yml` (which verifies `pyproject.toml` was bumped above `origin/main` via `cd packages/mp && uv version --bump patch` and runs `uv lock --check`) and should add a matching release note entry to `packages/mp/RN.json`; any `packages/mp/**` change also runs `lint.yml` (`ruff`, `ty`, `pyrefly`), `mp_code_check.yml` (`ruff`, `ty`), and `test_mp.yml` (`pytest tests`).

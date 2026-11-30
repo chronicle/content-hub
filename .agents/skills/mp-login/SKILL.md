@@ -25,17 +25,17 @@ mp login --gcp --project <PROJECT> --location <LOCATION> --instance <INSTANCE_UU
 
 ### Mode B: Legacy SOAR (API Key or Username/Password)
 
-Never pass literal secrets directly in argv (which records them in agent transcripts and shell history). Expand from environment variables set by the user or ask the user to run `mp login` interactively in their own terminal:
+Never pass literal secrets directly in argv (which records them in agent transcripts and shell history). Verify the environment variable is non-empty (`[ -n "$SOAR_API_KEY" ]`) before expanding it so an unset variable does not pass `""` and overwrite `~/.mp_dev_env.json`, or ask the user to run `mp login` interactively in their own terminal:
 
 ```bash
-mp login --api-root "https://<legacy-soar-host>" --api-key "$SOAR_API_KEY" [--no-verify]
-mp login --api-root "https://<legacy-soar-host>" --username "$SOAR_USERNAME" --password "$SOAR_PASSWORD" [--no-verify]
+[ -n "$SOAR_API_KEY" ] && mp login --api-root "https://<legacy-soar-host>" --api-key "$SOAR_API_KEY" [--no-verify]
+[ -n "$SOAR_USERNAME" ] && [ -n "$SOAR_PASSWORD" ] && mp login --api-root "https://<legacy-soar-host>" --username "$SOAR_USERNAME" --password "$SOAR_PASSWORD" [--no-verify]
 ```
 
 ## Agentic Workflow
 
 1. **Inspect and back up existing `~/.mp_dev_env.json` safely**:
-   - Inspect only non-secret keys (`auth_mode`, `project`, `location`, `instance`, `api_root`) via Python `json.load` so `api_key` and `password` are never printed.
+   - Inspect only non-secret keys (`auth_mode`, `project`, `location`, `instance`, and legacy `api_root`) via Python `json.load` so `api_key` and `password` are never printed.
    - **Side-effect gate & backup**: `mp login` overwrites `~/.mp_dev_env.json` **before** running live credential verification, so a failed login clobbers the previous working session! Confirm with the user before switching tenants, and copy `~/.mp_dev_env.json` to `~/.mp_dev_env.json.bak` (`chmod 600`) first so you can restore it if verification fails (then delete the backup on success).
    **Done when:** Existing session state is backed up (if present) and user approval is obtained if switching tenants.
 

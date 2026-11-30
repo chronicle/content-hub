@@ -11,8 +11,8 @@ These options apply at the root `mp` invocation:
 | Option | Shorthand | Description |
 | :--- | :--- | :--- |
 | `--version` | `-V` | Print the installed `mp` version and exit. |
-| `--verbose` | `-v` | Enable verbose debug output (pass `--verbose`/`-v` directly on subcommands that define their own verbosity flags). |
-| `--quiet` | `-q` | Suppress non-error output (pass `--quiet`/`-q` directly on subcommands that define their own verbosity flags). Cannot be combined with `--verbose`. |
+| `--verbose` | `-v` | Enable `mp` debug logging (for full tool debug output on subcommands with their own `--verbose` flag, pass both: `mp -v <cmd> --verbose`). |
+| `--quiet` | `-q` | Suppress non-error output (pair with `--quiet` on subcommands that define their own verbosity flags). Cannot be combined with `--verbose`. |
 | `--install-completion` | | Install shell tab-completion for the current shell. |
 | `--show-completion` | | Print the shell tab-completion script. |
 | `--help` | | Show help output and exit. |

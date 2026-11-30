@@ -22,9 +22,9 @@ Builds the integration in a temporary directory, sets `IsCustom = true` on `Inte
 
 | Option | Shorthand | Description | Type | Default |
 | :--- | :--- | :--- | :--- | :--- |
-| `--src` | | Custom source directory containing the integration. Searches configured `content/` by default. | `Path` | `None` |
-| `--version` | `-v` | Historical integration version string (for example, `5.0`) located in Git history and checked out via a temporary Git worktree when it differs from the current `pyproject.toml` version. | `str` | `None` |
-| `--beta` | `-b` | Custom beta integration identifier and display name to apply to the package. | `str` | `None` |
+| `--src` | | Custom source directory containing the integration. Only honored when combined with `--version`; without `--version`, `mp pack` always builds from configured `content/`. | `Path` | `None` |
+| `--version` | `-v` | Exact historical integration version string (for example, `5.0`, matching `pyproject.toml`) located in Git history via `git log -S` and checked out in a temporary Git worktree when it differs from the current version. | `str` | `None` |
+| `--beta` | `-b` | Custom beta integration identifier and display name applied across definition metadata files. | `str` | `None` |
 | `--dst` | `-d` | Destination directory to save the `.zip` file. Defaults to `<marketplace_path>/out/pack`. | `Path` | `None` |
 | `--interactive / --non-interactive` | | Enable or disable interactive component selection checkboxes (auto-skipped when non-TTY). | `bool` | `True` |
 
@@ -38,9 +38,9 @@ Builds the integration in a temporary directory, sets `IsCustom = true` on `Inte
 mp pack integration CyberX --non-interactive
 ```
 
-### Package from a custom source directory
+### Package an older integration version from a custom source directory
 ```bash
-mp pack integration CyberX --src /path/to/my/integrations --non-interactive
+mp pack integration CyberX --version 5.0 --src /path/to/my/integrations --non-interactive
 ```
 
 ### Package with a custom beta identifier
