@@ -7,6 +7,14 @@ description: Orchestrates end-to-end Google SecOps Content Hub workflows with th
 
 `mp` (`wmp` on Windows, source in `packages/mp/`) is the CLI for developing, validating, testing, building, packaging, and syncing Google SecOps Content Hub content (response integrations, playbooks, Case/Alert views, custom fields, and alert grouping rules).
 
+## Start Here: Pick Your Workflow
+
+| Goal | Jump to |
+| :--- | :--- |
+| Prepare an integration or playbook PR locally | Setup (Sections 1-2) -> [Section 4](#4-standard-multi-command-pipelines) |
+| Authenticate, pull, or push against a SecOps tenant | Setup (Sections 1-2) -> `mp-login`, `mp-pull`, `mp-push` in [Section 3](#3-route-to-the-right-command-skill) |
+| Run one known subcommand | Load that command's `mp-<command>` skill from [Section 3](#3-route-to-the-right-command-skill) |
+
 ## 1. Resolve the `mp` Invocation Prefix
 
 Pick one invocation prefix and use it consistently for the session:
@@ -91,4 +99,4 @@ Run in order from the repository root for `<integration_dir>` (with directory na
 - **Sandbox & network awareness**: Every `mp` invocation writes `[RUNTIME]` flags to `.mp_config`, runs a 2s background GitHub `main` version check, and posts sanitized command telemetry unless `report: false` is set in `~/.mp_cache/config.yaml` or CI env vars are active. Sandboxed agent runners (Codex CLI, Claude Code, Gemini CLI) need write access to `~/.config/mp-cli-tool/` (or custom `XDG_CONFIG_HOME`) and `~/.mp_cache/`.
 - **Verbosity flags**: Subcommands that define their own `--verbose`/`--quiet` options (`check`, `format`, `build`, `validate`, `test`) overwrite root `mp -v`/`-q`; pass `--verbose` directly on the subcommand when debugging.
 - **Working-tree cleanliness**: `out/`, `downloads/`, `.integrations_cache/`, and `.mp_cache/` are gitignored, whereas interrupted `<integration_dir>/.report.json` files are **not** gitignored. Ensure `git status` has no stray untracked artifacts before committing.
-- **`packages/mp` CI gates**: Modifying `packages/mp/src/**` or `packages/mp/tests/**` triggers `package_version_check.yml` (`cd packages/mp && uv version --bump patch && uv lock --check`); any `packages/mp/**` change also runs `lint.yml` / `mp_code_check.yml` (`ruff check`, `ty check`, `pyrefly check`) and `test_mp.yml` (`pytest tests`).
+- **`packages/mp` CI gates**: Modifying `packages/mp/src/**` or `packages/mp/tests/**` triggers `package_version_check.yml` (`cd packages/mp && uv version --bump patch && uv lock --check`) and should add a matching release note entry to `packages/mp/RN.json`; any `packages/mp/**` change also runs `lint.yml` / `mp_code_check.yml` (`ruff check`, `ty check`, `pyrefly check`) and `test_mp.yml` (`pytest tests`).
