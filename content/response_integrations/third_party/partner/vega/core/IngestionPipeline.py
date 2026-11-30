@@ -25,6 +25,7 @@ from .constants import (
     INGESTED_ID_CAP,
     MAX_ALERTS_IN_CASE_DEFAULT,
     MAX_ALERTS_PER_CASE,
+    MAX_EVENTS_PER_ALERT_DEFAULT,
     RELATED_BATCH_VERSION,
     SOAR_ALERT_TYPE_ALERT,
     TEST_RUN_MAX_FETCH,
@@ -264,8 +265,6 @@ class IngestionPipeline(CaseEmissionMixin, RelatedBackfillMixin):
 
     def _event_fetch_cap(self) -> int:
         """Max Vega alert-events to download per signal (Max Events in Alert)."""
-        from .constants import MAX_EVENTS_PER_ALERT_DEFAULT
-
         raw = self.max_events_in_alert
         if raw is None:
             return MAX_EVENTS_PER_ALERT_DEFAULT

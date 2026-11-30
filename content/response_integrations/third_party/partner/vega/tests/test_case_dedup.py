@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from core.case_dedup import can_merge_cases, remaining_ingest_slots
+from core.case_dedup import remaining_ingest_slots
 from core.VegaManager import VegaClientConfig, VegaManager
 
 
@@ -28,10 +28,9 @@ class _BatchManager(VegaManager):
         return rows
 
 
-def test_can_merge_and_slots() -> None:
-    assert can_merge_cases(15, 15, 30) is True
-    assert can_merge_cases(20, 15, 30) is False
+def test_remaining_ingest_slots() -> None:
     assert remaining_ingest_slots("inc-1", {"inc-1:a", "inc-1:b"}, 2) == 0
+    assert remaining_ingest_slots("inc-1", {"inc-1:a"}, 3) == 2
 
 
 def test_get_incidents_by_ids_batches() -> None:

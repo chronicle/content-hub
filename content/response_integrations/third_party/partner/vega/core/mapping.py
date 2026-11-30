@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -13,6 +14,7 @@ from .constants import (
     DEVICE_PRODUCT,
     ENTITY_TYPE_ALERT,
     ENTITY_TYPE_INCIDENT,
+    ESCALATION_RANK,
     SEVERITY_TO_ALERT_PRIORITY,
     SOAR_ALERT_TYPE_ALERT,
     SOAR_ALERT_TYPE_INCIDENT,
@@ -237,8 +239,6 @@ def _escalation_status(record: SingleJson) -> str:
 
 def _created_at_sort_ts(record: SingleJson) -> float:
     """Oldest-first createdAt as a unix timestamp; missing sorts last."""
-    from datetime import datetime, timezone
-
     raw = str((record or {}).get("createdAt") or "").strip()
     if not raw:
         return float("inf")
@@ -255,8 +255,6 @@ def _created_at_sort_ts(record: SingleJson) -> float:
 
 def signal_rank_key(record: SingleJson) -> tuple[int, int, float]:
     """Sort key: escalated first, then severity, then oldest createdAt."""
-    from .constants import ESCALATION_RANK
-
     esc = ESCALATION_RANK.get(_escalation_status(record), len(ESCALATION_RANK))
     severity = str((record or {}).get("severity") or "").strip().upper()
     # Higher priority value first → invert so CRITICAL sorts before LOW.

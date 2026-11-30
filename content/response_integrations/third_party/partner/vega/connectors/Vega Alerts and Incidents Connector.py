@@ -145,10 +145,12 @@ def _read_params(siemplify: SiemplifyConnectorExecution) -> dict[str, Any]:
         "backfill_days": siemplify.extract_connector_param(param_name=PARAM_BACKFILL, default_value="30"),
         "max_alerts_in_case": siemplify.extract_connector_param(
             param_name=PARAM_MAX_ALERTS_IN_CASE,
+            is_mandatory=True,
             default_value=str(MAX_ALERTS_IN_CASE_DEFAULT),
         ),
         "max_events_in_alert": siemplify.extract_connector_param(
             param_name=PARAM_MAX_EVENTS_IN_ALERT,
+            is_mandatory=True,
             default_value=str(MAX_EVENTS_PER_ALERT_DEFAULT),
         ),
         "alert_severities": siemplify.extract_connector_param(param_name=PARAM_ALERT_SEVERITIES, default_value=""),

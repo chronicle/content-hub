@@ -7,16 +7,13 @@ from typing import TYPE_CHECKING, Any
 
 from TIPCommon.base.job.base_sync_job import BaseSyncJob
 from TIPCommon.base.job.job_case import JobCase
-from TIPCommon.rest.custom_types import HttpMethod
 from TIPCommon.rest.soar_api import (
     add_tags_to_case_in_bulk,
     change_case_description,
     get_case_insights,
     get_case_overview_details,
-    validate_response,
 )
-from TIPCommon.rest.soar_platform_clients.api_client_factory import get_soar_client
-from TIPCommon.rest.soar_platform_clients.one_platform_soar_api import OnePlatformSoarApi
+from soar_sdk.SiemplifyDataModel import InsightSeverity, InsightType
 
 from ..core import constants
 from ..core.case_insight import (
@@ -450,16 +447,6 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
             self.logger.warn(f"Unable to add Vega label tags on case {case_id}: {exc}")
 
     def _update_case_description(self, case_id: int, description: str) -> None:
-        client = get_soar_client(self.soar_job)
-        if isinstance(client, OnePlatformSoarApi):
-            response = client._make_request(
-                HttpMethod.PATCH,
-                f"/cases/{case_id}",
-                params={"updateMask": "description"},
-                json_payload={"description": description},
-            )
-            validate_response(response, validate_json=False)
-            return
         change_case_description(self.soar_job, case_id, description)
 
     def _sync_case_description(self, job_case: JobCase, incident: SingleJson) -> None:
@@ -493,8 +480,6 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
         # Pin to one alert — None fans the insight out under every alert on the case.
         alert_identifier = getattr(alerts[0], "identifier", None) if alerts else None
         try:
-            from soar_sdk.SiemplifyDataModel import InsightSeverity, InsightType
-
             for item in get_case_insights(self.soar_job, case_id) or []:
                 title = item.get("title") if isinstance(item, dict) else getattr(item, "title", None)
                 if title == _INSIGHT_TITLE:
