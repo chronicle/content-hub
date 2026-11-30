@@ -38,10 +38,20 @@ def test_title_prefers_top_level_title() -> None:
     assert _title(event) == "Explicit Top Title"
 
 
-def test_title_uses_md_template_when_top_null() -> None:
+def test_title_falls_back_to_data_title_when_top_null() -> None:
     event = _by_type("listing")
     assert event.get("title") is None
-    assert _title(event) == f"Market listing: {event['data']['title']}"
+    assert _title(event) == event["data"]["title"]
+
+
+def test_title_uses_md_template_when_both_titles_missing() -> None:
+    event = {
+        "event_type": "ransomleak",
+        "title": None,
+        "metadata": {"uid": "document/x/1", "type": "ransomleak", "severity": "critical"},
+        "data": {"victim_information": {"name": "Flare"}},
+    }
+    assert _title(event) == "Ransomware leak: Flare"
 
 
 def test_title_uses_md_template_for_leaked_credential() -> None:
@@ -62,12 +72,10 @@ def test_title_md_template_keeps_prefix_when_fields_missing() -> None:
     assert _title(event) == "Forum topic: "
 
 
-def test_driller_source_code_uses_md_title() -> None:
+def test_driller_source_code_prefers_data_title() -> None:
     event = _by_type("driller_source_code")
-    data = event["data"]
-    assert _title(event) == (
-        f"Source code: {data.get('repository') or ''}, {data.get('title') or ''}"
-    )
+    assert event.get("title") in (None, "")
+    assert _title(event) == event["data"]["title"]
 
 
 
@@ -162,7 +170,7 @@ def test_build_event_dict_listing_threat_fields() -> None:
     event = _by_type("listing")
     payload = build_event_dict(event, 1, 1, tenant_id=1)
 
-    assert payload["name"] == f"Market listing: {event['data']['title']}"
+    assert payload["name"] == event["data"]["title"]
     assert payload["ThreatActor"] == event["data"]["actor"]["name"]
     assert payload["SourceUserName"] == event["data"]["actor"]["name"]
     assert payload["Listing URL (text)"] == event["data"]["url"]
@@ -217,13 +225,18 @@ def test_grouping_uses_identifier_name_not_victim_domain(monkeypatch) -> None:
     assert payload["Victim domain"] == "flare.io"
 
     alert = create_alerts([event], siemplify, tenant_id=747671)[0]
-    assert alert.source_grouping_identifier == "testbench.qa.flared.io"
-    assert alert.sourceGroupIdentifier == "testbench.qa.flared.io"
+    assert alert.source_grouping_identifier == (
+        "testbench.qa.flared.io.ransomleak.critical"
+    )
+    assert alert.sourceGroupIdentifier == (
+        "testbench.qa.flared.io.ransomleak.critical"
+    )
+    assert alert.extensions["SourceTypeDisplay"] == "ransomleak"
 
     event.pop("identifiers")
     ungrouped = create_alerts([event], siemplify, tenant_id=747671)[0]
-    assert ungrouped.source_grouping_identifier == ""
-    assert ungrouped.sourceGroupIdentifier == ""
+    assert ungrouped.source_grouping_identifier == "ransomleak.critical"
+    assert ungrouped.sourceGroupIdentifier == "ransomleak.critical"
     assert "DestinationHostName" not in build_event_dict(event, 1, 1)
 
 
@@ -326,7 +339,7 @@ def test_create_alerts_sets_name_and_description(monkeypatch) -> None:
     alerts = create_alerts([event], siemplify, tenant_id=99)
     assert len(alerts) == 1
     alert = alerts[0]
-    assert alert.name == f"Market listing: {event['data']['title']}"
+    assert alert.name == event["data"]["title"]
     assert alert.rule_generator == f"{VENDOR_NAME}-{event['data']['title']}-1"
     assert alert.source_system_url == event["metadata"]["flare_url"]
     assert alert.source_rule_identifier == event["metadata"]["uid"]

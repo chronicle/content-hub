@@ -13,7 +13,6 @@ from soar_sdk.SiemplifyUtils import unix_now
 
 from .constants import (
     DEVICE_PRODUCT,
-    MD_TYPE_LABEL,
     PRODUCT_NAME,
     SEVERITY_TO_ALERT_PRIORITY,
     VENDOR_NAME,
@@ -260,12 +259,12 @@ def _md_title_for_event(event: dict) -> str:
 def _title(event: dict) -> str:
     """Alert/event display name.
 
-    Prefer top-level Flare ``title`` when present; otherwise the Metron MD
-    Title template for the event type (missing fields stay empty).
+    Prefer top-level Flare ``title``, then ``data.title``; otherwise the
+    Metron MD Title template for the event type (missing fields stay empty).
     """
-    top = _nonempty_str(event.get("title"))
-    if top:
-        return top
+    finding_title = _finding_title(event)
+    if finding_title:
+        return finding_title
     return _md_title_for_event(event)
 
 
@@ -383,10 +382,9 @@ def _host_from_value(value: str) -> str:
 
 
 def _destination_host(event: dict) -> str:
-    """Monitored identifier name, used as DestinationHostName and the grouping key.
+    """Monitored identifier name for DestinationHostName (ontology / entities).
 
-    Victim domain and other event fields are not used. An event with no
-    identifier name has no grouping key.
+    Victim domain and other event fields are not used.
     """
     for ident in _identifiers(event):
         if not isinstance(ident, dict) or not ident.get("name"):
@@ -395,6 +393,21 @@ def _destination_host(event: dict) -> str:
         if host and _looks_like_host(host):
             return host
     return ""
+
+
+def _grouping_key(event: dict) -> str:
+    """Alert grouping key: ``{identifier}.{event_type}.{severity}``.
+
+    When no identifier is present: ``{event_type}.{severity}``.
+    Identifier prefers the monitored name, then id.
+    """
+    source_type = _source_type(event)
+    severity = _severity(event)
+    ident_id, ident_name = _first_identifier(event)
+    identifier = ident_name or ident_id
+    if identifier:
+        return f"{identifier}.{source_type}.{severity}"
+    return f"{source_type}.{severity}"
 
 
 _HEX_RE = re.compile(r"^[0-9a-fA-F]+$")
@@ -743,13 +756,10 @@ def create_alerts(
 
     for index, event in enumerate(events, start=1):
         source_type = _source_type(event)
-        display_type = MD_TYPE_LABEL.get(
-            source_type, source_type.replace("_", " ").title()
-        )
         finding_key = _uid(event) or str(uuid.uuid4())
         # TEMP: suffix ticket/display ids so already-ingested Flare UIDs are
         # treated as new alerts during re-test. Remove before shipping.
-        ingest_test_suffix = ":test-98"
+        ingest_test_suffix = ":test-99"
         alert_id = f"{tenant_key}:{finding_key}{ingest_test_suffix}"
         severity = _severity(event)
         event_time = _unix_timestamp(event, current_time)
@@ -763,8 +773,8 @@ def create_alerts(
         alert.rule_generator = f"{_case_rule_generator(event)}-{index}"
         alert.device_event_class_id = alert_id
         alert.name = _title(event)
-        # Identifier name only. No identifier name leaves the grouping key empty.
-        grouping_key = _destination_host(event)
+        # Group by identifier + type + severity (type.severity when no identifier).
+        grouping_key = _grouping_key(event)
         alert.source_grouping_identifier = grouping_key
         alert.sourceGroupIdentifier = grouping_key
         alert.start_time = event_time
@@ -794,7 +804,7 @@ def create_alerts(
         alert.events = [event_payload]
         alert.extensions = {
             "SourceType": source_type,
-            "SourceTypeDisplay": display_type,
+            "SourceTypeDisplay": source_type,
             "FindingCount": 1,
             "TenantId": tenant_key,
             "FlareUid": finding_key,
