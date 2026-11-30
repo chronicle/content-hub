@@ -266,7 +266,9 @@ def _resolve_case(client: DevEnvClient, options: EffectiveActionOptions) -> Case
 def _check_case_type(case: CaseSummary, options: EffectiveActionOptions, args: ActionCliArgs) -> None:
     if case.case_type == CASE_TYPE_TEST:
         return
-    description: str = f"case {case.case_id} ('{case.title}') is a {case.case_type or 'non-test'} case"
+    case_label: str = case.case_type or "non-test"
+    article: str = "an" if case_label[0].lower() in {"a", "e", "i", "o", "u"} else "a"
+    description: str = f"case {case.case_id} ('{case.title}') is {article} {case_label} case"
     if not options.allow_real_case:
         msg: str = f"Blocked: {description}, not a TEST case. Pass --allow-real-case after the user approves."
         raise GuardrailBlockedError(msg)

@@ -11,7 +11,8 @@ description: Orchestrates end-to-end Google SecOps Content Hub workflows with th
 
 | Goal | Jump to |
 | :--- | :--- |
-| Prepare an integration or playbook PR locally | Setup (Sections 1-2) -> [Section 4](#4-standard-multi-command-pipelines) |
+| Prepare an integration or playbook PR locally | Setup (Sections 1-2) -> [Integration / Playbook Pre-PR Pipelines](#4-standard-multi-command-pipelines) |
+| Deploy to Staging and run Ping or actions in SecOps | Setup (Sections 1-2) -> [In-Platform Integration Test Loop](#in-platform-integration-test-loop-remote-staging) |
 | Authenticate, pull, or push against a SecOps tenant | Setup (Sections 1-2) -> `mp-login`, `mp-pull`, `mp-push` in [Section 3](#3-route-to-the-right-command-skill) |
 | Run one known subcommand | Load that command's `mp-<command>` skill from [Section 3](#3-route-to-the-right-command-skill) |
 

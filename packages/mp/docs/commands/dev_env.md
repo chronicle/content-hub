@@ -64,6 +64,9 @@ mp login --api-root "https://us-chronicle.googleapis.com/v1alpha/projects/<PROJE
 # Google Chronicle SOAR (Application Default Credentials - ADC)
 mp login --gcp --api-root "https://us-chronicle.googleapis.com/v1alpha/projects/<PROJECT_ID>/locations/us/instances/<INSTANCE_UUID>"
 
+# Google Chronicle SOAR (custom API host override, e.g., private or staging endpoint)
+mp login --gcp --project <PROJECT_ID> --location us --instance <INSTANCE_UUID> --api-root "https://<CUSTOM_CHRONICLE_HOST>"
+
 # Legacy SOAR (API key)
 mp login --api-root https://your-env.siemplify-soar.com --api-key <API_KEY>
 
@@ -77,7 +80,7 @@ Run `mp login` with no options to be prompted interactively.
 
 | Option               | Description                                                                           | Type   | Default |
 |:---------------------|:--------------------------------------------------------------------------------------|:-------|:--------|
-| `--api-root`         | API root URL (legacy SOAR URL or Chronicle instance URL).                             | `str`  | `None`  |
+| `--api-root`         | API root URL (legacy SOAR URL, Chronicle instance URL, or custom Chronicle host override with `--gcp`). | `str`  | `None`  |
 | `--credentials-file` | Path to a GCP Service Account JSON credentials file.                                  | `str`  | `None`  |
 | `--username`         | Authentication username (legacy SOAR auth).                                           | `str`  | `None`  |
 | `--password`         | Authentication password (legacy SOAR auth).                                           | `str`  | `None`  |

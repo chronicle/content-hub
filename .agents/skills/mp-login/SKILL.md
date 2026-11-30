@@ -16,11 +16,11 @@ Never run bare `mp login` in an automated shell: missing fields trigger interact
 ### Mode A: Google Chronicle SecOps (GCP IAM / ADC)
 
 ```bash
-# Option A1: Parse project, location, and instance directly from Chronicle API root URL (uses ADC unless --credentials-file is set)
-mp login --gcp --api-root "https://<location>-chronicle.googleapis.com/v1alpha/projects/<PROJECT>/locations/<LOCATION>/instances/<INSTANCE_UUID>" [--credentials-file <SA_JSON_PATH>] [--no-verify]
+# Option A1: Parse project, location, and instance directly from a Chronicle API root URL (uses ADC unless --credentials-file is set)
+mp login --api-root "https://<chronicle-host>/v1/projects/<PROJECT>/locations/<LOCATION>/instances/<INSTANCE_UUID>" [--credentials-file <SA_JSON_PATH>] [--no-verify]
 
-# Option A2: Explicit project, location, and instance flags
-mp login --gcp --project <PROJECT> --location <LOCATION> --instance <INSTANCE_UUID> [--credentials-file <SA_JSON_PATH>] [--no-verify]
+# Option A2: Explicit flags (add --api-root only when targeting a non-default Chronicle host)
+mp login --gcp --project <PROJECT> --location <LOCATION> --instance <INSTANCE_UUID> [--api-root "https://<chronicle-host>"] [--credentials-file <SA_JSON_PATH>] [--no-verify]
 ```
 
 ### Mode B: Legacy SOAR (API Key or Username/Password)
@@ -49,5 +49,6 @@ Never pass literal secrets directly in argv (which records them in agent transcr
 
 ## Key Gotchas
 
-- **Mode conflicts exit `1`**: Combining Chronicle GCP flags (`--gcp`, `--credentials-file`, `--project`, `--location`, `--instance`, or a `chronicle.googleapis.com` URL) with legacy flags (`--api-key`, `--username`, `--password`) fails immediately.
+- **Mode conflicts exit `1`**: Combining Chronicle GCP flags (`--gcp`, `--credentials-file`, `--project`, `--location`, `--instance`, or a `/v1/projects/.../locations/.../instances/...` URL) with legacy flags (`--api-key`, `--username`, `--password`) fails immediately.
+- **Custom Chronicle hosts**: Passing a non-default host in `--api-root` (with `--gcp` or inside a full Chronicle resource URL) saves `api_root` in `~/.mp_dev_env.json`; omitting it defaults to `https://<location>-chronicle.googleapis.com`.
 - **Plaintext storage**: `~/.mp_dev_env.json` stores credentials in plaintext JSON. Never copy it into the repository or print raw file contents.
