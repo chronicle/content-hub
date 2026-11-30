@@ -19,6 +19,7 @@ import logging
 import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, NamedTuple
+from urllib.parse import urlsplit
 
 import typer
 
@@ -35,7 +36,7 @@ login_app: typer.Typer = typer.Typer()
 
 
 CHRONICLE_API_ROOT_RE: re.Pattern[str] = re.compile(
-    r"https?://(?:(?P<location_prefix>[a-z0-9-]+)-)?chronicle\.googleapis\.com/"
+    r"(?P<base_url>https?://[^?#]+?)/"
     r"(?:v1alpha|v1)/projects/(?P<project>[^/]+)/locations/(?P<location>[^/]+)/"
     r"instances/(?P<instance>[^/]+)",
     re.IGNORECASE,
@@ -60,9 +61,42 @@ def parse_chronicle_api_root(
     if not match:
         return None, None, None
     project: str | None = match.group("project")
-    location: str | None = match.group("location") or match.group("location_prefix")
+    location: str | None = match.group("location")
     instance: str | None = match.group("instance")
     return project, location, instance
+
+
+def _normalize_chronicle_base_url(
+    api_root: str | None,
+    location: str,
+) -> str | None:
+    """Return a custom Chronicle base URL override, or None for the default regional host.
+
+    Args:
+        api_root: Optional Chronicle API root or host URL.
+        location: Chronicle region name.
+
+    Returns:
+        Normalized custom base URL without trailing slash, or None when using
+        the default regional host.
+
+    Raises:
+        typer.Exit: If the supplied URL is missing a valid HTTP(S) scheme or host.
+
+    """
+    if not api_root:
+        return None
+    match: re.Match[str] | None = CHRONICLE_API_ROOT_RE.search(api_root)
+    candidate: str = match.group("base_url") if match else api_root.strip()
+    candidate = candidate.rstrip("/")
+    parsed = urlsplit(candidate)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+        logger.error("Invalid Chronicle --api-root URL: %s", api_root)
+        raise typer.Exit(1)
+    default_base_url: str = f"https://{location.lower()}-chronicle.googleapis.com"
+    if candidate.lower() == default_base_url:
+        return None
+    return candidate
 
 
 class DevEnvParams(NamedTuple):
@@ -193,6 +227,7 @@ def login(  # ruff:ignore[too-many-arguments, too-many-positional-arguments]
             effective_location,
             effective_instance,
             credentials_file,
+            api_root=api_root,
         )
     else:
         params = _gather_legacy_params(api_root, username, password, api_key)
@@ -215,6 +250,8 @@ def _gather_gcp_params(
     location: str | None,
     instance: str | None,
     credentials_file: str | None,
+    *,
+    api_root: str | None = None,
 ) -> DevEnvParams:
     if credentials_file and project is None:
         try:
@@ -237,8 +274,9 @@ def _gather_gcp_params(
         location = typer.prompt("Chronicle region (e.g. us, europe)", default="us")
     if instance is None:
         instance = typer.prompt("Chronicle instance UUID")
+    custom_api_root: str | None = _normalize_chronicle_base_url(api_root, location)
     return DevEnvParams(
-        api_root=None,
+        api_root=custom_api_root,
         auth_mode="gcp",
         username=None,
         password=None,

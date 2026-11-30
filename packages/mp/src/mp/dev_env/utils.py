@@ -98,6 +98,7 @@ def _build_client(auth_mode: str, config: SingleJson) -> DevEnvClient:
             location=config["location"],
             instance=config["instance"],
             credentials_file=config.get("credentials_file"),
+            api_root=config.get("api_root"),
         )
 
     logger.error("Unknown auth_mode in config: %s", auth_mode)

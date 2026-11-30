@@ -505,6 +505,105 @@ def test_login_cli_api_root_chronicle_url(
     assert saved["project"] == "84044654851"
     assert saved["location"] == "us"
     assert saved["instance"] == "1ce5182d-fdba-4dca-a71f-1b748e42f580"
+    assert "api_root" not in saved
+
+
+def test_login_cli_api_root_custom_chronicle_host(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    cfg_file: Path = tmp_path / ".mp_dev_env.json"
+    monkeypatch.setattr(utils, "CONFIG_PATH", cfg_file)
+
+    session: mock.MagicMock = mock.MagicMock()
+    session.get.return_value = _fake_response(json_body={"integrations": []})
+    monkeypatch.setattr(
+        "google.auth.default",
+        lambda scopes=None: (mock.MagicMock(), "p"),
+    )
+    monkeypatch.setattr(
+        chronicle_api,
+        "AuthorizedSession",
+        lambda creds: session,
+    )
+
+    url: str = "https://custom-chronicle.example.com/v1/projects/my-proj/locations/us/instances/iid-123"
+    result = runner.invoke(login_app, ["--api-root", url])
+    assert result.exit_code == 0
+    saved: SingleJson = json.loads(cfg_file.read_text(encoding="utf-8"))
+    assert saved["auth_mode"] == "gcp"
+    assert saved["project"] == "my-proj"
+    assert saved["location"] == "us"
+    assert saved["instance"] == "iid-123"
+    assert saved["api_root"] == "https://custom-chronicle.example.com"
+    session.get.assert_called_once_with(
+        "https://custom-chronicle.example.com/v1/projects/my-proj/locations/us/instances/iid-123/integrations",
+        params={"pageSize": 1},
+        timeout=chronicle_api.DEFAULT_TIMEOUT,
+    )
+
+
+def test_login_cli_gcp_with_custom_api_root_host(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    cfg_file: Path = tmp_path / ".mp_dev_env.json"
+    monkeypatch.setattr(utils, "CONFIG_PATH", cfg_file)
+
+    session: mock.MagicMock = mock.MagicMock()
+    session.get.return_value = _fake_response(json_body={"integrations": []})
+    monkeypatch.setattr(
+        "google.auth.default",
+        lambda scopes=None: (mock.MagicMock(), "p"),
+    )
+    monkeypatch.setattr(
+        chronicle_api,
+        "AuthorizedSession",
+        lambda creds: session,
+    )
+
+    result = runner.invoke(
+        login_app,
+        [
+            "--gcp",
+            "--project",
+            "my-proj",
+            "--location",
+            "europe",
+            "--instance",
+            "iid-456",
+            "--api-root",
+            "https://custom-chronicle.example.com/",
+        ],
+    )
+    assert result.exit_code == 0
+    saved: SingleJson = json.loads(cfg_file.read_text(encoding="utf-8"))
+    assert saved["api_root"] == "https://custom-chronicle.example.com"
+
+
+def test_login_cli_gcp_rejects_invalid_api_root(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    cfg_file: Path = tmp_path / ".mp_dev_env.json"
+    monkeypatch.setattr(utils, "CONFIG_PATH", cfg_file)
+    result = runner.invoke(
+        login_app,
+        [
+            "--gcp",
+            "--project",
+            "my-proj",
+            "--location",
+            "us",
+            "--instance",
+            "iid-456",
+            "--api-root",
+            "not-a-valid-url",
+            "--no-verify",
+        ],
+    )
+    assert result.exit_code == 1
+    assert not cfg_file.exists()
 
 
 def test_upload_integration_recovers_on_503_if_installed(

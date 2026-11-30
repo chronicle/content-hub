@@ -98,13 +98,15 @@ class ChronicleClient(DevEnvClient):
 
     sync_http_deadline_seconds: ClassVar[int | None] = SYNC_HTTP_DEADLINE_SECONDS
 
-    def __init__(
+    def __init__(  # ruff:ignore[too-many-arguments]
         self,
         project: str,
         location: str,
         instance: str,
         credentials_file: str | None = None,
         scopes: list[str] | None = None,
+        *,
+        api_root: str | None = None,
     ) -> None:
         """Initialize the Chronicle client.
 
@@ -114,12 +116,14 @@ class ChronicleClient(DevEnvClient):
             instance: Chronicle instance UUID.
             credentials_file: Optional path to a GCP credentials JSON file.
             scopes: OAuth2 scopes to request.
+            api_root: Optional base URL override for the Chronicle API host
+                (defaults to `https://{location}-chronicle.googleapis.com`).
 
         """
         self.location: str = location.lower()
         self.credentials_file: str | None = credentials_file
         self.scopes: list[str] = scopes or [CLOUD_PLATFORM_SCOPE]
-        self.base_url: str = f"https://{self.location}-chronicle.googleapis.com"
+        self.base_url: str = api_root.rstrip("/") if api_root else f"https://{self.location}-chronicle.googleapis.com"
         self.instance_name: str = (
             f"projects/{project}/locations/{self.location}/instances/{instance}"
         )
