@@ -19,7 +19,8 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
-from typing import TYPE_CHECKING
+import zipfile
+from typing import TYPE_CHECKING, Any
 
 import typer
 
@@ -233,10 +234,15 @@ def upload_and_finalize_archive(
 
     """
     before_ids: set[str] = {str(c["identifier"]) for c in before_cards if c.get("identifier")}
+    expected_names: set[str] | None = _extract_archive_workflow_names(zip_path)
     upload_res: SingleJson = backend_api.upload_playbook(zip_path)
     after_cards: list[SingleJson] = backend_api.list_playbooks()
     new_cards: list[SingleJson] = [
-        c for c in after_cards if c.get("identifier") and str(c["identifier"]) not in before_ids
+        c
+        for c in after_cards
+        if c.get("identifier")
+        and str(c["identifier"]) not in before_ids
+        and _matches_expected_archive_names(c, expected_names)
     ]
 
     staging_to_delete: list[str] = []
@@ -397,3 +403,39 @@ def _configure_newly_pushed_playbook(backend_api: DevEnvClient, npb_id: str, ctx
         cur_full["categoryId"] = ctx.target_category[0]
         cur_full["categoryName"] = ctx.target_category[1]
     backend_api.save_playbook_definition(cur_full)
+
+
+def _extract_archive_workflow_names(zip_path: Path) -> set[str] | None:
+    if not zip_path.is_file():
+        return None
+    try:
+        return _read_zip_workflow_names(zip_path) or None
+    except (OSError, zipfile.BadZipFile, json.JSONDecodeError, UnicodeDecodeError):
+        return None
+
+
+def _read_zip_workflow_names(zip_path: Path) -> set[str]:
+    names: set[str] = set()
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        for info in zf.infolist():
+            if not info.filename.endswith(".json"):
+                continue
+            doc: Any = json.loads(zf.read(info).decode("utf-8"))
+            defn: Any = doc.get("Definition") if isinstance(doc, dict) else None
+            raw_name: Any = defn.get("Name") if isinstance(defn, dict) else None
+            if isinstance(raw_name, str) and raw_name.strip():
+                names.add(raw_name.strip().casefold())
+                names.add(strip_import_prefix(raw_name).casefold())
+    return names
+
+
+def _matches_expected_archive_names(card: SingleJson, expected_names: set[str] | None) -> bool:
+    if expected_names is None:
+        return True
+    raw_name: str = str(card.get("name") or "").strip()
+    if not raw_name:
+        return False
+    if raw_name.casefold() in expected_names or strip_import_prefix(raw_name).casefold() in expected_names:
+        return True
+    logger.debug("Ignoring concurrently created workflow '%s' not present in uploaded archive.", raw_name)
+    return False

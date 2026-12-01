@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import json
+import zipfile
 from typing import TYPE_CHECKING
 from unittest import mock
 
@@ -319,3 +320,34 @@ def test_collect_local_block_names_by_id_scans_default_repos_when_src_none(
     monkeypatch.setattr(push_ops.PlaybookMetadata, "from_non_built_path", lambda _p: fake_meta)
 
     assert push_ops.collect_local_block_names_by_id(src=None) == {"blk-id-1": "Sample Block"}
+
+
+def test_upload_and_finalize_ignores_concurrently_created_workflows(tmp_path: Path) -> None:
+    zip_path: Path = tmp_path / "my_flow.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.writestr("My Flow.json", json.dumps({"Definition": {"Identifier": "local-id", "Name": "My Flow"}}))
+
+    before_cards: list[SingleJson] = [
+        {"name": "My Flow", "identifier": "orig-my-flow", "playbookType": 0},
+        {"name": "Other Customer PB", "identifier": "orig-other", "playbookType": 0},
+    ]
+    after_cards: list[SingleJson] = [
+        *before_cards,
+        {"name": "IMPORT 1 - My Flow", "identifier": "tmp-my-flow", "playbookType": 0},
+        {"name": "Concurrent Brand New PB", "identifier": "concurrent-new", "playbookType": 0},
+        {"name": "IMPORT 1 - Other Customer PB", "identifier": "concurrent-dup", "playbookType": 0},
+    ]
+    api: mock.MagicMock = mock.MagicMock()
+    api.list_playbooks.return_value = after_cards
+    api.get_playbook_full_info.side_effect = lambda wf_id: {"id": "1", "identifier": wf_id, "name": wf_id, "steps": []}
+    api.save_playbook_definition.side_effect = lambda d: d
+
+    opts = push_ops.PlaybookPushOptions(replace=True, folder="Target", enable=True)
+    _, effective_ids, replaced = push_ops.upload_and_finalize_archive(
+        api, zip_path, before_cards=before_cards, options=opts, target_category=(5, "Target")
+    )
+
+    assert replaced is True
+    assert effective_ids == ["orig-my-flow"]
+    api.move_playbooks_to_category.assert_called_once_with(5, ["orig-my-flow"])
+    api.delete_playbooks.assert_called_once_with(["tmp-my-flow"])
