@@ -20,6 +20,7 @@ import typer
 
 from mp.telemetry import track_command
 
+from .sub_commands.duplicate import duplicate_app
 from .sub_commands.integration.push import push_integration
 from .sub_commands.login import login_app
 from .sub_commands.pull import pull_app
@@ -37,6 +38,7 @@ dev_env_app: typer.Typer = typer.Typer(
 dev_env_app.add_typer(login_app)
 dev_env_app.add_typer(push_app)
 dev_env_app.add_typer(pull_app)
+dev_env_app.add_typer(duplicate_app)
 
 
 @dev_env_app.command(deprecated=True, help="[yellow]Deprecated.[/yellow] Please use 'mp push integration' instead.")

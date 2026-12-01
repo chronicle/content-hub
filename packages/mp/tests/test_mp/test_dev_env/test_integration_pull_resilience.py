@@ -1,0 +1,236 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+from __future__ import annotations
+
+import json
+import zipfile
+from typing import TYPE_CHECKING
+from unittest import mock
+
+import pytest
+
+from mp.build_project.restructure.playbooks.build import PlaybookBuilder
+from mp.core.data_models.abc import parse_built_enum_list
+from mp.core.data_models.common.widget.data import WidgetSize, WidgetType
+from mp.core.data_models.integrations.action.ai.outcome_categories import OutcomeCategoriesEnum
+from mp.core.data_models.integrations.action.dynamic_results_metadata import DynamicResultsMetadata
+from mp.core.data_models.integrations.action.metadata import ActionMetadata
+from mp.core.data_models.integrations.action.parameter import ActionParamType
+from mp.core.data_models.integrations.action_widget.metadata import ActionWidgetMetadata, WidgetScope
+from mp.core.data_models.integrations.connector.rule import ConnectorRuleType
+from mp.core.data_models.integrations.integration_meta.ai.product_categories import IntegrationProductCategory
+from mp.core.data_models.integrations.integration_meta.metadata import IntegrationMetadata
+from mp.core.data_models.integrations.script.parameter import ScriptParamType
+from mp.core.validators import validate_png_content
+from mp.dev_env.sub_commands.integration import utils as integration_utils
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from mp.core.custom_types import SingleJson
+
+
+def test_action_param_type_integer_alias_and_pascal_case_normalizers() -> None:
+    assert ActionParamType.from_string("integer") == ActionParamType.INTEGER
+    assert ActionParamType.from_string("INTEGER") == ActionParamType.STRING
+
+    norm_action = integration_utils._normalize_action_param_type  # ruff:ignore[private-member-access]
+    norm_script = integration_utils._normalize_script_param_type  # ruff:ignore[private-member-access]
+    assert norm_action("EmailContent") == ActionParamType.EMAIL_CONTENT.value
+    assert norm_action("CodeEditor") == ActionParamType.CODE.value
+    assert norm_script("IpOrHost") == ScriptParamType.IP_OR_HOST.value
+    # Out-of-range int/numeric string and bool fall back safely to default
+    assert norm_script(9999) == ScriptParamType.STRING.value
+    assert norm_script("9999") == ScriptParamType.STRING.value
+    assert norm_script(True) == ScriptParamType.STRING.value
+
+
+def test_normalize_connector_and_integration_properties_handle_null_fields() -> None:
+    conn_def: SingleJson = {
+        "DisplayName": "Zero Param Connector",
+        "Rules": [{"Name": "Allow Rule", "RuleType": "AllowList"}],
+        "Parameters": None,
+    }
+    integration_utils._normalize_connector_def(conn_def, "CrowdStrike")  # ruff:ignore[private-member-access]
+    assert conn_def["Parameters"] == []
+    assert conn_def["Rules"][0]["RuleType"] == ConnectorRuleType.ALLOW_LIST.value
+
+    int_def: SingleJson = {
+        "IntegrationProperties": [
+            {
+                "PropertyName": "api_url",
+                "PropertyDisplayName": None,
+                "DisplayName": "API URL",
+                "Description": None,
+                "IsMandatory": None,
+                "Mandatory": True,
+                "Type": "IpOrHost",
+            }
+        ]
+    }
+    integration_utils._normalize_integration_properties(int_def, "CustomInt")  # ruff:ignore[private-member-access]
+    prop = int_def["IntegrationProperties"][0]
+    assert prop["PropertyDisplayName"] == "API URL"
+    assert prop["PropertyDescription"] == ""
+    assert prop["IsMandatory"] is True
+    assert prop["IntegrationIdentifier"] == "CustomInt"
+    assert prop["PropertyType"] == ScriptParamType.IP_OR_HOST.value
+
+
+def test_dynamic_results_metadata_handles_malformed_json_dict_and_empty() -> None:
+    malformed = DynamicResultsMetadata.from_built(
+        {"ResultName": "JsonResult", "ShowResult": True, "ResultExample": '{"bad_number": 0123, trailing}'}
+    )
+    assert isinstance(malformed.result_example, str)
+
+    parsed_dict = DynamicResultsMetadata.from_built(
+        {"ResultName": "ObjResult", "ShowResult": True, "ResultExample": {"k": "v"}}
+    )
+    assert parsed_dict.result_example == {"k": "v"}
+
+    empty = DynamicResultsMetadata.from_built({"ResultName": "Empty", "ShowResult": False, "ResultExample": ""})
+    assert empty.result_example is None
+
+
+def test_parse_built_enum_list_and_metadata_skip_unknown_categories() -> None:
+    assert parse_built_enum_list(
+        ["Delete file", OutcomeCategoriesEnum.ENRICH_IOC.value],
+        OutcomeCategoriesEnum,
+    ) == [OutcomeCategoriesEnum.ENRICH_IOC]
+    assert parse_built_enum_list(None, IntegrationProductCategory) == []
+
+    act = ActionMetadata.from_built(
+        "Delete File",
+        {
+            "Creator": "admin",
+            "Description": "desc",
+            "DynamicResultsMetadata": [],
+            "IntegrationIdentifier": "SiemplifyUtilities",
+            "Name": "Delete File",
+            "Parameters": [],
+            "OutcomeCategories": ["Delete file", OutcomeCategoriesEnum.ENRICH_IOC.value],
+        },
+    )
+    assert act.outcome_categories == [OutcomeCategoriesEnum.ENRICH_IOC]
+
+    int_meta = IntegrationMetadata.from_built(
+        "Integration-Custom.def",
+        {
+            "Categories": [],
+            "Description": "desc",
+            "DisplayName": "Custom Int",
+            "Identifier": "CustomInt",
+            "PythonVersion": 3,
+            "DocumentationLink": None,
+            "ImageBase64": None,
+            "IntegrationProperties": [],
+            "ShouldInstalledInSystem": False,
+            "IsAvailableForCommunity": True,
+            "MarketingDisplayName": "Custom Int",
+            "MinimumSystemVersion": 5.3,
+            "SVGImage": None,
+            "Version": 1.0,
+            "IsCustom": True,
+            "IsPowerUp": False,
+            "IsCertified": False,
+            "ProductCategories": ["Unknown Legacy Category"],
+        },
+    )
+    assert int_meta.product_categories == []
+
+
+def test_action_widget_metadata_handles_null_conditions_string_enums_and_invalid_ints() -> None:
+    widget = ActionWidgetMetadata.from_built(
+        "Overview",
+        {
+            "Title": "Overview Widget",
+            "Type": "Html",
+            "Scope": "Case",
+            "ActionIdentifier": "",
+            "Description": "",
+            "DataDefinition": {
+                "htmlHeight": "invalid",
+                "safeRendering": False,
+                "type": 9999,
+                "widgetDefinitionScope": "Both",
+            },
+            "ConditionsGroup": None,
+            "DefaultSize": 0,
+        },
+    )
+    assert widget.action_identifier is None
+    assert widget.type_ is WidgetType.HTML
+    assert widget.scope is WidgetScope.CASE
+    assert widget.default_size is WidgetSize.HALF_WIDTH
+    assert widget.condition_group.conditions == []
+    assert widget.data_definition.html_height == 400
+
+
+def test_unzip_integration_handles_display_name_spaces_and_preserves_legacy_defs(tmp_path: Path) -> None:
+    zip_file: Path = tmp_path / "AWS Elastic Compute Cloud (EC2).zip"
+    with zipfile.ZipFile(zip_file, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("Integration-AWSEC2.def", json.dumps({"Identifier": "AWSEC2", "DisplayName": "AWS EC2"}))
+        zf.writestr("Connectors/EC2 Connector.connectordef", json.dumps({"Name": "EC2 Connector"}))
+        zf.writestr("Connectors/EC2 Connector.py", "print('ok')\n")
+        zf.writestr("Jobs/EC2 Sync.jobdef", json.dumps({"Name": "EC2 Sync"}))
+        zf.writestr("Jobs/EC2 Sync.py", "print('job')\n")
+    extracted = integration_utils.unzip_integration(zip_file, tmp_path / "ext")
+    assert extracted.name == "AWSEC2"
+    assert (extracted / "Connectors" / "EC2 Connector.connectordef").is_file()
+    assert (extracted / "Jobs" / "EC2 Sync.jobdef").is_file()
+
+
+def test_validate_png_content_tolerates_valid_dims_idat_error_and_rejects_corrupt(tmp_path: Path) -> None:
+    png_path: Path = tmp_path / "icon.png"
+    png_path.write_bytes(b"\x89PNG\r\n\x1a\npayload")
+
+    with mock.patch("mp.core.validators.Image.open") as mock_open:
+        mock_img = mock.MagicMock()
+        mock_img.format = "PNG"
+        mock_img.size = (64, 64)
+        mock_img.verify.side_effect = SyntaxError("bad header checksum in b'IDAT'")
+        mock_open.return_value.__enter__.return_value = mock_img
+        assert validate_png_content(png_path) == b"\x89PNG\r\n\x1a\npayload"
+
+    with mock.patch("mp.core.validators.Image.open") as mock_open:
+        mock_img = mock.MagicMock()
+        mock_img.format = "PNG"
+        mock_img.size = (0, 64)
+        mock_img.verify.side_effect = SyntaxError("corrupt")
+        mock_open.return_value.__enter__.return_value = mock_img
+        with pytest.raises(ValueError, match="Corrupted PNG file"):
+            validate_png_content(png_path)
+
+    with mock.patch("mp.core.validators.Image.open") as mock_open:
+        mock_img = mock.MagicMock()
+        mock_img.format = "PNG"
+        mock_img.size = (True, 64)
+        mock_img.verify.side_effect = SyntaxError("corrupt bool size")
+        mock_open.return_value.__enter__.return_value = mock_img
+        with pytest.raises(ValueError, match="Corrupted PNG file"):
+            validate_png_content(png_path)
+
+
+def test_playbook_builder_skips_missing_html_widget_file(tmp_path: Path) -> None:
+    widget = mock.MagicMock()
+    widget.type = WidgetType.HTML
+    widget.title = "Empty Widget"
+    widget.data_definition.html_content = ""
+    playbook = mock.MagicMock()
+    playbook.widgets = [widget]
+    playbook.overviews = []
+    builder = PlaybookBuilder(playbook=playbook, playbook_path=tmp_path, out_path=tmp_path)
+    builder._load_widgets_html_content()  # ruff:ignore[private-member-access]
+    assert widget.data_definition.html_content == ""
