@@ -159,7 +159,7 @@ def _run_action(
     resolved: _ResolvedAction = _resolve_action(client, args, options, cli_params)
     case: CaseSummary = _resolve_case(client, options)
     _check_case_type(case, options, args)
-    live_alert: CaseAlertInfo | None = _select_open_alert(case, options.alert_id) if options.live_case else None
+    live_alert: CaseAlertInfo | None = select_open_alert(case, options.alert_id) if options.live_case else None
 
     is_staging: bool = not options.production
     instance: IntegrationInstanceInfo = select_configured_instance(
@@ -316,7 +316,20 @@ def _resolve_action(
     )
 
 
-def _select_open_alert(case: CaseSummary, alert_id: str | None) -> CaseAlertInfo:
+def select_open_alert(case: CaseSummary, alert_id: str | None) -> CaseAlertInfo:
+    """Pick the target open alert on `case`, matching `alert_id` when given.
+
+    Args:
+        case: The target case (with alerts populated for live-case runs).
+        alert_id: Optional `--alert-id` (group identifier or alert identifier).
+
+    Returns:
+        The matching open alert.
+
+    Raises:
+        AlertNotFoundError: If no open alerts exist or none match `alert_id`.
+
+    """
     alerts: tuple[CaseAlertInfo, ...] = case.alerts if isinstance(case, CaseDetails) else ()
     open_alerts: list[CaseAlertInfo] = [a for a in alerts if a.status == ALERT_STATUS_OPEN]
     if not open_alerts:

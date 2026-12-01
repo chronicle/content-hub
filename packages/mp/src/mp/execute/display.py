@@ -112,6 +112,19 @@ INSPECT_RESULT_KEYS: tuple[str, ...] = (
     "error",
     "duration_ms",
 )
+SUITE_RESULT_KEYS: tuple[str, ...] = (
+    "status",
+    "command",
+    "total",
+    "passed",
+    "failed",
+    "skipped",
+    "workers",
+    "output_dir",
+    "tests",
+    "error",
+    "duration_ms",
+)
 ERROR_KEYS: tuple[str, ...] = ("status", "command", "error", "duration_ms")
 
 ResultDocument = dict[str, Any]
@@ -324,6 +337,48 @@ def inspect_document(  # ruff:ignore[too-many-arguments]
     }
 
 
+def suite_document(
+    tests: Sequence[dict[str, Any]],
+    *,
+    workers: int,
+    output_dir: str | None,
+) -> ResultDocument:
+    """Build the `execute_suite` result document.
+
+    Args:
+        tests: Per-test result entries in declaration order.
+        workers: Effective worker concurrency used for the run.
+        output_dir: Artifact output directory path, if configured.
+
+    Returns:
+        The suite result document.
+
+    """
+    passed: int = sum(1 for item in tests if item.get("status") == "passed")
+    failed: int = sum(1 for item in tests if item.get("status") == "failed")
+    skipped: int = sum(1 for item in tests if item.get("status") == "skipped")
+    total: int = len(tests)
+    error: dict[str, str] | None = None
+    if failed:
+        error = {
+            "code": "SUITE_FAILED",
+            "message": f"{failed} of {total} test(s) failed.",
+        }
+    return {
+        "status": STATUS_SUCCESS if failed == 0 else STATUS_ERROR,
+        "command": COMMAND_SUITE,
+        "total": total,
+        "passed": passed,
+        "failed": failed,
+        "skipped": skipped,
+        "workers": workers,
+        "output_dir": output_dir,
+        "tests": list(tests),
+        "error": error,
+        "duration_ms": None,
+    }
+
+
 def error_document(command: str, *, status: str, code: str, message: str) -> ResultDocument:
     """Build the error or guardrail-block document.
 
@@ -379,30 +434,39 @@ def run_with_output_boundary(
         document = error_document(command_name, status=STATUS_ERROR, code="EXIT", message=message)
         exit_code = e.exit_code
     except (Exception, KeyboardInterrupt) as e:  # ruff:ignore[blind-except] - every failure becomes one document
-        document, exit_code = _failure_document(command_name, e)
+        document, exit_code = failure_document(command_name, e)
 
     document["duration_ms"] = int((time.monotonic() - start) * 1000)
     if json_mode:
-        sys.stdout.write(json.dumps(_sanitize_json_value(document), default=str, allow_nan=False) + "\n")
+        sys.stdout.write(json.dumps(sanitize_json_value(document), default=str, allow_nan=False) + "\n")
         sys.stdout.flush()
     else:
         render_human(document)
     return exit_code
 
 
-def _sanitize_json_value(value: object) -> object:
+def sanitize_json_value(value: object) -> object:
+    """Convert non-finite floats recursively to strings so strict JSON serialization never fails.
+
+    Args:
+        value: Arbitrary Python object slated for JSON encoding.
+
+    Returns:
+        An RFC 8259-safe structure with `NaN`/`Infinity` floats stringified.
+
+    """
     if isinstance(value, float) and not math.isfinite(value):
         return str(value)
     if isinstance(value, dict):
-        return {k: _sanitize_json_value(v) for k, v in value.items()}
+        return {k: sanitize_json_value(v) for k, v in value.items()}
     if isinstance(value, list):
-        return [_sanitize_json_value(item) for item in value]
+        return [sanitize_json_value(item) for item in value]
     if isinstance(value, tuple):
-        return [_sanitize_json_value(item) for item in value]
+        return [sanitize_json_value(item) for item in value]
     return value
 
 
-def _failure_document(command_name: str, error: BaseException) -> tuple[ResultDocument, int]:
+def failure_document(command_name: str, error: BaseException) -> tuple[ResultDocument, int]:
     """Map a failure raised by a command body to its result document and exit code.
 
     Args:
@@ -463,6 +527,8 @@ def render_human(document: ResultDocument) -> None:
         _render_ping(out, document)
     elif command == COMMAND_INSPECT:
         _render_inspect(out, document)
+    elif command == COMMAND_SUITE:
+        _render_suite(out, document)
     else:
         _render_action(out, document)
 
@@ -512,7 +578,7 @@ def _render_action(out: Console, document: ResultDocument) -> None:
         out.print(str(document.get("output")))
     if document.get("result_json") is not None:
         out.print("--- result_json ---")
-        out.print(json.dumps(_sanitize_json_value(document.get("result_json")), indent=2, default=str, allow_nan=False))
+        out.print(json.dumps(sanitize_json_value(document.get("result_json")), indent=2, default=str, allow_nan=False))
     elif document.get("result_json_raw"):
         out.print("--- result_json (raw) ---")
         out.print(str(document.get("result_json_raw")))
@@ -570,3 +636,28 @@ def _render_inspect_action(out: Console, action: dict[str, Any]) -> None:
         if opts:
             flags.append(f"options={opts}")
         out.print(f"  - {param.get('name')} ({', '.join(flags)})")
+
+
+def _render_suite(out: Console, document: ResultDocument) -> None:
+    out.print(
+        f"Suite summary: {document.get('passed')} passed, {document.get('failed')} failed, "
+        f"{document.get('skipped')} skipped (total={document.get('total')}, "
+        f"workers={document.get('workers')}, duration={document.get('duration_ms')}ms)"
+    )
+    if document.get("output_dir"):
+        out.print(f"Artifacts: {document.get('output_dir')}")
+    tests: list[dict[str, Any]] = document.get("tests") or []
+    for item in tests:
+        status_tag: str = str(item.get("status") or "").upper()
+        target: str = (
+            f"{item.get('integration')} / {item.get('action')}"
+            if item.get("action")
+            else f"{item.get('integration')} (ping)"
+        )
+        out.print(
+            f"[{status_tag}] #{item.get('index')} {item.get('name')} "
+            f"({target}, {item.get('environment')}, {item.get('duration_ms')}ms)"
+        )
+        for assertion in item.get("assertions") or []:
+            if not assertion.get("passed"):
+                out.print(f"    FAIL {assertion.get('name')}: {assertion.get('message')}")
