@@ -70,10 +70,11 @@ class _UploadRecorder:
 
     calls: list[tuple[str, Any]] = dataclasses.field(default_factory=list)
     uploads: list[dict[str, Any]] = dataclasses.field(default_factory=list)
+    remote_identifier: str | None = None
 
     def get_integration_details(self, zip_path: Path, *, is_staging: bool = False) -> SingleJson:
         self.calls.append(("get_integration_details", is_staging))
-        return {"identifier": None}
+        return {"identifier": self.remote_identifier}
 
     def upload_integration(self, zip_path: Path, integration_id: str, *, is_staging: bool = False) -> SingleJson:
         with zipfile.ZipFile(zip_path) as archive:
@@ -490,3 +491,54 @@ def test_normalized_v2_package_uploads_as_v1_zip_to_chronicle_and_legacy_clients
         assert {DEF_FILE, ACTIONDEF_FILE, SCRIPT_FILE} <= names
         assert "metadata.json" not in names
     assert legacy_session.calls[1].json["integrationIdentifier"] == IDENTIFIER
+
+
+def test_keep_zip_never_writes_into_src_parent_dir_and_warns_on_write_error(
+    push_cli: _PushHarness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Outside a repo, `--src .` holding `export.zip` must not write `<Identifier>.zip` into `--src`.
+    empty_repo: Path = tmp_path / "no_repo"
+    empty_repo.mkdir()
+    monkeypatch.setattr("mp.core.config.get_marketplace_path", lambda: empty_repo)
+
+    parent: Path = tmp_path / "exports"
+    parent.mkdir()
+    zip_folder(make_v1_package(tmp_path / "raw"), parent / "export.zip")
+    before: dict[str, bytes] = snapshot(parent)
+    monkeypatch.chdir(parent)
+
+    args: tuple[str, ...] = ("push", "integration", IDENTIFIER, "--staging", "--built", "--src", ".", "--keep-zip")
+    first: Result = push_cli.invoke(*args)
+    assert first.exit_code == 0, first.output
+    assert snapshot(parent) == before
+    assert "inside --src" in " ".join(first.output.split())
+
+    # Repeating the exact same push must still succeed (no ambiguous second zip written into --src).
+    second: Result = push_cli.invoke(*args)
+    assert second.exit_code == 0, second.output
+    assert len(push_cli.client.uploads) == 2
+
+    # When keeping the zip fails AFTER upload succeeded, warn instead of failing the push.
+    other_cwd: Path = tmp_path / "elsewhere"
+    other_cwd.mkdir()
+    monkeypatch.chdir(other_cwd)
+
+    def _boom(_zip_path: Path, _dest: Path) -> Path:
+        err: str = "read-only filesystem"
+        raise PermissionError(err)
+
+    monkeypatch.setattr(built_package, "_keep_zip", _boom)
+    third: Result = push_cli.invoke(
+        "push", "integration", IDENTIFIER, "--staging", "--built", "--src", str(parent / "export.zip"), "--keep-zip"
+    )
+    assert third.exit_code == 0, third.output
+    assert "could not keep the upload zip" in " ".join(third.output.split())
+    assert len(push_cli.client.uploads) == 3
+
+
+def test_deploy_built_uses_remote_identifier_from_details(push_cli: _PushHarness, tmp_path: Path) -> None:
+    push_cli.client.remote_identifier = "RemoteIdentifier"
+    v1_dir: Path = make_v1_package(tmp_path / "pkg")
+    result: Result = push_cli.invoke("push", "integration", IDENTIFIER, "--staging", "--built", "--src", str(v1_dir))
+    assert result.exit_code == 0, result.output
+    assert push_cli.client.uploads[-1]["id"] == "RemoteIdentifier"

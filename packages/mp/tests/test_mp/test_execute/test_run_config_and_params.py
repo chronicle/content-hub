@@ -24,7 +24,6 @@ from typer.testing import CliRunner
 from mp.dev_env.errors import ParameterValidationError
 from mp.dev_env.models import RemoteActionParamDef
 from mp.execute.run_config import (
-    DEFAULT_TIMEOUT_SECONDS,
     EffectiveActionOptions,
     EffectivePingOptions,
     RunConfig,
@@ -79,7 +78,7 @@ def _action_capture_app(captured: dict[str, Any]) -> typer.Typer:
         case_id: Annotated[int | None, typer.Option("--case-id")] = None,
         alert_id: Annotated[str | None, typer.Option("--alert-id")] = None,
         instance: Annotated[str | None, typer.Option("--instance")] = None,
-        timeout: Annotated[int, typer.Option("--timeout")] = DEFAULT_TIMEOUT_SECONDS,
+        timeout: Annotated[int | None, typer.Option("--timeout")] = None,
         *,
         production: Annotated[bool, typer.Option("--production/--staging", "--prod")] = False,
         live_case: Annotated[bool, typer.Option("--live-case")] = False,
@@ -134,32 +133,25 @@ def test_run_config_loads_supported_fields_coerces_ids_and_rejects_unknown_or_ye
         parameters={"Threshold": 5, "Add Insights": True},
     )
 
-    invalid_documents: dict[str, str] = {
-        "list.yaml": "- case_id: 1\n",
-        "scalar.yaml": "just text\n",
-        "broken.yaml": "case_id: [1\n",
-        "unknown.yaml": "caseId: 104\n",
-        "yes.yaml": "yes: true\n",
-        "quoted_yes.yaml": '"yes": true\n',
-        "bad_value.yaml": "case_id: abc\n",
-        "no_push.yaml": "no_push: true\n",
-        "built.yaml": "built: true\n",
+    invalid_documents: dict[str, tuple[str, str]] = {
+        "list.yaml": ("- case_id: 1\n", "YAML mapping"),
+        "scalar.yaml": ("just text\n", "YAML mapping"),
+        "broken.yaml": ("case_id: [1\n", "expected ',' or ']'"),
+        "unknown.yaml": ("caseId: 104\n", "caseId"),
+        "yes.yaml": ("yes: true\n", "-y/--yes"),
+        "quoted_yes.yaml": ('"yes": true\n', "Extra inputs are not permitted"),
+        "bad_value.yaml": ("case_id: abc\n", "case_id"),
+        "no_push.yaml": ("no_push: true\n", "no_push"),
+        "built.yaml": ("built: true\n", "built"),
     }
-    for name, text in invalid_documents.items():
+    for name, (text, expected_fragment) in invalid_documents.items():
         with pytest.raises(ParameterValidationError) as error:
             load_run_config(_write(tmp_path, text, name))
-        assert name in error.value.message or "run-config" in error.value.message.casefold()
+        assert expected_fragment in error.value.message
 
     for name, text in {"empty.yaml": "", "comments.yaml": "# all keys are optional\n", "mapping.yaml": "{}\n"}.items():
         assert load_run_config(_write(tmp_path, text, name)) == RunConfig()
 
-    with pytest.raises(ParameterValidationError, match="caseId"):
-        load_run_config(tmp_path / "unknown.yaml")
-    for removed in ("no_push", "built"):
-        with pytest.raises(ParameterValidationError, match=removed):
-            load_run_config(tmp_path / f"{removed}.yaml")
-    with pytest.raises(ParameterValidationError, match="-y/--yes"):
-        load_run_config(tmp_path / "yes.yaml")
     with pytest.raises(ParameterValidationError, match="Could not read"):
         load_run_config(tmp_path / "missing.yaml")
 
@@ -198,7 +190,7 @@ def test_cli_flags_and_prod_alias_override_run_config_for_action_and_ping(tmp_pa
         case_id=None,
         alert_id=None,
         instance=None,
-        timeout=DEFAULT_TIMEOUT_SECONDS,
+        timeout=None,
         production=False,
         live_case=False,
         allow_real_case=False,

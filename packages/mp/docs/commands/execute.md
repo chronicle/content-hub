@@ -35,7 +35,7 @@ Resolves the deployed integration in Staging (or Production with `--production`)
 
 | Option | Shorthand | Description | Type | Default |
 | :--- | :--- | :--- | :--- | :--- |
-| `--run-config` | `-f` | YAML run settings. Only `instance` and `production` are used; other keys are ignored so one file serves both commands. | `Path` | `None` |
+| `--run-config` | `-f` | YAML run settings. Only `instance` and `production` are used; other recognized action settings are ignored (unknown keys are still rejected) so one file serves both commands. | `Path` | `None` |
 | `--instance` | | Integration instance display name or GUID. Auto-selected when exactly one configured instance exists. | `str` | `None` |
 | `--production`, `--prod` / `--staging` | | Target the Production copy instead of Staging (asks for confirmation). `--staging` overrides `production: true` in a run configuration. | `bool` | `False` |
 | `--yes` | `-y` | Skip confirmation prompts. Required for confirmations under `--json` or without a terminal. | `bool` | `False` |
@@ -103,7 +103,12 @@ parameters:
   Add Insights: true
 ```
 
-Parameter values are sent as strings: booleans become `true` / `false`, numbers use their decimal form, and lists are joined with commas. `DDL` values must be one of the action's options, and mandatory parameters must have a value.
+Parameter values are sent as strings: booleans become `true` / `false`, numbers use `str()` formatting, and lists are joined with commas. `DDL` values must be one of the action's options, and mandatory parameters must have a value.
+
+## Permissions
+
+- **Google Cloud Chronicle**: `roles/chronicle.admin` (or a custom role with Chronicle SOAR permissions covering integrations, integration instances, action definitions/test execution, cases, and manual actions; see [`mp login` IAM permissions](dev_env.md#minimum-api-permissions--iam-roles)).
+- **Legacy SOAR**: an Admin API key (or username/password) configured via `mp login`.
 
 ## Output and Exit Codes
 
@@ -140,7 +145,7 @@ A successful `mp execute action --json` document looks like this (`result_value`
 | Exit code | Meaning |
 | :--- | :--- |
 | `0` | The operation ran cleanly. A domain result such as `result_value: "false"` still exits `0`. |
-| `1` | Script crash (see `debug_output`; in IDE mode, `Traceback (most recent call last):` anywhere in `output` or `debug_output` counts as a crash, alongside the runner failure sentinels, even if the action caught the exception and returned a result),  failed connectivity test, API error or timeout (`API_ERROR`, `API_TIMEOUT`, `NETWORK_ERROR`), integration not installed or without a Staging copy, invalid parameter, missing or ambiguous instance, or no matching open case or alert. |
+| `1` | Script crash (see `debug_output`; in IDE mode, `Traceback (most recent call last):` anywhere in `output` or `debug_output` counts as a crash, alongside the runner failure sentinels, even if the action caught the exception and returned a result), failed connectivity test, API error or timeout (`API_ERROR`, `API_TIMEOUT`, `NETWORK_ERROR`), integration not installed or without a Staging copy, invalid parameter, missing or ambiguous instance, or no matching open case or alert. |
 | `2` | Invalid flags, for example `--alert-id` without `--live-case`, `--timeout` outside its range, a missing `INTEGRATION` or `ACTION` without `--list-cases`, or a deployment flag such as `--src` or `--built` (those belong to `mp push integration`). Nothing is written to stdout. |
 | `3` | Guardrail block: a non-`TEST` case without `--allow-real-case`, `--live-case` without `--production`, or a confirmation that was declined or needs `--yes`. |
 | `130` | Interrupted with Ctrl-C (`"status": "blocked"`, `INTERRUPTED`). |

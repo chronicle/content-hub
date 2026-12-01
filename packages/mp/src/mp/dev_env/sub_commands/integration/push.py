@@ -173,7 +173,7 @@ def deploy_integration(  # ruff:ignore[too-many-arguments]
     """
     local: LocalIntegration = resolve_local_integration(integration, src=src, custom=custom, built=built)
     if local.built:
-        return _deploy_built(local, client=client, is_staging=is_staging, keep_zip=keep_zip)
+        return _deploy_built(local, src=src, client=client, is_staging=is_staging, keep_zip=keep_zip)
 
     snapshot: _RuntimeConfigSnapshot = _RuntimeConfigSnapshot.capture()
     try:
@@ -199,14 +199,14 @@ def deploy_integration(  # ruff:ignore[too-many-arguments]
 
 
 def _deploy_built(
-    local: LocalIntegration, *, client: DevEnvClient, is_staging: bool, keep_zip: bool
+    local: LocalIntegration, *, src: Path | None, client: DevEnvClient, is_staging: bool, keep_zip: bool
 ) -> DeployedIntegration:
-    keep_zip_dest: Path | None = _keep_zip_destination(local) if keep_zip else None
+    keep_zip_dest: Path | None = _keep_zip_destination(local, src=src) if keep_zip else None
     with stage_built_package(local.path) as staged_dir:
         return deploy_built_integration(staged_dir, client=client, is_staging=is_staging, keep_zip_dest=keep_zip_dest)
 
 
-def _keep_zip_destination(local: LocalIntegration) -> Path | None:
+def _keep_zip_destination(local: LocalIntegration, *, src: Path | None = None) -> Path | None:
     """Pick where `--keep-zip` copies the uploaded package of an already-built integration.
 
     Inside a configured repository the copy goes to
@@ -217,22 +217,26 @@ def _keep_zip_destination(local: LocalIntegration) -> Path | None:
 
     Args:
         local: The resolved already-built integration.
+        src: The original `--src` path passed by the user, if any.
 
     Returns:
         The destination, or None when no safe destination exists.
 
     """
     dest: Path = _default_keep_zip_dir() / f"{local.identifier}{ZIP_SUFFIX}"
-    source: Path = local.path.resolve()
     target: Path = dest.resolve()
-    if source.is_dir() and target.is_relative_to(source):
-        logger.warning(
-            "Not keeping the upload zip: %s is inside --src %s, which is never modified.",
-            target,
-            source,
-            extra={"markup": False},
-        )
-        return None
+    protected_dirs: list[Path] = [local.path.resolve()]
+    if src is not None:
+        protected_dirs.append(src.resolve())
+    for source in protected_dirs:
+        if source.is_dir() and target.is_relative_to(source):
+            logger.warning(
+                "Not keeping the upload zip: %s is inside --src %s, which is never modified.",
+                target,
+                source,
+                extra={"markup": False},
+            )
+            return None
     return target
 
 

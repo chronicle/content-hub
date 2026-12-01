@@ -175,7 +175,7 @@ def test_chronicle_get_integration_instances_uses_staging_or_prod_id(
     ]
     calls = session.calls_to("GET", url)
     assert len(calls) == 2
-    assert all(call.timeout == models.LOOKUP_TIMEOUT for call in calls)
+    assert all(call.timeout == chronicle_api.DEFAULT_TIMEOUT for call in calls)
 
 
 def test_chronicle_list_and_get_deployed_action_fetches_script_and_params(monkeypatch: pytest.MonkeyPatch) -> None:

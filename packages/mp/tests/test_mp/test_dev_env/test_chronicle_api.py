@@ -579,11 +579,28 @@ def test_login_cli_gcp_with_custom_api_root_host(
     assert result.exit_code == 0
     saved: SingleJson = json.loads(cfg_file.read_text(encoding="utf-8"))
     assert saved["api_root"] == "https://custom-chronicle.example.com"
+    session.get.assert_called_once_with(
+        "https://custom-chronicle.example.com/v1/projects/my-proj/locations/europe/instances/iid-456/integrations",
+        params={"pageSize": 1},
+        timeout=chronicle_api.DEFAULT_TIMEOUT,
+    )
 
 
+@pytest.mark.parametrize(
+    "bad_api_root",
+    [
+        "not-a-valid-url",
+        "http://insecure-chronicle.example.com",
+        "https://user:secret@custom-chronicle.example.com",
+        "https://custom-chronicle.example.com/?x=1",
+        "https://custom-chronicle.example.com/#frag",
+        "https://custom-chronicle.example.com/v1alpha",
+    ],
+)
 def test_login_cli_gcp_rejects_invalid_api_root(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    bad_api_root: str,
 ) -> None:
     cfg_file: Path = tmp_path / ".mp_dev_env.json"
     monkeypatch.setattr(utils, "CONFIG_PATH", cfg_file)
@@ -598,12 +615,55 @@ def test_login_cli_gcp_rejects_invalid_api_root(
             "--instance",
             "iid-456",
             "--api-root",
-            "not-a-valid-url",
+            bad_api_root,
             "--no-verify",
         ],
     )
     assert result.exit_code == 1
+    assert "secret" not in result.output
     assert not cfg_file.exists()
+
+
+def test_login_cli_gcp_allows_localhost_http_and_drops_regional_default_host(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    cfg_file: Path = tmp_path / ".mp_dev_env.json"
+    monkeypatch.setattr(utils, "CONFIG_PATH", cfg_file)
+
+    local_result = runner.invoke(
+        login_app,
+        [
+            "--gcp",
+            "--project",
+            "my-proj",
+            "--location",
+            "us",
+            "--instance",
+            "iid-456",
+            "--api-root",
+            "http://localhost:8080/",
+            "--no-verify",
+        ],
+    )
+    assert local_result.exit_code == 0
+    assert json.loads(cfg_file.read_text(encoding="utf-8"))["api_root"] == "http://localhost:8080"
+
+    default_host_result = runner.invoke(
+        login_app,
+        [
+            "--gcp",
+            "--api-root",
+            "https://us-chronicle.googleapis.com/v1alpha/projects/my-proj/locations/us/instances/iid-456",
+            "--location",
+            "europe",
+            "--no-verify",
+        ],
+    )
+    assert default_host_result.exit_code == 0
+    saved: SingleJson = json.loads(cfg_file.read_text(encoding="utf-8"))
+    assert saved.get("api_root") is None
+    assert saved["location"] == "europe"
 
 
 def test_upload_integration_recovers_on_503_if_installed(

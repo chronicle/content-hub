@@ -217,17 +217,26 @@ def test_zip_packages_at_root_or_in_one_folder_stage_and_clean_up(
 
 @pytest.mark.parametrize(
     ("entry", "symlink"),
-    [("../evil.py", False), ("/abs/evil.py", False), ("ActionsScripts/../../evil.py", False), ("link.py", True)],
+    [
+        ("../evil.py", False),
+        ("/abs/evil.py", False),
+        (r"C:\evil.py", False),
+        ("ActionsScripts/../../evil.py", False),
+        ("link.py", True),
+    ],
 )
 def test_zip_slip_absolute_and_symlink_entries_are_rejected_before_extraction(
-    tmp_path: Path, entry: str, *, symlink: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entry: str, *, symlink: bool
 ) -> None:
     archive: Path = zip_with_entry(tmp_path / "evil.zip", entry, symlink=symlink)
+    stage_tmp: Path = tmp_path / "stage_tmp"
+    stage_tmp.mkdir()
+    monkeypatch.setattr("tempfile.tempdir", str(stage_tmp))
     with pytest.raises(BuildFailedError, match="unsafe archive entry"), built_package.stage_built_package(archive):
         pass
     with pytest.raises(BuildFailedError, match="unsafe archive entry"):
         built_package.inspect_built_package(archive)
-    assert not (tmp_path / "evil.py").exists()
+    assert list(stage_tmp.iterdir()) == []
 
     broken: Path = tmp_path / "broken.zip"
     broken.write_bytes(b"not a zip")
@@ -282,3 +291,70 @@ def test_push_resolution_auto_detects_built_src_and_requires_src_for_built(
     _copy_non_built(non_built_integration, only_source_parent)
     with pytest.raises(IntegrationNotFoundError, match="No already-built package"):
         local_resolution.resolve_local_integration(IDENTIFIER, src=only_source_parent, custom=False, built=True)
+
+
+def test_windows_backslash_zip_extracts_nested_scripts_and_caps_zip_bombs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # PowerShell Compress-Archive uses backslash separators inside zip entries.
+    win_zip: Path = tmp_path / "win_pkg.zip"
+    with zipfile.ZipFile(win_zip, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(DEF_FILE, json.dumps({"Identifier": IDENTIFIER, "DisplayName": DISPLAY_NAME}))
+        archive.writestr(r"ActionsDefinitions\Custom_Enrich.actiondef", json.dumps({"Name": ACTION_NAME}))
+        archive.writestr(r"ActionsScripts\Custom_Enrich.py", "print('ok')\n")
+
+    assert built_package.inspect_built_package(win_zip).identifier == IDENTIFIER
+    with built_package.stage_built_package(win_zip) as staged:
+        assert (staged / "ActionsScripts" / "Custom_Enrich.py").is_file()
+        assert (staged / "ActionsDefinitions" / "Custom_Enrich.actiondef").is_file()
+
+    # Uncompressed size cap rejects zip bombs before writing unbounded data.
+    monkeypatch.setattr(built_package, "MAX_ARCHIVE_UNCOMPRESSED_BYTES", 1024)
+    bomb_zip: Path = tmp_path / "bomb.zip"
+    with zipfile.ZipFile(bomb_zip, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(DEF_FILE, json.dumps({"Identifier": IDENTIFIER}))
+        archive.writestr("ActionsScripts/Big.py", "a" * 4096)
+    with (
+        pytest.raises(BuildFailedError, match="uncompressed size exceeds"),
+        built_package.stage_built_package(bomb_zip),
+    ):
+        pass
+
+    # Entry count cap rejects archives with too many entries.
+    monkeypatch.setattr(built_package, "MAX_ARCHIVE_ENTRIES", 2)
+    with pytest.raises(BuildFailedError, match="too many archive entries"), built_package.stage_built_package(win_zip):
+        pass
+
+
+def test_v2_ambiguous_top_level_json_and_resource_path_integration_stripping(tmp_path: Path) -> None:
+    ambiguous: Path = make_v2_package(tmp_path / "ambig")
+    orig: Path = ambiguous / f"{IDENTIFIER}.json"
+    alt_a: Path = ambiguous / "AAA_def.json"
+    alt_b: Path = ambiguous / "ZZZ_def.json"
+    alt_a.write_text(orig.read_text(encoding="utf-8"), encoding="utf-8")
+    alt_b.write_text(orig.read_text(encoding="utf-8"), encoding="utf-8")
+    orig.unlink()
+    with pytest.raises(BuildFailedError, match=r"multiple top-level \.json files"):
+        built_package.inspect_built_package(ambiguous)
+
+    # V2 Integration resource paths are stripped and item IsCustom defaults to integration Custom.
+    v2_dir: Path = make_v2_package(tmp_path / "res_path")
+    int_json: Path = v2_dir / f"{IDENTIFIER}.json"
+    int_data: dict[str, Any] = json.loads(int_json.read_text(encoding="utf-8"))
+    int_data["Custom"] = False
+    int_json.write_text(json.dumps(int_data), encoding="utf-8")
+
+    act_json: Path = v2_dir / "Actions" / "Custom_Enrich.json"
+    act_data: dict[str, Any] = json.loads(act_json.read_text(encoding="utf-8"))
+    act_data["Integration"] = f"projects/p/locations/us/instances/i/integrations/{IDENTIFIER}"
+    act_data.pop("Custom", None)
+    act_data.pop("IsCustom", None)
+    act_json.write_text(json.dumps(act_data), encoding="utf-8")
+
+    with built_package.stage_built_package(v2_dir) as staged:
+        def_data: dict[str, Any] = json.loads((staged / DEF_FILE).read_text(encoding="utf-8"))
+        assert def_data["IsCustom"] is False
+        assert "Custom" not in def_data
+        action_data: dict[str, Any] = _actiondef(staged)
+        assert action_data["IntegrationIdentifier"] == IDENTIFIER
+        assert action_data["IsCustom"] is False

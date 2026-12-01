@@ -45,7 +45,7 @@ import tempfile
 import zipfile
 import zlib
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 import mp.core.constants
 from mp.core.data_models.integrations.action.parameter import ActionParamType
@@ -54,7 +54,7 @@ from mp.dev_env.models import DeployedIntegration
 from mp.dev_env.param_types import from_legacy_param_type
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Iterable
+    from collections.abc import Callable, Generator, Iterable, Sequence
 
     from mp.core.custom_types import SingleJson
     from mp.dev_env.interfaces import DevEnvClient
@@ -101,6 +101,19 @@ STAGED_PACKAGE_NAME: str = "package"
 UPLOAD_ZIP_INFIX: str = ".upload"
 MAX_KEEP_ZIP_CANDIDATES: int = 100
 MAX_DEFINITION_BYTES: int = 10 * 1024 * 1024
+MAX_ARCHIVE_ENTRIES: int = 5000
+MAX_ARCHIVE_UNCOMPRESSED_BYTES: int = 256 * 1024 * 1024
+EXTRACT_CHUNK_BYTES: int = 64 * 1024
+_V2_DEFINITION_MARKERS: frozenset[str] = frozenset({
+    "Identifier",
+    "identifier",
+    "Parameters",
+    "parameters",
+    "DisplayName",
+    "displayName",
+    "PythonVersion",
+    "pythonVersion",
+})
 # Package identifiers become file names (`Integration-<Identifier>.def`), so path separators,
 # `..`, and control characters are rejected.
 SAFE_IDENTIFIER: re.Pattern[str] = re.compile(r"[A-Za-z0-9_.\- ]+")
@@ -150,6 +163,12 @@ class BuiltPackageInfo:
     display_name: str
 
 
+class _ItemNormalizer(Protocol):
+    def __call__(
+        self, raw: SingleJson, identifier: str, stem: str, /, *, default_custom: bool = True
+    ) -> SingleJson: ...
+
+
 @dataclasses.dataclass(frozen=True, slots=True)
 class _ItemFolder:
     """How one V2 item folder maps onto its V1 definition and script folders."""
@@ -159,7 +178,7 @@ class _ItemFolder:
     script_dir: str
     def_suffix: str
     script_suffix: str
-    normalizer: Callable[[SingleJson, str, str], SingleJson]
+    normalizer: _ItemNormalizer
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -334,7 +353,16 @@ def deploy_built_integration(
             msg: str = f"Upload failed for {identity.identifier}: {e}"
             raise UploadFailedError(msg) from e
         if keep_zip_dest is not None:
-            _keep_zip(zip_path, keep_zip_dest)
+            try:
+                _keep_zip(zip_path, keep_zip_dest)
+            except (BuildFailedError, OSError) as e:
+                logger.warning(
+                    "Integration %s was uploaded, but could not keep the upload zip at %s: %s",
+                    remote_identifier,
+                    keep_zip_dest,
+                    e,
+                    extra={"markup": False},
+                )
 
     logger.debug("Upload result: %s", result, extra={"markup": False})
     return DeployedIntegration(identifier=remote_identifier, is_staging=is_staging, built_dir=v1_dir)
@@ -504,16 +532,49 @@ def _integration_defs(files: Iterable[str]) -> list[str]:
     return sorted(name for name in files if fnmatch.fnmatchcase(name, INTEGRATION_DEF_GLOB))
 
 
-def _v2_definition_name(files: Iterable[str]) -> str | None:
-    # A top-level `.json` file that is neither `metadata.json` nor release notes.
+def _v2_definition_candidates(files: Iterable[str]) -> list[str]:
     candidates: list[str] = [
         name
         for name in sorted(files)
         if name.endswith(JSON_SUFFIX) and name.casefold() not in NON_DEFINITION_JSON_FILES
     ]
     preferred: list[str] = [name for name in candidates if name.startswith(INTEGRATION_PREFIX)]
-    ordered: list[str] = preferred or candidates
+    return preferred or candidates
+
+
+def _v2_definition_name(files: Iterable[str]) -> str | None:
+    ordered: list[str] = _v2_definition_candidates(files)
     return ordered[0] if ordered else None
+
+
+def _select_v2_definition(
+    candidates: Sequence[str],
+    read_object: Callable[[str], SingleJson | None],
+    label: str,
+) -> tuple[str, SingleJson]:
+    if not candidates:
+        msg: str = f"The V2 export {label} has no top-level integration definition .json file."
+        raise IntegrationNotFoundError(msg)
+    if len(candidates) == 1:
+        name: str = candidates[0]
+        data: SingleJson | None = read_object(name)
+        if data is None:
+            msg = f"Could not read V2 integration definition {name} in {label}."
+            raise BuildFailedError(msg)
+        return name, data
+    matched: list[tuple[str, SingleJson]] = []
+    for name in candidates:
+        obj: SingleJson | None = read_object(name)
+        if obj is not None and any(key in obj for key in _V2_DEFINITION_MARKERS):
+            matched.append((name, obj))
+    if len(matched) == 1:
+        return matched[0]
+    names: str = ", ".join(name for name, _ in matched) if matched else ", ".join(candidates)
+    msg = (
+        f"The V2 export {label} has multiple top-level .json files and cannot tell which is the integration "
+        f"definition: {names}."
+    )
+    raise BuildFailedError(msg)
 
 
 def _dir_export_version(metadata: Path) -> int | None:
@@ -538,10 +599,17 @@ def _parse_export_version(text: str) -> int | None:
 
 
 def _v2_definition_file_or_raise(path: Path, label: str) -> Path:
-    name: str | None = _v2_definition_name(child.name for child in path.iterdir() if child.is_file())
-    if name is None:
-        msg: str = f"The V2 export {label} has no top-level integration definition .json file."
-        raise IntegrationNotFoundError(msg)
+    candidates: list[str] = _v2_definition_candidates(child.name for child in path.iterdir() if child.is_file())
+
+    def _read_optional(name: str) -> SingleJson | None:
+        try:
+            return _read_json_object(path / name)
+        except BuildFailedError:
+            if len(candidates) == 1:
+                raise
+            return None
+
+    name, _ = _select_v2_definition(candidates, _read_optional, label)
     return path / name
 
 
@@ -650,11 +718,17 @@ def _inspect_zip(zip_path: Path) -> BuiltPackageInfo:
             )
             return _v1_identity(data, PurePosixPath(definitions[0]).stem, zip_path.name)
         if package_format == PACKAGE_V2:
-            name: str | None = _v2_definition_name(top.files)
-            if name is None:
-                msg = f"The V2 export {zip_path.name} has no top-level integration definition .json file."
-                raise IntegrationNotFoundError(msg)
-            raw: SingleJson = _parse_json_object(_read_zip_text(archive, files[name], zip_path), name)
+            candidates: list[str] = _v2_definition_candidates(top.files)
+
+            def _read_zip_optional(name: str) -> SingleJson | None:
+                try:
+                    return _parse_json_object(_read_zip_text(archive, files[name], zip_path), name)
+                except BuildFailedError:
+                    if len(candidates) == 1:
+                        raise
+                    return None
+
+            name, raw = _select_v2_definition(candidates, _read_zip_optional, zip_path.name)
             return _v2_identity(raw, PurePosixPath(name).stem, zip_path.name)
     raise IntegrationNotFoundError(_not_built_message(zip_path))
 
@@ -687,8 +761,8 @@ def _zip_package_files(members: Iterable[zipfile.ZipInfo]) -> dict[str, zipfile.
 
 
 def _entry_name(name: str) -> str:
-    # `ZipFile.extract` drops empty and `.` components; `..` was already rejected.
-    return "/".join(part for part in name.split("/") if part not in {"", "."})
+    # Normalize Windows separators and drop empty / `.` components (`..` is already rejected).
+    return "/".join(part for part in name.replace("\\", "/").split("/") if part not in {"", "."})
 
 
 def _is_v2_action_entry(name: str) -> bool:
@@ -720,7 +794,9 @@ def _extract_package_zip(zip_path: Path, dest: Path) -> Path:
     """Safely extract a package `.zip` and return its package root.
 
     Every entry is checked before anything is written: absolute paths, `..`
-    components, symlinks, and entries resolving outside `dest` are rejected.
+    components, symlinks, control characters, and archives exceeding the entry
+    count or uncompressed size caps are rejected. Windows backslash separators
+    are normalized to POSIX paths so archives built on Windows extract cleanly.
     When everything sits in one top-level folder (ignoring `__MACOSX`), that
     folder is the package root.
 
@@ -731,23 +807,57 @@ def _extract_package_zip(zip_path: Path, dest: Path) -> Path:
     Returns:
         The package root inside `dest`.
 
+    Raises:
+        BuildFailedError: If the archive is corrupt, unsafe, or exceeds size or
+            entry limits.
+
     """
     dest.mkdir(parents=True, exist_ok=True)
     root: Path = dest.resolve()
     with _as_build_failure(zip_path.name), zipfile.ZipFile(zip_path) as archive:
         members: list[zipfile.ZipInfo] = archive.infolist()
+        if len(members) > MAX_ARCHIVE_ENTRIES:
+            msg: str = f"Refusing to extract {zip_path.name}: too many archive entries (max {MAX_ARCHIVE_ENTRIES})."
+            raise BuildFailedError(msg)
+        declared_total: int = 0
         for member in members:
             _check_archive_member(member, root, zip_path)
-        archive.extractall(root, members=[m for m in members if not _is_ignored_entry(m.filename)])
+            declared_total += member.file_size
+        if declared_total > MAX_ARCHIVE_UNCOMPRESSED_BYTES:
+            limit_mb: int = MAX_ARCHIVE_UNCOMPRESSED_BYTES // (1024 * 1024)
+            msg = f"Refusing to extract {zip_path.name}: uncompressed size exceeds {limit_mb} MiB."
+            raise BuildFailedError(msg)
+        written_total: int = 0
+        for member in members:
+            normalized: str = _entry_name(member.filename)
+            if not normalized or _is_ignored_entry(normalized):
+                continue
+            target: Path = (root / PurePosixPath(normalized)).resolve()
+            if not target.is_relative_to(root):
+                msg = f"Refusing to extract {zip_path.name}: unsafe archive entry {member.filename!r}."
+                raise BuildFailedError(msg)
+            if member.is_dir() or member.filename.endswith(("/", "\\")):
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with archive.open(member) as src_handle, target.open("wb") as dst_handle:
+                while chunk := src_handle.read(EXTRACT_CHUNK_BYTES):
+                    written_total += len(chunk)
+                    if written_total > MAX_ARCHIVE_UNCOMPRESSED_BYTES:
+                        limit_mb = MAX_ARCHIVE_UNCOMPRESSED_BYTES // (1024 * 1024)
+                        msg = f"Refusing to extract {zip_path.name}: uncompressed size exceeds {limit_mb} MiB."
+                        raise BuildFailedError(msg)
+                    dst_handle.write(chunk)
     return _unwrap_single_folder(root)
 
 
 def _check_archive_member(member: zipfile.ZipInfo, root: Path | None, zip_path: Path) -> None:
     name: str = member.filename
-    parts: tuple[str, ...] = PurePosixPath(name.replace("\\", "/")).parts
-    is_absolute: bool = PurePosixPath(name).is_absolute() or bool(PureWindowsPath(name).drive)
+    posix_name: str = name.replace("\\", "/")
+    parts: tuple[str, ...] = PurePosixPath(posix_name).parts
+    is_absolute: bool = PurePosixPath(posix_name).is_absolute() or bool(PureWindowsPath(name).drive)
     is_symlink: bool = stat.S_ISLNK(member.external_attr >> 16)
-    escapes: bool = root is not None and not (root / name).resolve().is_relative_to(root)
+    escapes: bool = root is not None and not (root / PurePosixPath(posix_name)).resolve().is_relative_to(root)
     has_control: bool = any(not char.isprintable() for char in name)
     if is_absolute or ".." in parts or is_symlink or escapes or has_control:
         msg: str = (
@@ -775,10 +885,12 @@ def _normalize_v2_to_v1(source: Path, dest: Path, label: str) -> None:
     definition_path: Path = _v2_definition_file_or_raise(source, label)
     raw: SingleJson = _read_json_object(definition_path)
     identity: BuiltPackageInfo = _v2_identity(raw, definition_path.stem, label)
+    v1_def: SingleJson = _v2_integration_to_v1(raw, identity)
+    integration_is_custom: bool = bool(v1_def["IsCustom"])
     dest.mkdir(parents=True)
     _write_json(
         dest / mp.core.constants.INTEGRATION_DEF_FILE.format(identity.identifier),
-        _v2_integration_to_v1(raw, identity),
+        v1_def,
     )
 
     item_folders: dict[str, _ItemFolder] = {folder.v2_dir: folder for folder in _ITEM_FOLDERS}
@@ -786,14 +898,18 @@ def _normalize_v2_to_v1(source: Path, dest: Path, label: str) -> None:
         if child == definition_path or child.name.casefold() == METADATA_FILE or child.name in IGNORED_ARCHIVE_ENTRIES:
             continue
         if child.is_dir() and child.name in item_folders:
-            _normalize_item_folder(child, dest, item_folders[child.name], identity.identifier)
+            _normalize_item_folder(
+                child, dest, item_folders[child.name], identity.identifier, default_custom=integration_is_custom
+            )
         elif child.is_dir():
             shutil.copytree(child, dest / child.name)
         else:
             shutil.copy2(child, dest / child.name)
 
 
-def _normalize_item_folder(source: Path, dest: Path, folder: _ItemFolder, identifier: str) -> None:
+def _normalize_item_folder(
+    source: Path, dest: Path, folder: _ItemFolder, identifier: str, *, default_custom: bool = True
+) -> None:
     def_dir: Path = dest / folder.def_dir
     script_dir: Path = dest / folder.script_dir
     def_dir.mkdir(parents=True, exist_ok=True)
@@ -803,7 +919,7 @@ def _normalize_item_folder(source: Path, dest: Path, folder: _ItemFolder, identi
             continue
         if item.suffix == JSON_SUFFIX:
             data: SingleJson = _read_json_object(item)
-            normalized: SingleJson = folder.normalizer(data, identifier, item.stem)
+            normalized: SingleJson = folder.normalizer(data, identifier, item.stem, default_custom=default_custom)
             _write_json(def_dir / f"{item.stem}{folder.def_suffix}", normalized)
             inline_script: object = data.get("Script")
             script: Path = script_dir / f"{item.stem}{folder.script_suffix}"
@@ -817,7 +933,7 @@ def _v2_integration_to_v1(raw: SingleJson, identity: BuiltPackageInfo) -> Single
     definition: SingleJson = {
         key: value
         for key, value in raw.items()
-        if key not in {"Parameters", "parameters", "Name", "name", "identifier", "displayName"}
+        if key not in {"Parameters", "parameters", "Name", "name", "identifier", "displayName", "Custom", "custom"}
     }
     svg: object = _first(raw, "SvgImage", "SVGImage", "SvgIcon", "svgIcon")
     definition.update({
@@ -866,7 +982,12 @@ def _v2_integration_property(prop: SingleJson, identifier: str) -> SingleJson:
     }
 
 
-def _v2_action_to_v1(raw: SingleJson, identifier: str, stem: str) -> SingleJson:
+def _v2_item_integration(raw: SingleJson, fallback: str) -> str:
+    value: str = _text(_first(raw, "Integration", "IntegrationIdentifier", "identifier"))
+    return value if value and not value.startswith(RESOURCE_NAME_PREFIX) else fallback
+
+
+def _v2_action_to_v1(raw: SingleJson, identifier: str, stem: str, *, default_custom: bool = True) -> SingleJson:
     action: SingleJson = _without(
         raw,
         "DisplayName",
@@ -884,9 +1005,9 @@ def _v2_action_to_v1(raw: SingleJson, identifier: str, stem: str) -> SingleJson:
         "IsAsync": _as_bool(_first(raw, "Async", "IsAsync", "async"), default=False),
         "ScriptResultName": _text(_first(raw, "ScriptResultName", "scriptResultName")) or DEFAULT_SCRIPT_RESULT_NAME,
         "Creator": _text(_first(raw, "Author", "Creator", "author")) or DEFAULT_CREATOR,
-        "IsCustom": _as_bool(_first(raw, "Custom", "IsCustom", "custom"), default=True),
+        "IsCustom": _as_bool(_first(raw, "Custom", "IsCustom", "custom"), default=default_custom),
         "IsEnabled": _as_bool(_first(raw, "Enabled", "IsEnabled", "enabled"), default=True),
-        "IntegrationIdentifier": _text(_first(raw, "Integration", "IntegrationIdentifier", "identifier")) or identifier,
+        "IntegrationIdentifier": _v2_item_integration(raw, identifier),
         "DynamicResultsMetadata": [
             _v2_dynamic_result(result) if isinstance(result, dict) else result
             for result in _as_list(_first(raw, "DynamicResults", "DynamicResultsMetadata"))
@@ -935,8 +1056,8 @@ def _v2_action_parameter(param: SingleJson) -> SingleJson:
     }
 
 
-def _v2_connector_to_v1(raw: SingleJson, identifier: str, stem: str) -> SingleJson:
-    connector: SingleJson = _v2_common_item(raw, identifier, stem)
+def _v2_connector_to_v1(raw: SingleJson, identifier: str, stem: str, *, default_custom: bool = True) -> SingleJson:
+    connector: SingleJson = _v2_common_item(raw, identifier, stem, default_custom=default_custom)
     connector.update({
         "IsConnectorRulesSupported": _as_bool(
             _first(raw, "ConnectorRulesSupported", "IsConnectorRulesSupported"), default=False
@@ -966,8 +1087,8 @@ def _v2_connector_parameter(param: SingleJson) -> SingleJson:
     return parameter
 
 
-def _v2_job_to_v1(raw: SingleJson, identifier: str, stem: str) -> SingleJson:
-    job: SingleJson = _v2_common_item(raw, identifier, stem)
+def _v2_job_to_v1(raw: SingleJson, identifier: str, stem: str, *, default_custom: bool = True) -> SingleJson:
+    job: SingleJson = _v2_common_item(raw, identifier, stem, default_custom=default_custom)
     job.update({
         "RunIntervalInSeconds": raw.get("RunIntervalInSeconds") or DEFAULT_JOB_INTERVAL_SECONDS,
         "Parameters": [_v2_script_parameter(p) for p in _as_list(raw.get("Parameters")) if isinstance(p, dict)],
@@ -975,22 +1096,23 @@ def _v2_job_to_v1(raw: SingleJson, identifier: str, stem: str) -> SingleJson:
     return job
 
 
-def _v2_widget_to_v1(raw: SingleJson, _identifier: str, stem: str) -> SingleJson:
+def _v2_widget_to_v1(raw: SingleJson, _identifier: str, stem: str, *, default_custom: bool = True) -> SingleJson:
+    _ = default_custom
     widget: SingleJson = dict(raw)
     widget["Title"] = _text(_first(raw, "Title", "DisplayName")) or _v2_item_name(raw, stem)
     widget["Description"] = _text(raw.get("Description"))
     return widget
 
 
-def _v2_common_item(raw: SingleJson, identifier: str, stem: str) -> SingleJson:
+def _v2_common_item(raw: SingleJson, identifier: str, stem: str, *, default_custom: bool = True) -> SingleJson:
     item: SingleJson = _without(raw, "DisplayName", "displayName", "Author", "Custom", "Enabled")
     item.update({
         "Name": _v2_item_name(raw, stem),
         "Description": _text(raw.get("Description")),
         "Creator": _text(_first(raw, "Author", "Creator")) or DEFAULT_CREATOR,
-        "IsCustom": _as_bool(_first(raw, "Custom", "IsCustom"), default=True),
+        "IsCustom": _as_bool(_first(raw, "Custom", "IsCustom"), default=default_custom),
         "IsEnabled": _as_bool(_first(raw, "Enabled", "IsEnabled"), default=True),
-        "Integration": _text(raw.get("Integration")) or identifier,
+        "Integration": _v2_item_integration(raw, identifier),
         "Version": _as_float(raw.get("Version")),
     })
     return item

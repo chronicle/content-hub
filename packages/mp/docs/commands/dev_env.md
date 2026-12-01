@@ -40,6 +40,8 @@ When creating a Service Account for `mp`, assign the following:
     * `chronicle.legacyPlaybooks.get`, `chronicle.legacyPlaybooks.list`
     * `chronicle.legacyPlaybooks.import` *(Push / Upload)*
     * `chronicle.legacyPlaybooks.export` *(Pull / Download)*
+  * **In-Platform Execution (`mp execute`):**
+    * `roles/chronicle.admin` covers all `mp execute` endpoints (integrations, integration instances and `executeTest`, action definitions and `executeTest`, cases `list`/`get`, and legacy manual actions `executeManualAction`/`getActionResultById`).
 * **OAuth Scope:**
   * `https://www.googleapis.com/auth/cloud-platform`
 

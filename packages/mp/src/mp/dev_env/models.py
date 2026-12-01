@@ -248,6 +248,11 @@ def has_ide_execution_failure_sentinel(output: str | None, debug_output: str | N
     return any(sentinel in combined for sentinel in IDE_FAILURE_SENTINELS)
 
 
+def _reject_non_finite_json(token: str) -> object:
+    msg: str = f"Non-finite JSON constant {token!r} is not valid JSON."
+    raise ValueError(msg)
+
+
 def parse_result_json(raw: object) -> tuple[Any, str | None]:
     """Parse a `resultJson`-style value defensively.
 
@@ -267,8 +272,8 @@ def parse_result_json(raw: object) -> tuple[Any, str | None]:
     if not raw.strip():
         return None, None
     try:
-        return json.loads(raw), None
-    except json.JSONDecodeError:
+        return json.loads(raw, parse_constant=_reject_non_finite_json), None
+    except (json.JSONDecodeError, ValueError):
         return None, raw
 
 
@@ -361,6 +366,10 @@ def wait_for_live_action(
     next_heartbeat: float = started + POLL_HEARTBEAT_INTERVAL_SECONDS
     consecutive_errors: int = 0
     while snapshot.status in ACTION_STATUS_PENDING:
+        result_id: str = snapshot.result_id or initial.result_id
+        if not result_id:
+            msg: str = f"Platform returned pending status {snapshot.status!r} without a result ID to poll."
+            raise ApiRequestError(msg)
         remaining: float = deadline - time.monotonic()
         if remaining <= 0:
             return snapshot, True
@@ -370,7 +379,7 @@ def wait_for_live_action(
             delay = min(poll_interval_seconds * 2 ** (consecutive_errors - 1), MAX_POLL_RETRY_BACKOFF_SECONDS)
         time.sleep(max(0.0, min(delay, remaining)))
         try:
-            snapshot = fetch(snapshot.result_id or initial.result_id, poll_http_timeout(deadline - time.monotonic()))
+            snapshot = fetch(result_id, poll_http_timeout(deadline - time.monotonic()))
         except (ApiRequestError, requests.RequestException) as e:
             consecutive_errors += 1
             if not is_transient_poll_error(e) or consecutive_errors > MAX_CONSECUTIVE_POLL_ERRORS:

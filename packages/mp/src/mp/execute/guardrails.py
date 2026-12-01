@@ -57,6 +57,9 @@ def validate_flag_combinations(
     if alert_id is not None and not live_case:
         msg: str = "--alert-id is only valid together with --live-case."
         raise typer.BadParameter(msg)
+    if alert_id is not None and not alert_id.strip():
+        msg = "--alert-id must not be empty."
+        raise typer.BadParameter(msg)
     max_timeout: int = MAX_LIVE_CASE_TIMEOUT_SECONDS if live_case else MAX_IDE_TIMEOUT_SECONDS
     if timeout is not None and not MIN_TIMEOUT_SECONDS <= timeout <= max_timeout:
         scope: str = (

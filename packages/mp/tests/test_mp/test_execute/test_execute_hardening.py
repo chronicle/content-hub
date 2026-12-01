@@ -16,13 +16,15 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import TYPE_CHECKING, Any
 
 import pytest
+import typer
 
-from mp.dev_env.errors import IntegrationNotFoundError, ParameterValidationError
-from mp.dev_env.models import InstalledIntegrationInfo
+from mp.dev_env.errors import ApiRequestError, GuardrailBlockedError, IntegrationNotFoundError, ParameterValidationError
+from mp.dev_env.models import InstalledIntegrationInfo, LiveActionSnapshot, parse_result_json, wait_for_live_action
 from mp.execute import display, guardrails, resolution
 from mp.execute.run_config import (
     DEFAULT_ASYNC_LIVE_TIMEOUT_SECONDS,
@@ -153,3 +155,88 @@ def test_display_hides_missing_result_value_and_aligns_case_environments(capsys:
     title_columns: list[int] = [line.rindex(title) for line, title in zip(lines, ("TITLE", "A", "B"), strict=True)]
     assert len(set(title_columns)) == 1
     assert lines[1].index("Default Environment") == lines[2].index("Lab") == lines[0].index("ENVIRONMENT")
+
+
+def test_display_disables_rich_emoji_and_emits_strict_json_on_non_finite_floats(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    doc: dict[str, Any] = {
+        "status": "error",
+        "command": display.COMMAND_ACTION,
+        "action": "Ping",
+        "integration": "VirusTotal",
+        "environment": "staging",
+        "engine": "ide",
+        "case_id": 104,
+        "result_name": "is_success",
+        "result_value": "ok:x:done",
+        "output": "host:cd:dvd a:b:c",
+        "debug_output": "trace:x:end",
+        "error": {"code": "ACTION_FAILED", "message": "failed:x:here"},
+    }
+    display.render_human(doc)
+    captured = capsys.readouterr()
+    assert "ok:x:done" in captured.out
+    assert "host:cd:dvd a:b:c" in captured.out
+    assert "trace:x:end" in captured.out
+    assert "failed:x:here" in captured.err
+
+    # parse_result_json rejects non-finite constants into raw fallback.
+    parsed, raw = parse_result_json('{"v": NaN}')
+    assert parsed is None
+    assert raw == '{"v": NaN}'
+
+    # run_with_output_boundary sanitizes already-decoded non-finite floats so stdout is strict RFC 8259 JSON.
+    exit_code: int = display.run_with_output_boundary(
+        display.COMMAND_ACTION,
+        json_mode=True,
+        fn=lambda: ({"status": "success", "command": display.COMMAND_ACTION, "result_json": {"v": float("nan")}}, 0),
+    )
+    assert exit_code == 0
+    stdout: str = capsys.readouterr().out
+    assert "NaN" not in stdout
+    loaded: dict[str, Any] = json.loads(stdout)
+    assert loaded["result_json"] == {"v": "nan"}
+
+
+def test_empty_alert_id_missing_poll_id_and_tty_confirmation_edge_cases(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(typer.BadParameter, match="--alert-id must not be empty"):
+        guardrails.validate_flag_combinations(production=True, live_case=True, alert_id="   ", timeout=180)
+
+    # Pending manual action without a result_id fails fast instead of polling empty resultIdStr.
+    with pytest.raises(ApiRequestError, match="without a result ID"):
+        wait_for_live_action(
+            LiveActionSnapshot(status="ASYNC_PENDING", result_id=""),
+            lambda _rid, _timeout: LiveActionSnapshot(status="COMPLETED"),
+            timeout_seconds=60,
+            poll_interval_seconds=1,
+        )
+
+    # Accepted TTY prompt succeeds without raising; typer.Abort maps to ABORTED with exit 3.
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("typer.confirm", lambda *_args, **_kwargs: True)
+    guardrails.require_confirmation("Run on Production?", yes=False, json_mode=False)
+
+    def _raise_abort(*_args: object, **_kwargs: object) -> bool:
+        raise typer.Abort
+
+    monkeypatch.setattr("typer.confirm", _raise_abort)
+    abort_rc: int = display.run_with_output_boundary(
+        display.COMMAND_PING,
+        json_mode=True,
+        fn=lambda: (
+            guardrails.require_confirmation("Run on Production?", yes=False, json_mode=False) or {},
+            0,
+        ),
+    )
+    assert abort_rc == 3
+    abort_doc: dict[str, Any] = json.loads(capsys.readouterr().out)
+    assert abort_doc["status"] == "blocked"
+    assert abort_doc["error"]["code"] == "ABORTED"
+
+    # Non-TTY without -y raises GuardrailBlockedError even when allow_real_case came from YAML.
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    with pytest.raises(GuardrailBlockedError, match="re-run with -y/--yes"):
+        guardrails.require_confirmation("Run against EXTERNAL case?", yes=False, json_mode=False)

@@ -28,7 +28,7 @@ INTEGRATION_HELP: str = (
 )
 PRODUCTION_HELP: str = "Target Production instead of Staging (asks to confirm; --staging overrides a run-config)."
 YES_HELP: str = "Skip confirmation prompts. Required for confirmations under --json."
-JSON_HELP: str = "Write exactly one JSON document to stdout; logs go to stderr."
+JSON_HELP: str = "Write one JSON document to stdout (empty on exit-2 usage errors); logs go to stderr."
 
 
 @track_command

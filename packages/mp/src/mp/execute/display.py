@@ -15,14 +15,16 @@
 """Result documents and markup-safe output for `mp execute`.
 
 With `--json`, every success, error, and guardrail block writes exactly one JSON
-document to stdout. In human mode, script output is printed with Rich markup
-disabled, so text such as `[Errno 2]` or `[/tmp/x.py]` is shown verbatim.
+document to stdout. In human mode, script output is printed with Rich markup and
+emoji substitution disabled, so text such as `[Errno 2]` or `host:cd:dvd` is
+shown verbatim.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import math
 import sys
 import time
 from typing import TYPE_CHECKING, Any
@@ -297,11 +299,23 @@ def run_with_output_boundary(
 
     document["duration_ms"] = int((time.monotonic() - start) * 1000)
     if json_mode:
-        sys.stdout.write(json.dumps(document, default=str) + "\n")
+        sys.stdout.write(json.dumps(_sanitize_json_value(document), default=str, allow_nan=False) + "\n")
         sys.stdout.flush()
     else:
         render_human(document)
     return exit_code
+
+
+def _sanitize_json_value(value: object) -> object:
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if isinstance(value, dict):
+        return {k: _sanitize_json_value(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_sanitize_json_value(item) for item in value]
+    if isinstance(value, tuple):
+        return [_sanitize_json_value(item) for item in value]
+    return value
 
 
 def _failure_document(command_name: str, error: BaseException) -> tuple[ResultDocument, int]:
@@ -346,14 +360,14 @@ def _request_error_code(error: requests.RequestException) -> str:
 
 
 def render_human(document: ResultDocument) -> None:
-    """Print a result document for people, with Rich markup disabled.
+    """Print a result document for people, with Rich markup and emoji disabled.
 
     Args:
         document: The result document.
 
     """
-    out: Console = Console(markup=False, highlight=False, soft_wrap=True)
-    err: Console = Console(stderr=True, markup=False, highlight=False, soft_wrap=True)
+    out: Console = Console(markup=False, emoji=False, highlight=False, soft_wrap=True)
+    err: Console = Console(stderr=True, markup=False, emoji=False, highlight=False, soft_wrap=True)
     command: str = str(document.get("command"))
     if set(document) == set(ERROR_KEYS):
         _render_error(err, document)
@@ -412,7 +426,7 @@ def _render_action(out: Console, document: ResultDocument) -> None:
         out.print(str(document.get("output")))
     if document.get("result_json") is not None:
         out.print("--- result_json ---")
-        out.print(json.dumps(document.get("result_json"), indent=2, default=str))
+        out.print(json.dumps(_sanitize_json_value(document.get("result_json")), indent=2, default=str, allow_nan=False))
     elif document.get("result_json_raw"):
         out.print("--- result_json (raw) ---")
         out.print(str(document.get("result_json_raw")))

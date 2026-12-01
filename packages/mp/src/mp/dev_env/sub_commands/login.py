@@ -41,6 +41,11 @@ CHRONICLE_API_ROOT_RE: re.Pattern[str] = re.compile(
     r"instances/(?P<instance>[^/]+)",
     re.IGNORECASE,
 )
+DEFAULT_CHRONICLE_BASE_URL_RE: re.Pattern[str] = re.compile(
+    r"^https://[a-z0-9-]+-chronicle\.googleapis\.com$",
+    re.IGNORECASE,
+)
+LOCALHOST_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
 def parse_chronicle_api_root(
@@ -81,7 +86,9 @@ def _normalize_chronicle_base_url(
         the default regional host.
 
     Raises:
-        typer.Exit: If the supplied URL is missing a valid HTTP(S) scheme or host.
+        typer.Exit: If the supplied URL is missing a valid HTTPS scheme/host,
+            contains credentials/query/fragment/extra path, or uses plain HTTP
+            for a non-localhost host.
 
     """
     if not api_root:
@@ -90,11 +97,25 @@ def _normalize_chronicle_base_url(
     candidate: str = match.group("base_url") if match else api_root.strip()
     candidate = candidate.rstrip("/")
     parsed = urlsplit(candidate)
-    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
-        logger.error("Invalid Chronicle --api-root URL: %s", api_root)
+    scheme: str = parsed.scheme.lower()
+    host: str = (parsed.hostname or "").lower()
+    if parsed.username is not None or parsed.password is not None:
+        logger.error("Invalid Chronicle --api-root URL: user credentials in URL are not allowed.")
+        raise typer.Exit(1)
+    if scheme not in {"http", "https"} or not parsed.netloc or not host:
+        logger.error("Invalid Chronicle --api-root URL: expected an https://<host> URL.")
+        raise typer.Exit(1)
+    if scheme == "http" and host not in LOCALHOST_HOSTS:
+        logger.error("Invalid Chronicle --api-root URL: plain http:// is only allowed for localhost.")
+        raise typer.Exit(1)
+    if parsed.query or parsed.fragment or parsed.path:
+        logger.error(
+            "Invalid Chronicle --api-root URL: pass only https://<host> or a full "
+            "/v1/projects/.../locations/.../instances/... URL without query, fragment, or extra path."
+        )
         raise typer.Exit(1)
     default_base_url: str = f"https://{location.lower()}-chronicle.googleapis.com"
-    if candidate.lower() == default_base_url:
+    if candidate.lower() == default_base_url or DEFAULT_CHRONICLE_BASE_URL_RE.fullmatch(candidate):
         return None
     return candidate
 
