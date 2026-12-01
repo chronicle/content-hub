@@ -47,7 +47,7 @@ For full setup details, see the [Installation Guide](docs/installation.md).
 - **Build and Package**: Compile non-built YAML and Python source into deployable SOAR artifacts (`build`), deconstruct built packages back to source (`build ... --deconstruct`), or generate SOAR-importable ZIP archives (`pack`).
 - **Quality Assurance**: Format Python code (`format`), run `ruff` linting and `ty` static type checks (`check`), validate repository schemas and release hygiene (`validate`), and execute per-integration `pytest` suites (`test`).
 - **Environment Sync**: Authenticate (`login`), pull (`pull`), and push (`push`) integrations, playbooks, Case/Alert views, custom fields, and alert grouping rules against a SecOps tenant.
-- **In-Platform Execution**: Run actions of integrations already deployed in a SecOps tenant against a test case, or run their connectivity tests (Ping), with script output, debug logs, and JSON results (`execute`). Pair it with `push integration [--staging] [--built --src <path>]` to deploy local source or already-built packages first.
+- **In-Platform Execution**: Inspect deployed integration schemas (`execute inspect`), run actions or connectivity tests (`execute action` / `execute ping`), and execute multi-test YAML suites with declarative assertions, JSONPath checks, parallel workers, and artifact bundles (`execute suite`). Pair with `push integration [--staging] [--built --src <path>]` to deploy local source or already-built packages first.
 
 ## Command Reference
 
@@ -57,7 +57,7 @@ For full setup details, see the [Installation Guide](docs/installation.md).
 | `check` | Lint (`ruff`) and optionally type-check (`ty`) Python code. | [Docs](docs/commands/check.md) |
 | `config` | Configure `mp` settings. | [Docs](docs/commands/config.md) |
 | `describe` | Generate AI descriptions for integration actions. | [Docs](docs/commands/describe.md) |
-| `execute` | Run actions or connectivity tests of integrations already deployed in a SecOps tenant (Staging by default). | [Docs](docs/commands/execute.md) |
+| `execute` | Inspect deployed schemas, run actions or connectivity tests, and run declarative YAML test suites in a SecOps tenant (Staging by default). | [Docs](docs/commands/execute.md) |
 | `format` | Format Python files using `ruff format`. | [Docs](docs/commands/format.md) |
 | `login` | Authenticate to a Chronicle SecOps or legacy SOAR environment. | [Docs](docs/commands/dev_env.md#login) |
 | `pack` | Package an integration into a SOAR-supported ZIP file. | [Docs](docs/commands/pack.md) |

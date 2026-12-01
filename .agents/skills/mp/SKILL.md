@@ -69,7 +69,7 @@ Load the dedicated skill (`mp-<command>`) for any command you are about to run s
 | `mp login` | `mp-login` ([SKILL.md](../mp-login/SKILL.md)) | Authenticate to a Chronicle SecOps (GCP IAM/ADC) or legacy SOAR tenant. |
 | `mp pull` | `mp-pull` ([SKILL.md](../mp-pull/SKILL.md)) | List or pull integrations, playbooks, views, custom fields, or grouping rules. |
 | `mp push` | `mp-push` ([SKILL.md](../mp-push/SKILL.md)) | Validate, build, and upload content to a remote SecOps tenant, including already-built integration folders or `.zip` packages (`--built --src`). |
-| `mp execute` | `mp-execute` ([SKILL.md](../mp-execute/SKILL.md)) | Run actions or connectivity tests (`ping`) of integrations already deployed in the tenant (Staging by default), with JSON results and debug logs; never builds or uploads. |
+| `mp execute` | `mp-execute` ([SKILL.md](../mp-execute/SKILL.md)) | Inspect deployed schemas (`inspect`), run actions or `ping`, and execute declarative YAML test `suite`s in the tenant (Staging by default); never builds or uploads. |
 | `mp self update` | `mp-self` ([SKILL.md](../mp-self/SKILL.md)) | Upgrade a standalone `mp` installation from GitHub `main`. |
 
 ## 4. Standard Multi-Command Pipelines
@@ -104,8 +104,9 @@ Run in order from the repository root for `<integration_dir>` (with directory na
    - Local source changed (after the local pipeline passes): `<mp> push integration <integration_name> --staging`.
    - Already-built package changed (V1 folder, V2 IDE export, or `.zip`): `<mp> push integration <identifier> --staging --built --src <path>`.
    - Remote-only custom integration, or only parameters, cases, or instances change: skip this step.
-2. **Connectivity**: `<mp> execute ping <integration_name> --json` (configure `<Identifier> - Default Staging Instance` in the SecOps UI if it reports `INSTANCE_NOT_CONFIGURED`; push first if it reports `INTEGRATION_NOT_FOUND` or `STAGING_NOT_FOUND`).
-3. **Action run**: `<mp> execute action <integration_name> "<Action Name>" -p "<Param>=<Value>" --json`, then read `output`, `result_json`, and `debug_output`. Repeat this step alone for parameter or case sweeps.
+2. **Inspect schema (optional)**: `<mp> execute inspect <integration_name> ["<Action Name>"] --json` to list deployed actions, instances, mandatory parameters, defaults, and DDL options without executing anything.
+3. **Connectivity**: `<mp> execute ping <integration_name> --json` (configure `<Identifier> - Default Staging Instance` in the SecOps UI if it reports `INSTANCE_NOT_CONFIGURED`; push first if it reports `INTEGRATION_NOT_FOUND` or `STAGING_NOT_FOUND`).
+4. **Action or suite run**: `<mp> execute action <integration_name> "<Action Name>" -p "<Param>=<Value>" --json` for single runs, or `<mp> execute suite <path> --workers 3 --output-dir <dir> --json` for multi-test declarative YAML assertions. Repeat this step alone for parameter or case sweeps.
 
 To start from the tenant copy instead, run `<mp> pull integration <integration_name>`, edit, then continue from step 1.
 
