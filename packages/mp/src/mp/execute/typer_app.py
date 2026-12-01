@@ -17,6 +17,7 @@ from __future__ import annotations
 import typer
 
 from .sub_commands.action import execute_action
+from .sub_commands.inspect import execute_inspect
 from .sub_commands.ping import execute_ping
 
 execute_app: typer.Typer = typer.Typer(
@@ -41,3 +42,11 @@ execute_app.command(
         "130 interrupted."
     ),
 )(execute_ping)
+execute_app.command(
+    name="inspect",
+    help=(
+        "Inspect configured instances, deployed actions, and action parameter schemas (types, defaults, "
+        "mandatory flags, DDL options) of an integration deployed in Staging (default) or Production. "
+        "Read-only; executes nothing."
+    ),
+)(execute_inspect)

@@ -46,7 +46,9 @@ if TYPE_CHECKING:
 
     from mp.dev_env.models import (
         ActionExecutionResult,
+        ActionPayload,
         CaseSummary,
+        DeployedActionSummary,
         IntegrationInstanceInfo,
         PingExecutionResult,
     )
@@ -56,6 +58,8 @@ logger: logging.Logger = logging.getLogger(__name__)
 COMMAND_ACTION: str = "execute_action"
 COMMAND_PING: str = "execute_ping"
 COMMAND_LIST_CASES: str = "list_cases"
+COMMAND_INSPECT: str = "execute_inspect"
+COMMAND_SUITE: str = "execute_suite"
 STATUS_SUCCESS: str = "success"
 STATUS_ERROR: str = "error"
 STATUS_BLOCKED: str = "blocked"
@@ -96,6 +100,18 @@ PING_RESULT_KEYS: tuple[str, ...] = (
     "duration_ms",
 )
 LIST_CASES_KEYS: tuple[str, ...] = ("status", "command", "include_real_cases", "cases", "error", "duration_ms")
+INSPECT_RESULT_KEYS: tuple[str, ...] = (
+    "status",
+    "command",
+    "environment",
+    "integration",
+    "target_integration_id",
+    "instances",
+    "actions",
+    "action",
+    "error",
+    "duration_ms",
+)
 ERROR_KEYS: tuple[str, ...] = ("status", "command", "error", "duration_ms")
 
 ResultDocument = dict[str, Any]
@@ -240,6 +256,74 @@ def list_cases_document(cases: Sequence[CaseSummary], *, include_real_cases: boo
     }
 
 
+def inspect_document(  # ruff:ignore[too-many-arguments]
+    *,
+    production: bool,
+    integration: str,
+    target_integration_id: str,
+    instances: Sequence[IntegrationInstanceInfo],
+    actions: Sequence[DeployedActionSummary] | None,
+    action: ActionPayload | None,
+    action_id: str | None = None,
+) -> ResultDocument:
+    """Build the `execute_inspect` result document.
+
+    Args:
+        production: Whether Production was targeted.
+        integration: The Production identifier.
+        target_integration_id: The resolved Staging or Production identifier.
+        instances: Integration instances on the target copy.
+        actions: Deployed action summaries (when inspecting the integration).
+        action: Detailed action schema (when inspecting one action).
+        action_id: Platform action identifier, if known.
+
+    Returns:
+        The result document.
+
+    """
+    action_payload: dict[str, Any] | None = None
+    if action is not None:
+        action_payload = {
+            "identifier": action_id or "",
+            "display_name": action.display_name,
+            "is_async": action.is_async,
+            "script_result_name": action.script_result_name,
+            "parameters": [
+                {
+                    "name": p.name,
+                    "param_type": p.param_type,
+                    "mandatory": p.mandatory,
+                    "default_value": p.default_value,
+                    "optional_values": list(p.optional_values),
+                    "description": p.description,
+                }
+                for p in action.parameters
+            ],
+        }
+    return {
+        "status": STATUS_SUCCESS,
+        "command": COMMAND_INSPECT,
+        "environment": environment_name(production=production),
+        "integration": integration,
+        "target_integration_id": target_integration_id,
+        "instances": [
+            {
+                "identifier": inst.identifier,
+                "display_name": inst.display_name,
+                "environment": inst.environment,
+                "configured": inst.configured,
+            }
+            for inst in instances
+        ],
+        "actions": None
+        if actions is None
+        else [{"identifier": a.identifier, "display_name": a.display_name} for a in actions],
+        "action": action_payload,
+        "error": None,
+        "duration_ms": None,
+    }
+
+
 def error_document(command: str, *, status: str, code: str, message: str) -> ResultDocument:
     """Build the error or guardrail-block document.
 
@@ -377,6 +461,8 @@ def render_human(document: ResultDocument) -> None:
         _render_cases(out, document)
     elif command == COMMAND_PING:
         _render_ping(out, document)
+    elif command == COMMAND_INSPECT:
+        _render_inspect(out, document)
     else:
         _render_action(out, document)
 
@@ -433,3 +519,54 @@ def _render_action(out: Console, document: ResultDocument) -> None:
     if document.get("debug_output"):
         out.print("--- debug_output ---")
         out.print(str(document.get("debug_output")))
+
+
+def _render_inspect(out: Console, document: ResultDocument) -> None:
+    out.print(
+        f"Integration {document.get('integration')} ({document.get('environment')}) "
+        f"[{document.get('target_integration_id')}]"
+    )
+    instances: list[dict[str, Any]] = document.get("instances") or []
+    out.print(f"--- instances ({len(instances)}) ---")
+    for inst in instances:
+        state: str = "configured" if inst.get("configured") else "unconfigured"
+        out.print(
+            f"  - {inst.get('display_name')} ({inst.get('identifier')}) "
+            f"[env={inst.get('environment')}, {state}]"
+        )
+    if not instances:
+        out.print("  (none)")
+
+    action: dict[str, Any] | None = document.get("action")
+    if action is not None:
+        _render_inspect_action(out, action)
+        return
+
+    actions: list[dict[str, Any]] = document.get("actions") or []
+    out.print(f"--- actions ({len(actions)}) ---")
+    for item in actions:
+        out.print(f"  - {item.get('display_name')}")
+    if not actions:
+        out.print("  (none)")
+
+
+def _render_inspect_action(out: Console, action: dict[str, Any]) -> None:
+    out.print(
+        f"--- action: {action.get('display_name')} "
+        f"(async={action.get('is_async')}, result={action.get('script_result_name')}) ---"
+    )
+    params: list[dict[str, Any]] = action.get("parameters") or []
+    if not params:
+        out.print("  (no parameters)")
+        return
+    for param in params:
+        flags: list[str] = [str(param.get("param_type", "STRING"))]
+        if param.get("mandatory"):
+            flags.append("mandatory")
+        default_val: object = param.get("default_value")
+        if default_val not in {None, ""}:
+            flags.append(f"default={default_val!r}")
+        opts: list[str] = param.get("optional_values") or []
+        if opts:
+            flags.append(f"options={opts}")
+        out.print(f"  - {param.get('name')} ({', '.join(flags)})")
