@@ -1,4 +1,4 @@
-"""Sync Alerts — SecOps case description + insight from Vega incident."""
+"""Sync Alerts — SecOps case description, insight, tags, and severity sync."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from TIPCommon.rest.soar_api import (
     change_case_description,
     get_case_insights,
     get_case_overview_details,
+    set_alert_priority,
 )
 from soar_sdk.SiemplifyDataModel import InsightSeverity, InsightType
 
@@ -23,6 +24,16 @@ from ..core.case_insight import (
     incident_ids_from_soar_alert,
 )
 from ..core.mapping import collect_label_tags, is_graphql_alert_id, pending_case_tags
+from ..core.severity_sync import (
+    case_priority_sync_direction,
+    index_vega_alerts,
+    is_incident_case_for_priority,
+    priority_to_severity,
+    record_updated_ms,
+    severity_sync_direction,
+    severity_to_priority,
+)
+from ..core.sync_bulk import alert_related_incident_ids, incident_index_keys, ms_to_iso
 from ..core.utils import parse_iso_timestamp
 from ..core.VegaManager import VegaClientConfig, VegaManager
 
@@ -80,7 +91,7 @@ def _incident_updated_ms(incident: SingleJson) -> int:
 
 
 class SyncAlerts(BaseSyncJob[VegaManager]):
-    """Write case description/insight and merge duplicate Vega-tagged cases."""
+    """Merge duplicate Vega cases; sync description, insight, tags, and severity."""
 
     def __init__(self) -> None:
         super().__init__(
@@ -92,6 +103,10 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
         # tipcommon default (30) blocks large Vega cases after small tagged cases burn the budget
         self.product_alerts_limit = 0
         self.manager: VegaManager | None = None
+        # Run-level Vega payloads: bulk fetch once, reuse for tags + severity.
+        self._vega_incident_by_id: dict[str, SingleJson] = {}
+        self._vega_alert_by_id: dict[str, SingleJson] = {}
+        self._case_vega_cache: dict[str, SingleJson] = {}
 
     def _init_api_clients(self) -> None:
         self.manager = VegaManager(
@@ -119,10 +134,172 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
             ids.update(incident_ids_from_soar_alert(alert))
         return sorted(ids)
 
+    def _reset_vega_run_cache(self) -> None:
+        self._vega_incident_by_id = {}
+        self._vega_alert_by_id = {}
+        self._case_vega_cache = {}
+
+    def _store_incident(self, record: SingleJson) -> None:
+        if not isinstance(record, dict):
+            return
+        for key in incident_index_keys(record):
+            self._vega_incident_by_id[key] = record
+
+    def _store_alert(self, record: SingleJson) -> None:
+        if not isinstance(record, dict):
+            return
+        for key in ("id", "vegaAlertId"):
+            value = str(record.get(key) or "").strip()
+            if value:
+                self._vega_alert_by_id[value] = record
+
+    def _lookup_incident(self, incident_id: str) -> SingleJson:
+        return self._vega_incident_by_id.get(str(incident_id or "").strip()) or {}
+
+    def _alerts_for_ids(self, alert_ids: list[str]) -> list[SingleJson]:
+        rows: list[SingleJson] = []
+        seen: set[str] = set()
+        for alert_id in alert_ids:
+            row = self._vega_alert_by_id.get(str(alert_id or "").strip())
+            if not row:
+                continue
+            key = str(row.get("id") or row.get("vegaAlertId") or alert_id).strip()
+            if key and key not in seen:
+                seen.add(key)
+                rows.append(row)
+        return rows
+
+    def _recent_window_variables(self) -> SingleJson:
+        last_run = int(self.last_run_time or 0)
+        now_ms = int(self._cached_unix_now or 0)
+        variables: SingleJson = {
+            "from": constants.ALERT_ID_LOOKUP_FROM,
+            "updatedFrom": (
+                ms_to_iso(last_run) if last_run > 0 else constants.ALERT_ID_LOOKUP_FROM
+            ),
+        }
+        if now_ms > 0:
+            variables["updatedTo"] = ms_to_iso(now_ms)
+        return variables
+
+    def _recent_max_records(self) -> int:
+        return max(int(constants.VEGA_SYNC_RECENT_MAX), int(self.sync_limit) * 20)
+
+    def _fetch_recent_vega_incidents(self) -> list[SingleJson]:
+        """One time-window getIncidents(updatedFrom) for product-side discovery."""
+        if not self.manager:
+            return []
+        max_records = self._recent_max_records()
+        try:
+            rows = self.manager.get_incidents(self._recent_window_variables(), max_records=max_records) or []
+        except Exception as exc:
+            self.logger.warn(f"Unable to fetch recently updated Vega incidents: {exc}")
+            return []
+        if len(rows) >= max_records:
+            self.logger.warn(
+                f"Vega recent-incident pull hit soft cap ({max_records}); "
+                "remaining updates defer to the next run."
+            )
+        for row in rows:
+            if isinstance(row, dict):
+                self._store_incident(row)
+        self.logger.info(f"Loaded {len(rows)} recently updated Vega incident(s) for sync discovery.")
+        return [row for row in rows if isinstance(row, dict)]
+
+    def _fetch_recent_vega_alerts(self) -> list[SingleJson]:
+        """One time-window getAlerts(updatedFrom) for product-side discovery."""
+        if not self.manager:
+            return []
+        max_records = self._recent_max_records()
+        try:
+            rows = self.manager.get_alerts(self._recent_window_variables(), max_records=max_records) or []
+        except Exception as exc:
+            self.logger.warn(f"Unable to fetch recently updated Vega alerts: {exc}")
+            return []
+        if len(rows) >= max_records:
+            self.logger.warn(
+                f"Vega recent-alert pull hit soft cap ({max_records}); "
+                "remaining updates defer to the next run."
+            )
+        for row in rows:
+            if isinstance(row, dict):
+                self._store_alert(row)
+        self.logger.info(f"Loaded {len(rows)} recently updated Vega alert(s) for sync discovery.")
+        return [row for row in rows if isinstance(row, dict)]
+
+    def _preload_batch_vega_data(self, cases: list[JobCase]) -> None:
+        """One incident + one alert lookup for the whole sync batch."""
+        if not self.manager or not cases:
+            return
+        incident_ids: list[str] = []
+        seen_incidents: set[str] = set()
+        case_incident_ids: dict[str, list[str]] = {}
+        for job_case in cases:
+            case_id = str(job_case.case_detail.id_)
+            ids = self._extract_product_ids_from_case(job_case)
+            case_incident_ids[case_id] = ids
+            for incident_id in ids:
+                if incident_id not in seen_incidents:
+                    seen_incidents.add(incident_id)
+                    incident_ids.append(incident_id)
+
+        missing_incidents = [item for item in incident_ids if item not in self._vega_incident_by_id]
+        if missing_incidents:
+            try:
+                fetched = self.manager.get_incidents_by_ids(missing_incidents)
+            except Exception as exc:
+                self.logger.warn(f"Unable to batch-fetch Vega incidents for sync batch: {exc}")
+                fetched = {}
+            for key, record in (fetched or {}).items():
+                if isinstance(record, dict):
+                    self._store_incident(record)
+                    self._vega_incident_by_id[str(key)] = record
+
+        alert_ids: list[str] = []
+        seen_alerts: set[str] = set()
+        for job_case in cases:
+            case_id = str(job_case.case_detail.id_)
+            incident: SingleJson = {}
+            for candidate in case_incident_ids.get(case_id) or []:
+                incident = self._lookup_incident(candidate)
+                if incident:
+                    break
+            for alert_id in self._signal_ids_for_case(job_case, incident):
+                if alert_id not in seen_alerts:
+                    seen_alerts.add(alert_id)
+                    alert_ids.append(alert_id)
+
+        missing_alerts = [item for item in alert_ids if item not in self._vega_alert_by_id]
+        if missing_alerts:
+            for row in self._fetch_alert_records(missing_alerts):
+                self._store_alert(row)
+
+        for job_case in cases:
+            case_id = str(job_case.case_detail.id_)
+            incident: SingleJson = {}
+            incident_id = ""
+            for candidate in case_incident_ids.get(case_id) or []:
+                incident = self._lookup_incident(candidate)
+                if incident:
+                    incident_id = candidate
+                    break
+            signal_ids = self._signal_ids_for_case(job_case, incident)
+            self._case_vega_cache[case_id] = {
+                "incident": incident,
+                "incident_id": incident_id,
+                "alerts": self._alerts_for_ids(signal_ids),
+            }
+        self.logger.info(
+            f"Preloaded Vega data for {len(cases)} case(s): "
+            f"{len(incident_ids)} incident id(s), {len(alert_ids)} alert id(s)."
+        )
+
     def _get_cases_to_sync(self) -> list[JobCase]:
         # Merge first for the job time range; only then description/insight sync.
+        self._reset_vega_run_cache()
         self._dedupe_vega_cases()
         cases = super()._get_cases_to_sync()
+        self._preload_batch_vega_data(cases)
         # Base job advances watermark to sorted_modified_ids[-1] after a successful
         # run (sync_limit batch). Log when more cases remain for the next tick.
         prepared = len(self.sorted_modified_ids or [])
@@ -144,44 +321,29 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
         incident_ids: list[str] | Iterable[str],
         sorted_modified_ids: list[tuple[str, int]],
     ) -> list[tuple[str, int]]:
-        """Re-queue only when the Vega incident changed since last_run.
+        """Re-queue when a tracked Vega incident changed since last_run.
 
-        Fetches incidents in batches to avoid one GraphQL call per id.
-
-        Watermark: prefer the SecOps ``updateTime`` already on
-        ``sorted_modified_ids``. For product-only hits, clamp to
-        ``min(vega_updated, now)`` so a far-ahead Vega timestamp cannot jump
-        the job cursor past the next SecOps batch (``sync_limit``).
+        Uses one time-window getIncidents(updatedFrom) instead of fetching every
+        tracked id. Watermark: prefer SecOps updateTime; else clamp Vega time.
         """
+        del incident_ids  # discovery is time-window based; id_map still gates matches
         if not self.manager:
-            return []
-        unique_ids = list(dict.fromkeys(str(item).strip() for item in incident_ids if str(item or "").strip()))
-        if not unique_ids:
             return []
         id_map: dict[str, str] = {}
         for case_id, product_ids in self.processed_items.items():
             for product_id in product_ids or []:
                 id_map[str(product_id)] = str(case_id)
+        if not id_map:
+            return []
         last_run = int(self.last_run_time or 0)
         secops_time = {str(case_id): int(ts) for case_id, ts in (sorted_modified_ids or [])}
         now_ms = int(self._cached_unix_now or 0)
-        try:
-            incidents = self.manager.get_incidents_by_ids(unique_ids)
-        except Exception as exc:
-            self.logger.warn(f"Unable to batch-fetch Vega incidents: {exc}")
-            return []
         results: list[tuple[str, int]] = []
         seen_cases: set[str] = set()
-        for incident_id in unique_ids:
-            case_id = id_map.get(str(incident_id))
-            if not case_id or case_id in seen_cases:
-                continue
-            incident = incidents.get(str(incident_id)) or {}
-            if not incident:
-                continue
-            updated_ms = _incident_updated_ms(incident)
-            if updated_ms <= last_run:
-                continue
+
+        def _queue_case(case_id: str, updated_ms: int) -> None:
+            if not case_id or case_id in seen_cases or updated_ms <= last_run:
+                return
             seen_cases.add(case_id)
             if case_id in secops_time:
                 ts = secops_time[case_id]
@@ -189,10 +351,23 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
                 ts = min(updated_ms, now_ms)
             else:
                 ts = updated_ms
-            # Keep cursor moving forward when we only have a product hit.
             if ts <= last_run:
                 ts = last_run + 1
             results.append((case_id, ts))
+
+        for incident in self._fetch_recent_vega_incidents():
+            case_id = ""
+            for key in incident_index_keys(incident):
+                case_id = id_map.get(key) or ""
+                if case_id:
+                    break
+            _queue_case(case_id, _incident_updated_ms(incident))
+
+        for alert in self._fetch_recent_vega_alerts():
+            updated_ms = record_updated_ms(alert)
+            for incident_key in alert_related_incident_ids(alert):
+                _queue_case(id_map.get(incident_key) or "", updated_ms)
+
         return results
 
     def _dedupe_vega_cases(self) -> None:
@@ -332,21 +507,37 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
         if job_case.case_detail.is_closed:
             self.logger.info(f"Skipping description/insight on closed case {job_case.case_detail.id_}.")
             return
-        incident_ids = self._extract_product_ids_from_case(job_case)
-        if not incident_ids:
-            return
-        try:
-            fetched = self.manager.get_incidents_by_ids(incident_ids)
-        except Exception as exc:
-            self.logger.warn(f"Unable to batch-fetch Vega incidents for case sync: {exc}")
-            fetched = {}
-        incident: SingleJson = {}
-        for incident_id in incident_ids:
-            incident = fetched.get(str(incident_id)) or {}
-            if incident:
-                break
+        case_id = str(job_case.case_detail.id_)
+        cached = self._case_vega_cache.get(case_id) or {}
+        incident: SingleJson = cached.get("incident") or {}
+        incident_id = str(cached.get("incident_id") or "")
+        alert_records = list(cached.get("alerts") or [])
         if not incident:
-            return
+            incident_ids = self._extract_product_ids_from_case(job_case)
+            if not incident_ids:
+                return
+            try:
+                fetched = self.manager.get_incidents_by_ids(incident_ids)
+            except Exception as exc:
+                self.logger.warn(f"Unable to batch-fetch Vega incidents for case sync: {exc}")
+                fetched = {}
+            for candidate in incident_ids:
+                incident = fetched.get(str(candidate)) or {}
+                if incident:
+                    incident_id = str(candidate)
+                    self._store_incident(incident)
+                    break
+            if not incident:
+                return
+            alert_ids = self._signal_ids_for_case(job_case, incident)
+            alert_records = self._fetch_alert_records(alert_ids)
+            for row in alert_records:
+                self._store_alert(row)
+            self._case_vega_cache[case_id] = {
+                "incident": incident,
+                "incident_id": incident_id,
+                "alerts": alert_records,
+            }
         signals_in_case = len(job_case.case_detail.alerts or [])
         try:
             total_signals = int(incident.get("alertsCount") or signals_in_case)
@@ -354,7 +545,7 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
             total_signals = signals_in_case
         self._sync_case_description(job_case, incident)
         self._sync_case_insight(job_case, incident, signals_in_case, total_signals)
-        self._sync_vega_label_tags(job_case, incident)
+        self._sync_vega_label_tags(job_case, incident, alert_records)
 
     def _case_tag_names(self, job_case: JobCase) -> list[str]:
         names: list[str] = []
@@ -427,10 +618,15 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
         _lookup(other_ids, use_alert_ids=False)
         return records
 
-    def _sync_vega_label_tags(self, job_case: JobCase, incident: SingleJson) -> None:
+    def _sync_vega_label_tags(
+        self,
+        job_case: JobCase,
+        incident: SingleJson,
+        alert_records: list[SingleJson] | None = None,
+    ) -> None:
         """Create/assign SecOps case tags from Vega incident + alert labels."""
-        alert_ids = self._signal_ids_for_case(job_case, incident)
-        alert_records = self._fetch_alert_records(alert_ids)
+        if alert_records is None:
+            alert_records = self._fetch_alert_records(self._signal_ids_for_case(job_case, incident))
         wanted = collect_label_tags(incident, *alert_records)
         # Keep the integration tag so SyncAlerts still finds the case next run.
         if constants.SYNC_ALERTS_TAG not in {name.casefold() for name in wanted}:
@@ -501,6 +697,212 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
 
     def is_alert_and_product_closed(self, job_case: JobCase, product: Any) -> bool:
         return False
+
+    def _is_severity_sync_enabled(self) -> bool:
+        """Respect the Severity (Bidirectional) job checkbox (default on)."""
+        return bool(getattr(self.params, constants.SEVERITY_BIDIRECTIONAL_PARAM_ATTR, True))
+
+    def sync_severity(self, job_case: JobCase) -> None:
+        """Populate case priority from Vega; optional bidirectional severity sync."""
+        case_id = str(job_case.case_detail.id_)
+        try:
+            if not self.manager:
+                return
+            if job_case.case_detail.is_closed:
+                self.logger.info(f"Skipping severity sync on closed case {job_case.case_detail.id_}.")
+                return
+            bidirectional = self._is_severity_sync_enabled()
+            # Case priority population always runs; bidirectional adds SecOps → Vega.
+            if is_incident_case_for_priority(str(job_case.case_detail.name or "")):
+                self._sync_case_incident_severity(job_case, bidirectional=bidirectional)
+            if bidirectional:
+                self._sync_alert_severities(job_case)
+        finally:
+            self._case_vega_cache.pop(case_id, None)
+
+    def _sync_alert_severities(self, job_case: JobCase) -> None:
+        cached = self._case_vega_cache.get(str(job_case.case_detail.id_)) or {}
+        records = list(cached.get("alerts") or [])
+        if not records:
+            unique_ids: list[str] = []
+            seen_ids: set[str] = set()
+            for alert in job_case.case_detail.alerts or []:
+                for candidate in (
+                    getattr(alert, "ticket_id", None),
+                    getattr(alert, "display_id", None),
+                    getattr(alert, "identifier", None),
+                ):
+                    signal_id = extract_signal_id_from_ticket(str(candidate or ""))
+                    if signal_id and signal_id not in seen_ids:
+                        seen_ids.add(signal_id)
+                        unique_ids.append(signal_id)
+                        break
+            if not unique_ids:
+                return
+            records = self._fetch_alert_records(unique_ids)
+        by_id = index_vega_alerts([row for row in records if isinstance(row, dict)])
+        if not by_id:
+            return
+        case_id = int(job_case.case_detail.id_)
+        for alert in job_case.case_detail.alerts or []:
+            signal_id = ""
+            for candidate in (
+                getattr(alert, "ticket_id", None),
+                getattr(alert, "display_id", None),
+                getattr(alert, "identifier", None),
+            ):
+                signal_id = extract_signal_id_from_ticket(str(candidate or ""))
+                if signal_id:
+                    break
+            vega_alert = by_id.get(signal_id) if signal_id else None
+            if not vega_alert:
+                continue
+            vega_severity = str(vega_alert.get("severity") or "").strip().upper()
+            secops_severity = priority_to_severity(getattr(alert, "priority", None))
+            if not vega_severity or not secops_severity:
+                continue
+            direction = severity_sync_direction(
+                vega_severity=vega_severity,
+                secops_severity=secops_severity,
+                vega_updated_ms=record_updated_ms(vega_alert),
+                secops_updated_ms=int(getattr(alert, "modification_time_unix_time_ms", 0) or 0),
+            )
+            if direction == constants.SEVERITY_SYNC_TO_SECOPS:
+                priority = severity_to_priority(vega_severity)
+                if priority is None:
+                    continue
+                try:
+                    set_alert_priority(
+                        self.soar_job,
+                        case_id,
+                        str(alert.identifier),
+                        str(alert.name or ""),
+                        priority,
+                    )
+                    self.logger.info(
+                        f"Synced Vega alert {signal_id} severity {vega_severity} → "
+                        f"SecOps alert {alert.identifier} priority {priority}."
+                    )
+                except Exception as exc:
+                    self.logger.warn(f"Unable to set SecOps alert priority for {alert.identifier}: {exc}")
+            elif direction == constants.SEVERITY_SYNC_TO_VEGA:
+                vega_id = str(vega_alert.get("id") or signal_id).strip()
+                if not vega_id:
+                    continue
+                try:
+                    self.manager.update_alerts({"alertIds": [vega_id], "severity": secops_severity})
+                    self.logger.info(
+                        f"Synced SecOps alert {alert.identifier} priority → "
+                        f"Vega alert {vega_id} severity {secops_severity}."
+                    )
+                except Exception as exc:
+                    self.logger.warn(f"Unable to set Vega alert severity for {vega_id}: {exc}")
+
+    def _is_case_priority_seeded(self, case_id: int | str) -> bool:
+        raw = self._get_case_context_property(
+            str(case_id),
+            constants.CASE_PRIORITY_SEEDED_CONTEXT_KEY,
+        )
+        return str(raw or "").strip() in {"1", "true", "True"}
+
+    def _mark_case_priority_seeded(self, case_id: int | str) -> None:
+        try:
+            self._set_case_context_property(
+                str(case_id),
+                constants.CASE_PRIORITY_SEEDED_CONTEXT_KEY,
+                "1",
+            )
+        except Exception as exc:
+            self.logger.warn(f"Unable to mark case {case_id} priority as seeded: {exc}")
+
+    def _sync_case_incident_severity(self, job_case: JobCase, *, bidirectional: bool) -> None:
+        """Map Vega incident severity to case priority — never fan out to alerts.
+
+        First touch per case always populates SecOps from Vega (never SecOps → Vega).
+        Later runs: population only, or newer-wins bidirectional when enabled.
+        """
+        cached = self._case_vega_cache.get(str(job_case.case_detail.id_)) or {}
+        incident: SingleJson = cached.get("incident") or {}
+        incident_id = str(cached.get("incident_id") or "")
+        if not incident:
+            incident_ids = self._extract_product_ids_from_case(job_case)
+            if not incident_ids:
+                return
+            try:
+                fetched = self.manager.get_incidents_by_ids(incident_ids) if self.manager else {}
+            except Exception as exc:
+                self.logger.warn(f"Unable to fetch Vega incidents for case priority sync: {exc}")
+                return
+            for candidate in incident_ids:
+                incident = fetched.get(str(candidate)) or {}
+                if incident:
+                    incident_id = str(candidate)
+                    break
+        if not incident:
+            return
+        if not incident_id:
+            incident_id = str(
+                incident.get("id")
+                or incident.get("vegaUniqueIncidentId")
+                or incident.get("incidentId")
+                or ""
+            ).strip()
+        vega_severity = str(incident.get("severity") or "").strip().upper()
+        secops_severity = priority_to_severity(getattr(job_case.case_detail, "priority", None))
+        if not vega_severity:
+            return
+        case_id = int(job_case.case_detail.id_)
+        seeded = self._is_case_priority_seeded(case_id)
+        already_aligned = bool(secops_severity and vega_severity == secops_severity)
+        if already_aligned:
+            if not seeded:
+                self._mark_case_priority_seeded(case_id)
+                self.logger.info(
+                    f"Case {case_id} priority already matches Vega incident "
+                    f"{incident_id} severity {vega_severity}; marked seeded."
+                )
+            return
+        direction = case_priority_sync_direction(
+            seeded=seeded,
+            bidirectional=bidirectional,
+            vega_severity=vega_severity,
+            secops_severity=secops_severity,
+            vega_updated_ms=record_updated_ms(incident),
+            secops_updated_ms=int(getattr(job_case.case_detail, "modification_time_unix_time_ms", 0) or 0),
+        )
+        if not direction:
+            return
+        alerts = list(job_case.case_detail.alerts or [])
+        alert_identifier = str(getattr(alerts[0], "identifier", None) or "") if alerts else ""
+        if direction == constants.SEVERITY_SYNC_TO_SECOPS:
+            priority = severity_to_priority(vega_severity)
+            if priority is None:
+                return
+            try:
+                self.soar_job.change_case_priority(
+                    case_id=str(case_id),
+                    priority=priority,
+                    alert_identifier=alert_identifier,
+                )
+                self._mark_case_priority_seeded(case_id)
+                self.logger.info(
+                    f"Populated SecOps case {case_id} priority {priority} "
+                    f"from Vega incident {incident_id} severity {vega_severity}."
+                )
+            except Exception as exc:
+                self.logger.warn(f"Unable to set SecOps case priority for {case_id}: {exc}")
+        elif direction == constants.SEVERITY_SYNC_TO_VEGA:
+            graphql_id = str(incident.get("id") or incident_id).strip()
+            if not graphql_id or not secops_severity:
+                return
+            try:
+                self.manager.update_incidents({"incidentIds": [graphql_id], "severity": secops_severity})
+                self.logger.info(
+                    f"Synced SecOps case {case_id} priority → "
+                    f"Vega incident {graphql_id} severity {secops_severity}."
+                )
+            except Exception as exc:
+                self.logger.warn(f"Unable to set Vega incident severity for {graphql_id}: {exc}")
 
 
 def main() -> None:
