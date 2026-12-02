@@ -41,8 +41,6 @@ ZIP_EXTENTION = ".zip"
 TARGZ_EXTENTION = ".tar.gz"
 TIME_STAMP_FORMAT = "{:%Y%m%d_%H%M%S_%f}"
 SSH_PORT = 22
-ZIP_SSH_COMMAND = "zip -r {0} {1} -i '{2}'"
-TAR_SSH_COMMAND = "find {0} -name '{1}' | tar -P -cf {2} -T -"
 
 
 # =====================================
@@ -60,20 +58,6 @@ class FileOperationManager:
     """
     Responsible for all file operations functionality
     """
-
-    # CR: Document params
-    def _get_server_ssh_session(self, server_ip, username, password):
-        """
-        Create SSH session to remote server
-        :param server_ip: {string}
-        :param username: {string}
-        :param password: {string}
-        :return: {object} paramiko SSHClient
-        """
-        ssh_client = paramiko.client.SSHClient()
-        ssh_client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-        ssh_client.connect(server_ip, SSH_PORT, username, password)
-        return ssh_client
 
     # CR: Document params
     def _get_server_sftp_ssesion(self, server_ip, username, password):
@@ -259,37 +243,6 @@ class FileOperationManager:
         return output_path
 
     # CR: Document params
-    def zip_over_ssh_linux(
-        self, server_ip, username, password, source_folder, file_filter, output_folder
-    ):
-        """
-        Create zip file over ssh on a remote linux server
-        :param server_ip: {string}
-        :param username: {string}
-        :param password: {string}
-        :param source_folder: {string} The remote server folder with the relevant files
-        :param file_filter: {string} files extension to include in zip file {ex: *.txt}
-        :param output_folder: {string} The remote server folder to put the zip file into
-        :return: {boolean} success indicator
-        """
-        ssh_client = self._get_server_ssh_session(server_ip, username, password)
-        # Create zip file unique name (time stamp)
-        # CR: Use format()
-        zip_name = TIME_STAMP_FORMAT.format(datetime.datetime.now()) + ZIP_EXTENTION
-        output_path = self._join_unix_path(output_folder, zip_name)
-        # Add all *. to file filter if necessary
-        # CR: This could cause IndexError.
-        if file_filter[0:2] != "*.":
-            file_filter = "*." + file_filter
-        zip_command = ZIP_SSH_COMMAND.format(output_path, source_folder, file_filter)
-        (stdin, stdout, stderr) = ssh_client.exec_command(zip_command)
-        # Error restarting WCG service
-        error = stderr.read()
-        if error:
-            raise FileOperationError(f"Failed to execute tar command error: {error}")
-        return output_path
-
-    # CR: Document params
     def targz_windows(self, source_folder, file_filter, output_folder):
         """
         Crate targzip file contain all files in file_filter from specific folder path
@@ -312,37 +265,6 @@ class FileOperationManager:
                     # Add files to targz
                     tarf.add(os.path.join(root, file_name), file_name)
         tarf.close()
-        return output_path
-
-    # CR: Document params
-    def targz_over_ssh_linux(
-        self, server_ip, username, password, source_folder, file_filter, output_folder
-    ):
-        """
-        Create targz file over ssh on a remote linux server
-        :param server_ip: {string}
-        :param username: {string}
-        :param password: {string}
-        :param source_folder: {string} The remote server folder with the relevant files
-        :param file_filter: {string} files extension to include in zip file {ex: *.txt}
-        :param output_folder: {string} The remote server folder to put the zip file into
-        :return: {boolean} success indicator
-        """
-        ssh_client = self._get_server_ssh_session(server_ip, username, password)
-        # Create zip file unique name (time stamp)
-        # CR: Use format()
-        tar_name = TIME_STAMP_FORMAT.format(datetime.datetime.now()) + TARGZ_EXTENTION
-        output_path = self._join_unix_path(output_folder, tar_name)
-        # Add all *. to file filter if necessary
-        # CR: This could cause an IndexError.
-        if file_filter[0:2] != "*.":
-            file_filter = "*." + file_filter
-        tar_command = TAR_SSH_COMMAND.format(source_folder, file_filter, output_path)
-        (stdin, stdout, stderr) = ssh_client.exec_command(tar_command)
-        # Error restarting WCG service
-        error = stderr.read()
-        if error:
-            raise FileOperationError(f"Failed to execute tar command error: {error}")
         return output_path
 
     def get_remote_unix_file_content(
