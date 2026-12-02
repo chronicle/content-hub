@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING
 import paramiko
 from paramiko import client
 from paramiko.hostkeys import HostKeyEntry, InvalidHostKey
+from TIPCommon.extraction import extract_action_param, extract_configuration_param
 
 if TYPE_CHECKING:
     from soar_sdk.SiemplifyAction import SiemplifyAction
@@ -333,8 +334,8 @@ class SshManager:
         """
         sftp_client = self._create_sftp_client()
         try:
-            remote_file = sftp_client.open(file_path, mode="rb")
-            base64_file = base64.encodebytes(remote_file.read())
+            with sftp_client.open(file_path, mode="rb") as remote_file:
+                base64_file = base64.encodebytes(remote_file.read())
         finally:
             sftp_client.close()
             self.client.close()
@@ -613,8 +614,8 @@ class SshManager:
         sftp_client = self._create_sftp_client()
         try:
             file = base64.b64decode(file_blob)
-            remote_file = sftp_client.file(destination_file_path, "w+")
-            remote_file.write(file)
+            with sftp_client.file(destination_file_path, "w+") as remote_file:
+                remote_file.write(file)
         finally:
             sftp_client.close()
             self.client.close()
@@ -645,16 +646,23 @@ class SshManager:
 
 def create_ssh_manager(siemplify: SiemplifyAction) -> SshManager:
     """Build an SshManager from action parameters and integration configuration."""
-    server = siemplify.parameters.get("Remote Server")
-    username = siemplify.parameters.get("Remote Username")
-    password = siemplify.parameters.get("Remote Password")
-    port = (
-        int(siemplify.parameters.get("Remote Port"))
-        if siemplify.parameters.get("Remote Port")
-        else 22
+    server = extract_action_param(
+        siemplify, param_name="Remote Server", is_mandatory=True
     )
-    known_hosts = siemplify.extract_configuration_param(
-        "SSH", "Known Hosts", default_value=""
+    username = extract_action_param(
+        siemplify, param_name="Remote Username", is_mandatory=True
+    )
+    password = extract_action_param(
+        siemplify,
+        param_name="Remote Password",
+        is_mandatory=True,
+        remove_whitespaces=False,
+    )
+    port = extract_action_param(
+        siemplify, param_name="Remote Port", input_type=int, default_value=22
+    )
+    known_hosts = extract_configuration_param(
+        siemplify, provider_name="SSH", param_name="Known Hosts", default_value=""
     )
     return SshManager(
         server,

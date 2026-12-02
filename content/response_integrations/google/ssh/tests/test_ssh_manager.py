@@ -475,41 +475,96 @@ def test_create_sftp_client_uses_configured_ssh_client() -> None:
     assert result is mock_sftp
 
 
+def test_get_file_closes_remote_file_and_clients() -> None:
+    """get_file uses a context manager on the remote file and closes both clients."""
+    manager = SshManager("10.0.0.1", "user", "pass")
+    mock_sftp = mock.MagicMock()
+    mock_remote_file = mock.MagicMock()
+    mock_remote_file.read.return_value = b"hello"
+    mock_sftp.open.return_value.__enter__.return_value = mock_remote_file
+
+    with (
+        mock.patch.object(manager, "_create_sftp_client", return_value=mock_sftp),
+        mock.patch.object(manager.client, "close") as close_ssh,
+    ):
+        encoded = manager.get_file("/tmp/sample.txt")
+
+    assert encoded == b"aGVsbG8=\n"
+    mock_sftp.open.assert_called_once_with("/tmp/sample.txt", mode="rb")
+    mock_sftp.open.return_value.__exit__.assert_called_once()
+    mock_sftp.close.assert_called_once()
+    close_ssh.assert_called_once()
+
+
+def test_upload_file_closes_remote_file_and_clients() -> None:
+    """upload_file uses a context manager on the remote file and closes both clients."""
+    manager = SshManager("10.0.0.1", "user", "pass")
+    mock_sftp = mock.MagicMock()
+    mock_remote_file = mock.MagicMock()
+    mock_sftp.file.return_value.__enter__.return_value = mock_remote_file
+
+    with (
+        mock.patch.object(manager, "_create_sftp_client", return_value=mock_sftp),
+        mock.patch.object(manager.client, "close") as close_ssh,
+    ):
+        assert manager.upload_file("aGVsbG8=", "/tmp/out.txt") is True
+
+    mock_sftp.file.assert_called_once_with("/tmp/out.txt", "w+")
+    mock_remote_file.write.assert_called_once_with(b"hello")
+    mock_sftp.file.return_value.__exit__.assert_called_once()
+    mock_sftp.close.assert_called_once()
+    close_ssh.assert_called_once()
+
+
 def test_create_ssh_manager_reads_action_and_known_hosts_params() -> None:
     """create_ssh_manager extracts action parameters and integration Known Hosts."""
     siemplify = mock.MagicMock()
-    siemplify.parameters = {
-        "Remote Server": "10.0.0.5",
-        "Remote Username": "admin",
-        "Remote Password": "secret",
-        "Remote Port": "2222",
-    }
-    siemplify.extract_configuration_param.return_value = "10.0.0.5 ssh-rsa AAAA"
+    with (
+        mock.patch("ssh.core.SshManager.extract_action_param") as mock_extract_action,
+        mock.patch("ssh.core.SshManager.extract_configuration_param") as mock_extract_config,
+    ):
+        mock_extract_action.side_effect = lambda _s, param_name, **kwargs: {
+            "Remote Server": "10.0.0.5",
+            "Remote Username": "admin",
+            "Remote Password": " secret ",
+            "Remote Port": 2222,
+        }[param_name]
+        mock_extract_config.return_value = "10.0.0.5 ssh-rsa AAAA"
 
-    manager = create_ssh_manager(siemplify)
+        manager = create_ssh_manager(siemplify)
 
     assert manager.server == "10.0.0.5"
     assert manager.username == "admin"
-    assert manager.password == "secret"
+    assert manager.password == " secret "
     assert manager.port == 2222
     assert manager.known_hosts == "10.0.0.5 ssh-rsa AAAA"
-    siemplify.extract_configuration_param.assert_called_once_with(
-        "SSH", "Known Hosts", default_value=""
+    mock_extract_action.assert_any_call(
+        siemplify,
+        param_name="Remote Password",
+        is_mandatory=True,
+        remove_whitespaces=False,
+    )
+    mock_extract_config.assert_called_once_with(
+        siemplify, provider_name="SSH", param_name="Known Hosts", default_value=""
     )
 
 
 def test_create_ssh_manager_defaults_port_to_22_and_empty_known_hosts() -> None:
     """create_ssh_manager defaults Remote Port to 22 and treats empty Known Hosts as None."""
     siemplify = mock.MagicMock()
-    siemplify.parameters = {
-        "Remote Server": "10.0.0.5",
-        "Remote Username": "admin",
-        "Remote Password": "secret",
-        "Remote Port": "",
-    }
-    siemplify.extract_configuration_param.return_value = ""
+    with (
+        mock.patch("ssh.core.SshManager.extract_action_param") as mock_extract_action,
+        mock.patch("ssh.core.SshManager.extract_configuration_param") as mock_extract_config,
+    ):
+        mock_extract_action.side_effect = lambda _s, param_name, **kwargs: {
+            "Remote Server": "10.0.0.5",
+            "Remote Username": "admin",
+            "Remote Password": "secret",
+            "Remote Port": kwargs.get("default_value", 22),
+        }[param_name]
+        mock_extract_config.return_value = ""
 
-    manager = create_ssh_manager(siemplify)
+        manager = create_ssh_manager(siemplify)
 
     assert manager.port == 22
     assert manager.known_hosts is None
