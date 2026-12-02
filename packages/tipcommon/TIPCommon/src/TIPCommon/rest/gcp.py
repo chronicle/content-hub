@@ -125,11 +125,11 @@ def extract_project_id_from_sa_key(service_account_json: SingleJson) -> str:
     return project_id
 
 
-def extract_project_id_from_sa_email(service_account_email: str) -> str:
+def extract_project_id_from_sa_email(service_account_email: str | None) -> str:
     """Extract the project id from the service account email.
 
     Args:
-        service_account_email (str): The service account email.
+        service_account_email (str | None): The service account email.
 
     Returns:
         str: The project id.
@@ -139,7 +139,7 @@ def extract_project_id_from_sa_email(service_account_email: str) -> str:
 
     """
     try:
-        res = re.findall(r"@([a-zA-Z0-9_-]+)\.", service_account_email)
+        res = re.findall(r"@([a-zA-Z0-9_-]+)\.", service_account_email or "")
         return res[0]
     except (TypeError, IndexError) as e:
         msg = f"Project name could not be found in Service Account email: {service_account_email!s}"
