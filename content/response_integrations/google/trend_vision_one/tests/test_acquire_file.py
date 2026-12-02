@@ -56,7 +56,7 @@ def make_endpoint(guid: str) -> Endpoint:
 
 def make_task(task_id: str, status: str, **fields: object) -> Task:
     """Build a collect file task."""
-    raw_data = {
+    raw_data: dict[str, object] = {
         "id": task_id,
         "status": status,
         "agentGuid": f"guid-{task_id}",
@@ -64,7 +64,6 @@ def make_task(task_id: str, status: str, **fields: object) -> Task:
         "filePath": FILE_PATH,
         "createdDateTime": "2026-11-10T10:00:00Z",
         "lastActionDateTime": "2026-11-10T10:05:00Z",
-        **fields,
     }
     if status == "succeeded":
         raw_data.update(
@@ -74,6 +73,7 @@ def make_task(task_id: str, status: str, **fields: object) -> Task:
             fileSha256="sha256-" + task_id,
             fileSize=18,
         )
+    raw_data.update(fields)
 
     return Task(raw_data=raw_data, status=status, id=task_id)
 
@@ -291,6 +291,15 @@ class TestAcquireFileAction:
         ("status", "error", "expected"),
         [
             ("failed", {"code": "TaskError", "message": "Agent error."}, "VENDOR_ERROR"),
+            (
+                "failed",
+                {
+                    "code": "TaskError",
+                    "number": 4086004,
+                    "message": "Unable to collect file. The file has been moved or deleted.",
+                },
+                "FILE_NOT_FOUND",
+            ),
             ("canceled", None, "CANCELLED"),
             ("rejected", None, "PERMISSION_DENIED"),
         ],
@@ -300,7 +309,7 @@ class TestAcquireFileAction:
         tmp_path: pathlib.Path,
         host: MagicMock,
         status: str,
-        error: dict[str, str] | None,
+        error: dict[str, object] | None,
         expected: str,
     ) -> None:
         """Verifies the error type of a task that ends with failed, canceled, or rejected."""
@@ -315,6 +324,7 @@ class TestAcquireFileAction:
         entry = get_json_by_entity(siemplify)["HOST1"]
         assert get_end_args(siemplify)[1:] == (False, EXECUTION_STATE_COMPLETED)
         assert (entry["error_type"], entry["task_id"]) == (expected, "g1")
+        assert get_summary_lines(siemplify)[0]["error_type"] == expected
         fake.manager.download_collected_file.assert_not_called()
 
     @pytest.mark.parametrize("status", ["queued", "running", "pendingApproval"])
@@ -371,6 +381,60 @@ class TestAcquireFileAction:
         entry = get_json_by_entity(siemplify)["HOST1"]
         assert (entry["status"], entry["error_type"], entry["task_id"]) == ("failure", "PERMISSION_DENIED", "g1")
         assert get_end_args(siemplify)[1] is False
+        fake.manager.get_task.assert_called_once()
+
+    def test_download_403_refreshes_url_and_succeeds(self, tmp_path: pathlib.Path, host: MagicMock) -> None:
+        """Verifies that an expired download URL (HTTP 403) refreshes the task once and succeeds."""
+        fake = FakeVisionOne(tmp_path, {"HOST1": "g1"}, {"g1": "succeeded"})
+        seen_urls: list[str] = []
+
+        def setup(manager: MagicMock) -> None:
+            fake.setup(manager)
+            tasks = iter(
+                [
+                    make_task("g1", "succeeded", resourceLocation="https://upload.xdr.trendmicro.com/expired"),
+                    make_task("g1", "succeeded", resourceLocation="https://upload.xdr.trendmicro.com/fresh"),
+                ]
+            )
+            manager.get_task.side_effect = lambda task_url: next(tasks)
+
+            def download(resource_location: str, destination: str, max_seconds: float) -> str:
+                seen_urls.append(resource_location)
+                if resource_location.endswith("/expired"):
+                    raise make_http_error(403)
+                return fake.download(resource_location, destination, max_seconds)
+
+            manager.download_collected_file.side_effect = download
+
+        siemplify = run_action(AcquireFile, {"File Path": FILE_PATH}, setup, [host], main_args=(True,))
+
+        assert get_end_args(siemplify)[1:] == (True, EXECUTION_STATE_COMPLETED)
+        assert get_json_by_entity(siemplify)["HOST1"]["status"] == "success"
+        assert seen_urls == [
+            "https://upload.xdr.trendmicro.com/expired",
+            "https://upload.xdr.trendmicro.com/fresh",
+        ]
+        assert fake.manager.get_task.call_count == 2
+
+    def test_download_403_persistent_fails_after_single_refresh(
+        self,
+        tmp_path: pathlib.Path,
+        host: MagicMock,
+    ) -> None:
+        """Verifies that a persistent HTTP 403 on download fails after one URL refresh."""
+        fake = FakeVisionOne(tmp_path, {"HOST1": "g1"}, {"g1": "succeeded"})
+
+        def setup(manager: MagicMock) -> None:
+            fake.setup(manager)
+            manager.download_collected_file.side_effect = make_http_error(403)
+
+        siemplify = run_action(AcquireFile, {"File Path": FILE_PATH}, setup, [host], main_args=(True,))
+
+        entry = get_json_by_entity(siemplify)["HOST1"]
+        assert get_end_args(siemplify)[1:] == (False, EXECUTION_STATE_COMPLETED)
+        assert (entry["status"], entry["error_type"], entry["task_id"]) == ("failure", "PERMISSION_DENIED", "g1")
+        assert fake.manager.get_task.call_count == 2
+        assert fake.manager.download_collected_file.call_count == 2
 
     def test_timeout_reports_unfinished_targets(self, tmp_path: pathlib.Path) -> None:
         """Verifies that a timeout fails the action and attaches JSON for finished and unfinished targets."""
@@ -521,6 +585,7 @@ class TestAcquireFileAction:
         entry = get_json_by_entity(siemplify)["HOST1"]
         assert (entry["error"], entry["error_type"]) == ("failed", "PERMISSION_DENIED")
         assert entry["task_id"] == "g1"
+        fake.manager.get_task.assert_called_once()
 
     def test_no_targets(self, tmp_path: pathlib.Path) -> None:
         """Verifies that a run with no supported entity and no Agent UUID returns false without an API call."""

@@ -30,6 +30,7 @@ from soar_sdk.SiemplifyUtils import unix_now
 
 from ..core import UtilsManager as utils
 from ..core.api_utils import validate_response
+from ..core.datamodels import Task
 from ..core.TrendVisionOneExceptions import TrendVisionOneException, TrendVisionOneTimeoutException
 from ..core.TrendVisionOneManager import TrendVisionOneManager
 from .common import SUMMARY_PATTERN, make_entity
@@ -319,3 +320,54 @@ def test_count_skipped_entities() -> None:
 
     assert utils.count_skipped_entities(entities, ("HOSTNAME", "ADDRESS")) == 2
     assert utils.count_skipped_entities([], ("HOSTNAME", "ADDRESS")) == 0
+
+
+class TestGetTaskFailure:
+    """Tests for mapping failed response task payloads to error types."""
+
+    @pytest.mark.parametrize(
+        ("status", "error", "expected_type"),
+        [
+            (
+                "failed",
+                {
+                    "code": "TaskError",
+                    "number": 4086004,
+                    "message": "Unable to collect file. The file has been moved or deleted.",
+                },
+                "FILE_NOT_FOUND",
+            ),
+            ("failed", {"code": "TaskError", "number": 4086004, "message": "Other text."}, "FILE_NOT_FOUND"),
+            (
+                "failed",
+                {"code": "TaskError", "message": "Unable to collect file. The file has been moved or deleted."},
+                "FILE_NOT_FOUND",
+            ),
+            (
+                "failed",
+                {
+                    "code": "TaskError",
+                    "number": 4009999,
+                    "message": "Unable to collect file. The file has been moved or deleted.",
+                },
+                "VENDOR_ERROR",
+            ),
+            ("failed", {"code": "TaskError", "number": 4009999, "message": "Agent error."}, "VENDOR_ERROR"),
+            ("failed", "unexpected non-dict", "VENDOR_ERROR"),
+            ("canceled", {"code": "TaskError", "number": 4086004, "message": "Canceled."}, "CANCELLED"),
+            ("rejected", None, "PERMISSION_DENIED"),
+        ],
+    )
+    def test_get_task_failure_maps_error_type(
+        self,
+        status: str,
+        error: object,
+        expected_type: str,
+    ) -> None:
+        """Verifies that collect-file missing-file tasks map to FILE_NOT_FOUND and other failures keep their type."""
+        task = Task(raw_data={"status": status, "error": error}, status=status, id="RM-1")
+
+        failure = utils.get_task_failure(task)
+
+        assert failure["error_type"] == expected_type
+        assert failure["error"]

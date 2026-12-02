@@ -37,6 +37,8 @@ from .TrendVisionOneExceptions import TrendVisionOneTimeoutException
 
 from .constants import (
     CANCELED_STATUS,
+    COLLECT_FILE_NOT_FOUND_ERROR_NUMBER,
+    COLLECT_FILE_NOT_FOUND_MESSAGE,
     ENDPOINT_NOT_FOUND_MESSAGE,
     FAILED_STATUS,
     GLOBAL_TIMEOUT_THRESHOLD_IN_MIN,
@@ -478,9 +480,18 @@ def get_task_failure(task: datamodels.Task) -> dict[str, str]:
         The error and error_type keys of the JSON result.
 
     """
-    message = (task.raw_data.get("error") or {}).get("message") or f"The task ended with status {task.status}."
+    raw_error = task.raw_data.get("error")
+    error = raw_error if isinstance(raw_error, dict) else {}
+    message = error.get("message") or f"The task ended with status {task.status}."
+    error_type = TASK_STATUS_ERROR_TYPES.get(task.status, ErrorType.VENDOR_ERROR)
+    error_number = error.get("number")
+    if task.status == FAILED_STATUS and (
+        error_number == COLLECT_FILE_NOT_FOUND_ERROR_NUMBER
+        or (error_number is None and COLLECT_FILE_NOT_FOUND_MESSAGE in message.lower())
+    ):
+        error_type = ErrorType.FILE_NOT_FOUND
 
-    return {"error": message, "error_type": TASK_STATUS_ERROR_TYPES.get(task.status, ErrorType.VENDOR_ERROR)}
+    return {"error": message, "error_type": error_type}
 
 
 def get_endpoint_search_args(target: DomainEntityInfo | str) -> dict[str, str]:

@@ -288,6 +288,48 @@ def attach_file(siemplify: SiemplifyAction, path: pathlib.Path) -> None:
         siemplify.LOGGER.exception(f"Unable to attach {path.name} to the case.")
 
 
+def _download_with_url_refresh(
+    context: AcquireContext,
+    guid: str,
+    task: Task,
+    destination: pathlib.Path,
+    max_seconds: float,
+) -> tuple[Task, str]:
+    """Download the archive of a succeeded task, refreshing the task URL once on HTTP 403.
+
+    Args:
+        context: The action runtime context and async state.
+        guid: The agent GUID.
+        task: The succeeded collect file task.
+        destination: The local path to write the archive to.
+        max_seconds: The time limit of the download, in seconds.
+
+    Returns:
+        The task used for the download and the local path of the archive.
+
+    """
+    try:
+        local_path = context.manager.download_collected_file(
+            task.raw_data.get("resourceLocation"),
+            str(destination),
+            max_seconds,
+        )
+    except Exception as error:
+        if classify_exception(error)[2] != HTTPStatus.FORBIDDEN:
+            raise
+        context.siemplify.LOGGER.info(
+            f"Download for agent {guid} returned HTTP 403. Refreshing the task URL and retrying once."
+        )
+        task = context.manager.get_task(task_url=context.state["pending"][guid]["task_url"])
+        local_path = context.manager.download_collected_file(
+            task.raw_data.get("resourceLocation"),
+            str(destination),
+            max_seconds,
+        )
+
+    return task, local_path
+
+
 def download_file(context: AcquireContext, guid: str, task: Task, max_seconds: float) -> SingleJson:
     """Download the archive of a succeeded task and build the success result.
 
@@ -305,11 +347,8 @@ def download_file(context: AcquireContext, guid: str, task: Task, max_seconds: f
     task_id = task.id or context.state["pending"][guid]["task_id"]
     requested_file_path = raw_task.get("filePath") or context.state["file_path"]
     destination = get_download_folder(context.siemplify) / build_file_name(task_id, requested_file_path)
-    local_path = context.manager.download_collected_file(
-        raw_task.get("resourceLocation"),
-        str(destination),
-        max_seconds,
-    )
+    task, local_path = _download_with_url_refresh(context, guid, task, destination, max_seconds)
+    raw_task = task.raw_data
     attach_file(context.siemplify, destination)
 
     return {
