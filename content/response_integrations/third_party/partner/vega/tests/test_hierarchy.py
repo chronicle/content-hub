@@ -34,7 +34,7 @@ from core.mapping import (
     stub_to_alert,
     tags_from_events,
 )
-from core.Remediator import extract_sync_targets
+from core.sync_targets import extract_sync_targets
 
 
 def test_case_display_name_uses_entity_display_id_and_name() -> None:
@@ -784,6 +784,45 @@ def test_extract_sync_targets_legacy_batch_title_does_not_close_incident() -> No
     assert targets["mode"] == "alerts"
     assert targets["incident_ids"] == []
     assert targets["alert_ids"] == [uuid]
+
+
+def test_extract_sync_targets_skips_child_events_on_related_batch() -> None:
+    targets = extract_sync_targets({
+        "events": [
+            {
+                "vega_entity_type": "Alert",
+                "vega_id": "alert-1",
+                "vega_incident_id": "inc-1",
+            },
+            {
+                "vega_entity_type": "Alert Event",
+                "vega_id": "alert-1:event:0",
+                "vega_incident_id": "inc-1",
+            },
+        ]
+    })
+    assert targets["mode"] == "alerts"
+    assert targets["alert_ids"] == ["alert-1"]
+    assert targets["incident_ids"] == []
+
+
+def test_extract_sync_targets_reads_json_additional_properties() -> None:
+    targets = extract_sync_targets({
+        "cyberAlerts": [
+            {
+                "securityEvents": [
+                    {
+                        "additionalProperties": json.dumps({
+                            "vega_id": "alert-9",
+                            "vega_entity_type": "Alert",
+                        })
+                    }
+                ]
+            }
+        ]
+    })
+    assert targets["mode"] == "alerts"
+    assert targets["alert_ids"] == ["alert-9"]
 
 
 def test_soar_meta_round_trip() -> None:

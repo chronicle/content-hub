@@ -30,16 +30,6 @@ PASSWORD_SYMBOLS = "!@#$%^&*-_=+"
 
 CONNECTOR_NAME = "Vega Alerts and Incidents Connector"
 CHECKPOINT_PROPERTY_KEY = "vega_ingestion_checkpoint"
-REMEDIATION_PROPERTY_KEY = "vega_sync_state"
-SOAR_CASE_SEARCH_PATH = "external/v1/search/CaseSearchEverything"
-SOAR_CASE_DETAILS_PATH = "external/v1/cases/GetCaseFullDetails/{case_id}"
-SOAR_SEARCH_PAGE_SIZE = 50
-# CaseSearchEverything: 1 = last modification (a case close updates this).
-SOAR_TIME_RANGE_MODIFIED = 1
-SOAR_DETAILS_GET_CAP = 25
-# CaseDataStatus.CLOSED in SecOps/Siemplify.
-SOAR_CASE_STATUS_CLOSED = 2
-SOAR_CASE_STATUS_OPEN = (0, 1)
 
 DEFAULT_API_ROOT = "https://api.vega.io"
 LOGIN_PATH = "/api/v1/login_machine"
