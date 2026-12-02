@@ -110,6 +110,8 @@ MAX_BACKFILL_RANGE_DAYS = 180
 MAX_FLARE_PAGE_SIZE = 10
 # Package / integration release version (keep defs in sync).
 INTEGRATION_VERSION = 2.13
+# Sent on every Flare HTTP request (session default headers).
+USER_AGENT = f"Flare-Google-SecOps-SOAR/{INTEGRATION_VERSION}"
 SEVERITY_OPTIONS = ("info", "low", "medium", "high", "critical")
 # Alert rule risks[] on GET /firework/v4/alerts/ (1 = info … 5 = critical).
 RISK_ID_TO_SEVERITY = {
@@ -192,11 +194,17 @@ SERVER_ERROR = 500
 
 # https://api.docs.flare.io/concepts/rate-limits-and-quotas
 # Limits are per organization. Search and basic are independent buckets.
-FLARE_BASIC_REQUESTS_PER_SECOND = 4
-FLARE_SEARCH_REQUESTS_PER_SECOND = 1
+# Stay slightly under Flare's caps so concurrent connector + playbook processes
+# on the same host still fit after cross-process pacing.
+FLARE_BASIC_REQUESTS_PER_SECOND = 3
+FLARE_SEARCH_REQUESTS_PER_SECOND = 0.85
 # Flare: on HTTP 429, wait 10 seconds before retrying.
 FLARE_RATE_LIMIT_RETRY_WAIT_SECONDS = 10
 FLARE_HTTP_RETRIES = 5
+# Extra application-level 429 attempts after urllib3 retries are exhausted.
+FLARE_RATE_LIMIT_APP_RETRIES = 3
+# Entities search can return more than the connector event page size per call.
+FLARE_ENTITIES_PAGE_SIZE = 50
 
 # Operator-facing Flare HTTP messages (shared by manager + utils).
 MSG_BAD_REQUEST = (
@@ -213,7 +221,8 @@ MSG_NOT_FOUND = (
     "Requested Flare resource was not found. Verify the tenant ID and filters."
 )
 MSG_RATE_LIMIT = (
-    "Flare rate limit reached after retries. The next connector run will try again."
+    "Flare rate limit reached after retries. Wait a moment and try again "
+    "(Flare allows 4 basic requests/second and 1 search request/second per organization)."
 )
 MSG_SERVER_ERROR = (
     "Flare service is temporarily unavailable. Please try again later."

@@ -9,11 +9,28 @@ from ..core.exceptions import (
     FlareUnauthorizedException,
     FlareValidationException,
 )
+from ..core import FlareManager as flare_manager_mod
+from ..core.constants import USER_AGENT
 from ..core.FlareManager import FlareManager
 from .core.product import FakeResponse, Flare
 
 # Captured at import time, before the autouse fixture replaces it per test.
 _REAL_REQUEST = FlareManager._request_with_auth_retry
+
+
+def test_session_sets_user_agent() -> None:
+    manager = FlareManager(api_key="key", tenant_id=42)
+    assert manager._session.headers.get("User-Agent") == USER_AGENT
+
+
+def test_request_pace_is_cross_process(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(flare_manager_mod.tempfile, "gettempdir", lambda: str(tmp_path))
+    pace = flare_manager_mod._RequestPace(10, "basic", "test-key")
+    started = flare_manager_mod.time.time()
+    pace.wait()
+    pace.wait()
+    elapsed = flare_manager_mod.time.time() - started
+    assert elapsed >= 0.08
 
 
 class _FakeClient:
@@ -61,6 +78,7 @@ class TestRequestHandling:
 
     def test_429_maps_to_rate_limit(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(FlareManager, "_request_with_auth_retry", _REAL_REQUEST)
+        monkeypatch.setattr(flare_manager_mod, "FLARE_RATE_LIMIT_APP_RETRIES", 0)
         manager = _manager()
         manager.client = _FakeClient([FakeResponse({}, 429)])
 
@@ -69,11 +87,28 @@ class TestRequestHandling:
 
     def test_rate_limit_error_from_sdk_maps_to_rate_limit(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(FlareManager, "_request_with_auth_retry", _REAL_REQUEST)
+        monkeypatch.setattr(flare_manager_mod, "FLARE_RATE_LIMIT_APP_RETRIES", 0)
         manager = _manager()
         manager.client = _FakeClient([Exception("429 Too Many Requests")])
 
         with pytest.raises(FlareRateLimitException):
             manager._call("get", "/x")
+
+    def test_429_app_retries_then_succeeds(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(FlareManager, "_request_with_auth_retry", _REAL_REQUEST)
+        waits: list[str] = []
+        monkeypatch.setattr(
+            flare_manager_mod,
+            "_wait_for_rate_limit",
+            lambda reason="HTTP 429": waits.append(reason),
+        )
+        manager = _manager()
+        manager.client = _FakeClient(
+            [FakeResponse({}, 429), FakeResponse({"ok": True})]
+        )
+
+        assert manager._call("get", "/x") == {"ok": True}
+        assert waits == ["HTTP 429"]
 
     @pytest.mark.parametrize(
         ("status", "expected"),

@@ -330,18 +330,18 @@ def _timestamp(event: dict) -> str:
     )
 
 
-def _unix_timestamp(event: dict, fallback_time: int) -> int:
-    """Parse the event timestamp into a UNIX timestamp in milliseconds."""
-    ts_str = _timestamp(event)
-    if not ts_str:
+def _parse_unix_ms(ts_str: Any, fallback_time: int) -> int:
+    """Parse an ISO timestamp string into UNIX milliseconds."""
+    text = str(ts_str or "").strip()
+    if not text:
         return fallback_time
     try:
-        ts_str = ts_str.replace("Z", "+00:00")
-        dt = datetime.datetime.fromisoformat(ts_str)
+        text = text.replace("Z", "+00:00")
+        dt = datetime.datetime.fromisoformat(text)
         return int(dt.timestamp() * 1000)
     except Exception:
         try:
-            clean_str = ts_str.split("+")[0].replace("Z", "")
+            clean_str = text.split("+")[0].replace("Z", "")
             if "." in clean_str:
                 dt = datetime.datetime.strptime(clean_str, "%Y-%m-%dT%H:%M:%S.%f")
             else:
@@ -349,6 +349,27 @@ def _unix_timestamp(event: dict, fallback_time: int) -> int:
             return int(dt.replace(tzinfo=datetime.timezone.utc).timestamp() * 1000)
         except Exception:
             return fallback_time
+
+
+def _unix_timestamp(event: dict, fallback_time: int) -> int:
+    """Parse the preferred event timestamp into UNIX milliseconds."""
+    return _parse_unix_ms(_timestamp(event), fallback_time)
+
+
+def _event_start_end_times(event: dict, fallback_time: int) -> tuple[int, int]:
+    """Event StartTime <- estimated_created_at; EndTime <- matched_at."""
+    meta = _metadata(event)
+    start = _parse_unix_ms(
+        meta.get("estimated_created_at") or meta.get("created_at") or meta.get("matched_at"),
+        fallback_time,
+    )
+    end = _parse_unix_ms(
+        meta.get("matched_at") or meta.get("estimated_created_at") or meta.get("created_at"),
+        fallback_time,
+    )
+    if end < start:
+        end = start
+    return start, end
 
 
 _IPV4_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
@@ -668,6 +689,7 @@ def build_event_dict(
     payload["sa_rule_severity"] = severity
     payload["event_type"] = event_type
     payload["status"] = _status(event)
+    _set_if(payload, "remediated_at", tenant.get("remediated_at"))
     payload["tenant_id"] = str(tenant_id if tenant_id not in (None, "") else "")
 
     # Present only when the connector fetched this event from an alert rule.
@@ -683,6 +705,8 @@ def build_event_dict(
     _set_if(payload, "matched_at", meta.get("matched_at"))
     if not payload.get("estimated_created_at") and not payload.get("matched_at"):
         _set_if(payload, "estimated_created_at", _timestamp(event))
+    # UDM metadata.collected_timestamp <- Flare matched_at
+    _set_if(payload, "collected_timestamp", payload.get("matched_at") or payload.get("estimated_created_at"))
 
     _set_if(payload, "description", description)
     _set_if(payload, "source_name", source.get("name"))
@@ -759,10 +783,10 @@ def create_alerts(
         finding_key = _uid(event) or str(uuid.uuid4())
         # TEMP: suffix ticket/display ids so already-ingested Flare UIDs are
         # treated as new alerts during re-test. Remove before shipping.
-        ingest_test_suffix = ":test-99"
+        ingest_test_suffix = ":test-108"
         alert_id = f"{tenant_key}:{finding_key}{ingest_test_suffix}"
         severity = _severity(event)
-        event_time = _unix_timestamp(event, current_time)
+        start_time, end_time = _event_start_end_times(event, current_time)
         description = _description(event)
         alert_metadata = _alert_rule_metadata(event)
         source_url = _source_system_url(event)
@@ -777,8 +801,8 @@ def create_alerts(
         grouping_key = _grouping_key(event)
         alert.source_grouping_identifier = grouping_key
         alert.sourceGroupIdentifier = grouping_key
-        alert.start_time = event_time
-        alert.end_time = event_time
+        alert.start_time = start_time
+        alert.end_time = end_time
         alert.priority = SEVERITY_TO_ALERT_PRIORITY.get(severity, 40)
         alert.severity = severity
         alert.sa_rule_severity = severity
@@ -794,7 +818,7 @@ def create_alerts(
             or f"1 Flare threat exposure finding of type {source_type}."
         )
         alert.case_tags = [VENDOR_NAME, source_type]
-        event_payload = build_event_dict(event, event_time, event_time, tenant_id)
+        event_payload = build_event_dict(event, start_time, end_time, tenant_id)
         # TEMP: suffix the event type (for example ":test-89-service") so the
         # tenant registers a fresh ontology event row during re-test. The
         # connector EventClassId setting reads event_type. Remove before shipping.

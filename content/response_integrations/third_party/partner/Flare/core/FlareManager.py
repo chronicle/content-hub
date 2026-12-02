@@ -3,13 +3,17 @@ Flare API manager for the Flare - Google SecOps integration.
 
 Uses the official flareio SDK (FlareApiClient) which handles JWT generation
 and auto-refresh. Paces calls to Flare's per-organization limits (basic 4/s,
-search 1/s) and retries HTTP 429 after the 10 seconds Flare recommends.
-Also retries 5xx and refreshes the token once on HTTP 401.
+search 1/s) across processes on the same host, and retries HTTP 429 after the
+10 seconds Flare recommends. Also retries 5xx and refreshes the token once on
+HTTP 401.
 """
 
 from __future__ import annotations
 
+import hashlib
 import logging
+import os
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -19,6 +23,11 @@ import requests
 from flareio import FlareApiClient
 from requests.adapters import HTTPAdapter
 from urllib3.util import Retry
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-Unix hosts
+    fcntl = None  # type: ignore[assignment]
 
 from .constants import (
     BAD_REQUEST,
@@ -49,7 +58,9 @@ from .constants import (
     EVENT_ACTION_TYPES,
     EVENT_FIELD_EXPAND_OPTIONS,
     FLARE_BASIC_REQUESTS_PER_SECOND,
+    FLARE_ENTITIES_PAGE_SIZE,
     FLARE_HTTP_RETRIES,
+    FLARE_RATE_LIMIT_APP_RETRIES,
     FLARE_RATE_LIMIT_RETRY_WAIT_SECONDS,
     FLARE_SEARCH_REQUESTS_PER_SECOND,
     FORBIDDEN,
@@ -69,6 +80,7 @@ from .constants import (
     TOO_MANY_REQUESTS,
     MD_TYPE_LABEL,
     UNAUTHORIZED,
+    USER_AGENT,
 )
 from .exceptions import (
     FlareBadRequestException,
@@ -96,21 +108,66 @@ _ORG_LIMITERS_LOCK = threading.Lock()
 
 
 class _RequestPace:
-    """Space calls so a bucket stays at or under its requests-per-second cap."""
+    """Space calls so a bucket stays at or under its requests-per-second cap.
 
-    def __init__(self, requests_per_second: float) -> None:
-        self._interval = 1.0 / requests_per_second
+    Uses a per-API-key lock file so concurrent SOAR playbook/connector processes
+    on the same host share the organization budget instead of each bursting at
+    the in-process limit.
+    """
+
+    def __init__(self, requests_per_second: float, pace_name: str, api_key: str) -> None:
+        self._interval = 1.0 / max(float(requests_per_second), 0.01)
         self._lock = threading.Lock()
         self._next = 0.0
+        digest = hashlib.sha256(f"{api_key}:{pace_name}".encode("utf-8")).hexdigest()[:16]
+        self._path = os.path.join(
+            tempfile.gettempdir(),
+            f"flare_pace_{pace_name}_{digest}.lock",
+        )
 
     def wait(self) -> None:
         with self._lock:
+            if fcntl is None:
+                self._wait_in_process()
+                return
+            self._wait_cross_process()
+
+    def _wait_in_process(self) -> None:
+        now = time.monotonic()
+        delay = self._next - now
+        if delay > 0:
+            time.sleep(delay)
             now = time.monotonic()
-            delay = self._next - now
-            if delay > 0:
-                time.sleep(delay)
-                now = time.monotonic()
-            self._next = now + self._interval
+        self._next = now + self._interval
+
+    def _wait_cross_process(self) -> None:
+        with open(self._path, "a+", encoding="utf-8") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            try:
+                fh.seek(0)
+                raw = fh.read().strip()
+                last = float(raw) if raw else 0.0
+                now = time.time()
+                delay = (last + self._interval) - now
+                if delay > 0:
+                    time.sleep(delay)
+                    now = time.time()
+                fh.seek(0)
+                fh.truncate()
+                fh.write(f"{now:.6f}")
+                fh.flush()
+            finally:
+                fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+def _wait_for_rate_limit(reason: str = "HTTP 429") -> None:
+    wait = float(FLARE_RATE_LIMIT_RETRY_WAIT_SECONDS)
+    logger.warning(
+        "Flare rate limit reached (%s). Waiting %.0f seconds before retry.",
+        reason,
+        wait,
+    )
+    time.sleep(wait)
 
 
 class _FlareRetry(Retry):
@@ -145,7 +202,12 @@ def _is_search_url(url: str) -> bool:
 
 def _is_rate_limit_error(exc: BaseException) -> bool:
     text = str(exc).lower()
-    return "429" in text or "ratelimit" in text or "rate limit" in text
+    if "429" in text or "ratelimit" in text or "rate limit" in text:
+        return True
+    cause = getattr(exc, "__cause__", None)
+    if cause is not None and cause is not exc:
+        return _is_rate_limit_error(cause)
+    return False
 
 
 def _limiters_for(api_key: str) -> tuple[_RequestPace, _RequestPace]:
@@ -153,8 +215,8 @@ def _limiters_for(api_key: str) -> tuple[_RequestPace, _RequestPace]:
         existing = _ORG_LIMITERS.get(api_key)
         if existing is None:
             existing = (
-                _RequestPace(FLARE_BASIC_REQUESTS_PER_SECOND),
-                _RequestPace(FLARE_SEARCH_REQUESTS_PER_SECOND),
+                _RequestPace(FLARE_BASIC_REQUESTS_PER_SECOND, "basic", api_key),
+                _RequestPace(FLARE_SEARCH_REQUESTS_PER_SECOND, "search", api_key),
             )
             _ORG_LIMITERS[api_key] = existing
         return existing
@@ -187,6 +249,8 @@ class _TimeoutHTTPAdapter(HTTPAdapter):
 def _build_session(api_key: str, ssl_verify: bool = True) -> requests.Session:
     session = requests.Session()
     session.verify = ssl_verify
+    # Apply to every Flare call on this session (including token generation).
+    session.headers["User-Agent"] = USER_AGENT
     basic_pace, search_pace = _limiters_for(api_key)
     retry = _FlareRetry(
         total=FLARE_HTTP_RETRIES,
@@ -271,29 +335,49 @@ class FlareManager:
         return self.client._request(method=method.upper(), url=path, **kwargs)
 
     def _request_with_auth_retry(self, method: str, path: str, **kwargs):
-        """Execute SDK request; on 401 refresh token and retry once."""
-        try:
-            resp = self._invoke(method, path, **kwargs)
-        except Exception as exc:
-            if _is_rate_limit_error(exc):
-                raise FlareRateLimitException(MSG_RATE_LIMIT) from exc
-            raise
-        if resp.status_code == UNAUTHORIZED:
-            try:
-                self._refresh_token()
-            except FlareException:
-                raise
-            except Exception as exc:
-                if _is_rate_limit_error(exc):
-                    raise FlareRateLimitException(MSG_RATE_LIMIT) from exc
-                raise FlareUnauthorizedException(MSG_UNAUTHORIZED) from exc
+        """Execute SDK request; refresh once on 401; wait/retry on lingering 429."""
+        attempts = 1 + max(int(FLARE_RATE_LIMIT_APP_RETRIES), 0)
+        last_resp = None
+        for attempt in range(attempts):
             try:
                 resp = self._invoke(method, path, **kwargs)
             except Exception as exc:
+                if _is_rate_limit_error(exc) and attempt + 1 < attempts:
+                    _wait_for_rate_limit(format_user_facing_error(exc))
+                    continue
                 if _is_rate_limit_error(exc):
                     raise FlareRateLimitException(MSG_RATE_LIMIT) from exc
                 raise
-        return resp
+
+            if resp.status_code == UNAUTHORIZED:
+                try:
+                    self._refresh_token()
+                except FlareException:
+                    raise
+                except Exception as exc:
+                    if _is_rate_limit_error(exc) and attempt + 1 < attempts:
+                        _wait_for_rate_limit(format_user_facing_error(exc))
+                        continue
+                    if _is_rate_limit_error(exc):
+                        raise FlareRateLimitException(MSG_RATE_LIMIT) from exc
+                    raise FlareUnauthorizedException(MSG_UNAUTHORIZED) from exc
+                try:
+                    resp = self._invoke(method, path, **kwargs)
+                except Exception as exc:
+                    if _is_rate_limit_error(exc) and attempt + 1 < attempts:
+                        _wait_for_rate_limit(format_user_facing_error(exc))
+                        continue
+                    if _is_rate_limit_error(exc):
+                        raise FlareRateLimitException(MSG_RATE_LIMIT) from exc
+                    raise
+
+            if resp.status_code == TOO_MANY_REQUESTS and attempt + 1 < attempts:
+                last_resp = resp
+                _wait_for_rate_limit("HTTP 429")
+                continue
+            return resp
+
+        return last_resp if last_resp is not None else self._invoke(method, path, **kwargs)
 
     # --- Discovery ---
 
@@ -1005,6 +1089,7 @@ class FlareManager:
             ENDPOINT_ENTITIES_LIST,
             body=body,
             max_records=max_records,
+            page_size=min(FLARE_ENTITIES_PAGE_SIZE, max(int(max_records), 1)),
             context="List entities",
         )
 

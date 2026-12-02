@@ -120,7 +120,7 @@ def test_labels_then_details_flare_uid_flare_url_order() -> None:
     assert payload["details"]
 
 
-def test_stealer_log_keeps_all_labels_untruncated() -> None:
+def test_stealer_log_omits_absent_labels_and_keeps_present_ones_before_details() -> None:
     from ..core.event_type_field_mapping import map_event_type_fields
 
     event = {
@@ -131,10 +131,25 @@ def test_stealer_log_keeps_all_labels_untruncated() -> None:
             "severity": "high",
             "flare_url": "https://app.flare.io/#/stealer_log/example/1",
         },
-        "data": {},
+        "data": {
+            "malware_information": {"malware_family": "Lumastealer"},
+            "victim_information": {
+                "username": "desktop-user",
+                "ip_address": "203.0.113.24",
+            },
+            "stealer_browser": [
+                {
+                    "url": "https://example.com",
+                    "username": "user",
+                    "password": "secret",
+                }
+            ],
+        },
     }
     labels = map_event_type_fields(event)
-    assert len(labels) >= 17
+    assert labels
+    assert "Malware family" in labels
+    assert "Hostname" not in labels
     payload = build_event_dict(event, 1, 1, tenant_id=1)
     for label in labels:
         assert label in payload
@@ -544,15 +559,15 @@ def test_event_type_fields_listing_combined_and_flags() -> None:
     assert payload["Price"] == "1.0 usd"
     assert payload["Seller"] == "Elan Sel'Sabagno"
     assert payload["Market category"] == "Fraud"
-    assert payload["In stock"] == ""
-    assert payload["Escrow required"] == ""
+    assert "In stock" not in payload
+    assert "Escrow required" not in payload
     assert payload["Listing URL (text)"] == event["data"]["url"]
     assert payload["Ships from"] == "Worldwide"
     assert payload["Ships to"] == "Core world"
     assert payload["Seller ID"] == "Elan Sel'Sabagno"
 
 
-def test_event_type_fields_service_empty_when_missing() -> None:
+def test_event_type_fields_service_omits_absent_paths() -> None:
     event = {
         "metadata": {"type": "service", "uid": "service/1", "severity": "low"},
         "data": {
@@ -566,13 +581,16 @@ def test_event_type_fields_service_empty_when_missing() -> None:
 
     assert payload["IP address, port"] == "198.51.100.7, 8443"
     assert payload["Product"] == "Apache httpd"
-    assert payload["Protocol"] == ""
-    assert payload["Hostname"] == ""
-    assert payload["Network owner, ASN"] == ""
-    assert payload["Country"] == ""
-    assert payload["Service URL (text)"] == ""
-    assert payload["Service response (monospace)"] == ""
-    assert payload["Possible vulnerabilities (CVE, plain text)"] == ""
+    for absent in (
+        "Protocol",
+        "Hostname",
+        "Network owner, ASN",
+        "Country",
+        "Service URL (text)",
+        "Service response (monospace)",
+        "Possible vulnerabilities (CVE, plain text)",
+    ):
+        assert absent not in payload
 
 
 def test_event_type_fields_chat_message_forward_condition() -> None:
@@ -590,13 +608,11 @@ def test_event_type_fields_chat_message_forward_condition() -> None:
     payload = build_event_dict(event, 1, 1)
     assert payload["Message"] == "hello"
     assert payload["Forwarded"] == "No"
-    assert payload["Forwarded from"] == ""
+    assert "Forwarded from" not in payload
     assert payload["Author"] == "author"
     assert payload["Channel or group"] == "room"
-    assert payload["Posted at"] == ""
-    assert payload["Parent UID"] == ""
-    assert payload["Author ID"] == ""
-    assert payload["Conversation ID"] == ""
+    for absent in ("Posted at", "Parent UID", "Author ID", "Conversation ID"):
+        assert absent not in payload
 
     event["data"]["was_forwarded"] = True
     forwarded = build_event_dict(event, 1, 1)
@@ -625,10 +641,77 @@ def test_event_type_fields_bot_price_combine() -> None:
     assert payload["Listing URL (text, not a link)"] == "http://bot.example/item/1"
     assert payload["Country"] == "US"
     assert payload["Operating system"] == "Windows 11"
-    assert payload["Malware installed at"] == ""
-    assert payload["Internet provider"] == ""
-    assert payload["Location"] == ""
-    assert payload["Seller ID"] == ""
+    for absent in (
+        "Malware installed at",
+        "Internet provider",
+        "Location",
+        "Seller ID",
+    ):
+        assert absent not in payload
+
+
+def test_driller_omits_created_at_when_path_absent() -> None:
+    event = {
+        "metadata": {
+            "type": "driller",
+            "uid": "driller/1",
+            "estimated_created_at": "2026-08-14T15:30:59Z",
+            "matched_at": "2026-08-14T16:09:56Z",
+            "severity": "low",
+        },
+        "data": {
+            "actor": {"id": "flare-davidm", "name": "flare-davidm"},
+            "title": "File docs/guides/cookie-monitoring.mdx",
+            "repository": "Flared/docs-api",
+            "type": "code",
+            "sha": "d3cfada4",
+            "url": "https://github.com/example",
+            "content": "example",
+        },
+        "event_type": "driller_source_code",
+    }
+    payload = build_event_dict(event, 1, 1)
+    assert payload["Repository"] == "Flared/docs-api"
+    assert payload["File or resource"] == "File docs/guides/cookie-monitoring.mdx"
+    assert "Created at" not in payload
+    assert payload["estimated_created_at"] == "2026-08-14T15:30:59Z"
+    assert payload["matched_at"] == "2026-08-14T16:09:56Z"
+    assert payload["collected_timestamp"] == "2026-08-14T16:09:56Z"
+    assert "remediated_at" not in payload
+
+    event["data"]["created_at"] = None
+    with_null = build_event_dict(event, 1, 1)
+    assert with_null["Created at"] == ""
+
+    event["tenant_metadata"] = {"remediated_at": "2026-11-16T19:12:03.597808Z"}
+    remediated = build_event_dict(event, 1, 1)
+    assert remediated["status"] == "remediated"
+    assert remediated["remediated_at"] == "2026-11-16T19:12:03.597808Z"
+
+
+def test_event_start_end_times_from_estimated_and_matched() -> None:
+    from ..core.AlertPackager import _event_start_end_times
+
+    event = {
+        "metadata": {
+            "uid": "service/example/1",
+            "estimated_created_at": "2024-11-05T05:00:00Z",
+            "matched_at": "2024-11-05T05:33:04.656419Z",
+            "type": "service",
+            "severity": "low",
+        },
+        "event_type": "service",
+        "data": {},
+    }
+    start_ms, end_ms = _event_start_end_times(event, fallback_time=0)
+    payload = build_event_dict(event, start_ms, end_ms)
+    assert payload["StartTime"] == start_ms
+    assert payload["EndTime"] == end_ms
+    assert start_ms < end_ms
+    # 2024-11-05T05:00:00Z
+    assert start_ms == 1730782800000
+    # 2024-11-05T05:33:04.656419Z
+    assert end_ms == 1730784784656
 
 
 def test_event_type_fields_chat_message_from_event_json() -> None:

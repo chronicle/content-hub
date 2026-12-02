@@ -1,7 +1,8 @@
 """Map Flare Get Event JSON onto per-event_type display fields (Label -> value).
 
 Field lists come from ``flare-metron-field-mapping``. Only those Labels are
-emitted for each ``event_type``. Missing or empty JSON paths become ``""``.
+emitted for each ``event_type``. Labels are included only when their JSON path
+exists; present-but-empty/null values become ``""``; absent paths are omitted.
 """
 from __future__ import annotations
 
@@ -108,6 +109,20 @@ def _path(root: Any, *keys: str) -> Any:
     return current
 
 
+def _path_has(root: Any, *keys: str) -> bool:
+    """True when every key in the path exists (value may still be null/empty)."""
+    current = root
+    for key in keys:
+        if not isinstance(current, dict) or key not in current:
+            return False
+        current = current[key]
+    return True
+
+
+def _has(obj: Any, key: str) -> bool:
+    return isinstance(obj, dict) and key in obj
+
+
 def _dig(event: dict, *keys: str) -> Any:
     """Resolve a data path from nested dicts or dotted/flattened fallbacks."""
     data = _data(event)
@@ -127,8 +142,74 @@ def _dig(event: dict, *keys: str) -> Any:
     return nested
 
 
+def _data_has(event: dict, *keys: str) -> bool:
+    """True when the data path (or a flattened fallback key) exists on the event."""
+    data = _data(event)
+    if _path_has(data, *keys):
+        return True
+    if not keys:
+        return False
+    dotted = ".".join(keys)
+    if dotted in data:
+        return True
+    if f"data_{'_'.join(keys)}" in event:
+        return True
+    if f"data.{dotted}" in event:
+        return True
+    return False
+
+
 def _data_text(event: dict, *keys: str) -> str:
     return _text(_dig(event, *keys))
+
+
+def _put_key(out: dict[str, str], label: str, obj: Any, key: str) -> None:
+    """Set Label from ``obj[key]`` only when ``key`` exists on ``obj``."""
+    if not _has(obj, key):
+        return
+    out[label] = _text(obj[key])
+
+
+def _put_data(out: dict[str, str], label: str, event: dict, *keys: str) -> None:
+    """Set Label from a data.* path only when that path exists."""
+    if not _data_has(event, *keys):
+        return
+    out[label] = _data_text(event, *keys)
+
+
+def _put_items(out: dict[str, str], label: str, items: list[dict], key: str) -> None:
+    """Set Label from expand items only when at least one item has ``key``."""
+    if not any(_has(item, key) for item in items):
+        return
+    out[label] = _items_field(items, key)
+
+
+def _put_combine(
+    out: dict[str, str],
+    label: str,
+    obj: Any,
+    *keys: str,
+    sep: str = " ",
+) -> None:
+    """Set a combined Label when any of the listed keys exist on ``obj``."""
+    if not isinstance(obj, dict) or not any(key in obj for key in keys):
+        return
+    out[label] = _combine(*(obj.get(key) for key in keys), sep=sep)
+
+
+def _put_join(out: dict[str, str], label: str, obj: Any, key: str) -> None:
+    if not _has(obj, key):
+        return
+    out[label] = _join(_as_list(obj[key]))
+
+
+def _highlight_has(event: dict, *names: str) -> bool:
+    highlights = _as_dict(event.get("highlights"))
+    for name in names:
+        for key in (name, f"{name}.specchar", f"{name}.with_term_vector"):
+            if key in highlights:
+                return True
+    return False
 
 
 def _highlight_text(event: dict, *names: str) -> str:
@@ -233,8 +314,9 @@ def normalize_event_type(event_type: str | None) -> str:
     return raw
 
 
-def _empty(labels: tuple[str, ...]) -> dict[str, str]:
-    return {label: "" for label in labels}
+def _empty(labels: tuple[str, ...] = ()) -> dict[str, str]:
+    """Start a Label map. Labels are added only when their JSON path exists."""
+    return {}
 
 
 def _leaked_credential(event: dict) -> dict[str, str]:
@@ -248,20 +330,20 @@ def _leaked_credential(event: dict) -> dict[str, str]:
         )
     )
     source = _as_dict(_dig(event, "source"))
-    out["Identity"] = _data_text(event, "identity_name")
-    out["Password or hash"] = _data_text(event, "password")
-    out["Source"] = _text(source.get("name"))
-    out["Imported into Flare"] = _data_text(event, "imported_at")
-    out["Source ID"] = _text(source.get("id"))
+    _put_data(out, "Identity", event, "identity_name")
+    _put_data(out, "Password or hash", event, "password")
+    _put_key(out, "Source", source, "name")
+    _put_data(out, "Imported into Flare", event, "imported_at")
+    _put_key(out, "Source ID", source, "id")
     return out
 
 
 def _valid_like_credential(event: dict) -> dict[str, str]:
     out = _empty(("Identity", "Credential hash", "IdP integration ID"))
     data = _data(event)
-    out["Identity"] = _text(data.get("identity_name"))
-    out["Credential hash"] = _text(data.get("credential_hash"))
-    out["IdP integration ID"] = _text(data.get("tenant_integration_id"))
+    _put_key(out, "Identity", data, "identity_name")
+    _put_key(out, "Credential hash", data, "credential_hash")
+    _put_key(out, "IdP integration ID", data, "tenant_integration_id")
     return out
 
 
@@ -275,10 +357,10 @@ def _mitigated_credential(event: dict) -> dict[str, str]:
         )
     )
     data = _data(event)
-    out["Identity"] = _text(data.get("identity_name"))
-    out["Action taken by IdP (raw value)"] = _text(data.get("mitigation_action"))
-    out["Credential hash"] = _text(data.get("credential_hash"))
-    out["IdP integration ID"] = _text(data.get("tenant_integration_id"))
+    _put_key(out, "Identity", data, "identity_name")
+    _put_key(out, "Action taken by IdP (raw value)", data, "mitigation_action")
+    _put_key(out, "Credential hash", data, "credential_hash")
+    _put_key(out, "IdP integration ID", data, "tenant_integration_id")
     return out
 
 
@@ -307,35 +389,33 @@ def _stealer_log(event: dict) -> dict[str, str]:
     data = _data(event)
     malware = _as_dict(data.get("malware_information"))
     victim = _as_dict(data.get("victim_information"))
-    out["Malware family"] = _text(malware.get("malware_family"))
-    out["Infected at"] = _text(malware.get("infected_at"))
-    out["Device user"] = _text(victim.get("username"))
+    _put_key(out, "Malware family", malware, "malware_family")
+    _put_key(out, "Infected at", malware, "infected_at")
+    _put_key(out, "Device user", victim, "username")
 
     credentials = _expand_items(event, "credentials")
-    out["Site URL (text, not a link)"] = _items_field(credentials, "url")
-    out["Username"] = _items_field(credentials, "username")
-    out["Password"] = _items_field(credentials, "password")
-    out["App"] = _items_field(credentials, "application")
+    _put_items(out, "Site URL (text, not a link)", credentials, "url")
+    _put_items(out, "Username", credentials, "username")
+    _put_items(out, "Password", credentials, "password")
+    _put_items(out, "App", credentials, "application")
 
     cookies = _expand_items(event, "cookies")
-    out["Domain"] = _items_field(cookies, "host_key")
-    out["Name"] = _items_field(cookies, "name")
-    out["Value"] = _items_field(cookies, "value")
-    out["Expires"] = _items_field(cookies, "expires_utc")
+    _put_items(out, "Domain", cookies, "host_key")
+    _put_items(out, "Name", cookies, "name")
+    _put_items(out, "Value", cookies, "value")
+    _put_items(out, "Expires", cookies, "expires_utc")
 
-    hostname = _hostname_from_hardware(victim.get("hardware"))
-    if hostname:
-        out["Hostname"] = hostname
-    else:
-        # MD: hide if none — omit the key when there is no HOSTNAME entry.
-        out.pop("Hostname", None)
+    if _has(victim, "hardware"):
+        hostname = _hostname_from_hardware(victim.get("hardware"))
+        if hostname:
+            out["Hostname"] = hostname
 
-    out["IP address"] = _text(victim.get("ip_address"))
-    out["Country"] = _text(victim.get("country_code"))
-    out["Operating system"] = _text(victim.get("os"))
-    out["Antivirus"] = _join(_as_list(victim.get("anti_viruses")))
-    out["Ran with admin rights"] = _text(victim.get("process_elevation"))
-    out["Malware file path"] = _text(malware.get("file_location"))
+    _put_key(out, "IP address", victim, "ip_address")
+    _put_key(out, "Country", victim, "country_code")
+    _put_key(out, "Operating system", victim, "os")
+    _put_join(out, "Antivirus", victim, "anti_viruses")
+    _put_key(out, "Ran with admin rights", victim, "process_elevation")
+    _put_key(out, "Malware file path", malware, "file_location")
     return out
 
 
@@ -356,15 +436,15 @@ def _bot(event: dict) -> dict[str, str]:
     data = _data(event)
     victim = _as_dict(data.get("victim_information"))
     actor = _as_dict(data.get("actor"))
-    out["Listing name"] = _text(data.get("name"))
-    out["Price"] = _combine(data.get("price"), data.get("currency"))
-    out["Listing URL (text, not a link)"] = _text(data.get("url"))
-    out["Malware installed at"] = _text(victim.get("installed_at"))
-    out["Country"] = _text(victim.get("country_code"))
-    out["Operating system"] = _text(victim.get("os"))
-    out["Internet provider"] = _text(victim.get("isp"))
-    out["Location"] = _text(victim.get("location"))
-    out["Seller ID"] = _text(actor.get("id"))
+    _put_key(out, "Listing name", data, "name")
+    _put_combine(out, "Price", data, "price", "currency")
+    _put_key(out, "Listing URL (text, not a link)", data, "url")
+    _put_key(out, "Malware installed at", victim, "installed_at")
+    _put_key(out, "Country", victim, "country_code")
+    _put_key(out, "Operating system", victim, "os")
+    _put_key(out, "Internet provider", victim, "isp")
+    _put_key(out, "Location", victim, "location")
+    _put_key(out, "Seller ID", actor, "id")
     return out
 
 
@@ -390,24 +470,32 @@ def _ransomleak(event: dict) -> dict[str, str]:
     out = _empty(labels)
     data = _data(event)
     victim = _as_dict(data.get("victim_information"))
-    out["Victim organization"] = _text(victim.get("name"))
-    out["Victim domain"] = _text(victim.get("domain"))
-    out["Other victim domains"] = _join(_as_list(victim.get("alternative_domains")))
-    out["Industry"] = _text(victim.get("industry"))
-    out["Employees"] = _text(victim.get("employee_count"))
-    out["Country"] = _text(victim.get("country"))
-    out["Post title"] = _text(data.get("title"))
-    out["Leak post URL (text, not a link)"] = _text(data.get("url"))
-    out["Post content (plain text)"] = _text(data.get("content"))
+    _put_key(out, "Victim organization", victim, "name")
+    _put_key(out, "Victim domain", victim, "domain")
+    _put_join(out, "Other victim domains", victim, "alternative_domains")
+    _put_key(out, "Industry", victim, "industry")
+    _put_key(out, "Employees", victim, "employee_count")
+    _put_key(out, "Country", victim, "country")
+    _put_key(out, "Post title", data, "title")
+    _put_key(out, "Leak post URL (text, not a link)", data, "url")
+    _put_key(out, "Post content (plain text)", data, "content")
 
     associated = _expand_items(event, "associated_events")
-    out["Associated event"] = _items_field(associated, "title")
-    out["Created"] = _join(
-        [_path(item, "metadata", "estimated_created_at") for item in associated]
-    )
-    out["View in Flare (link)"] = _join(
-        [_path(item, "metadata", "flare_url") for item in associated]
-    )
+    _put_items(out, "Associated event", associated, "title")
+    created_vals = [
+        _path(item, "metadata", "estimated_created_at")
+        for item in associated
+        if _path_has(item, "metadata", "estimated_created_at")
+    ]
+    if created_vals:
+        out["Created"] = _join(created_vals)
+    flare_urls = [
+        _path(item, "metadata", "flare_url")
+        for item in associated
+        if _path_has(item, "metadata", "flare_url")
+    ]
+    if flare_urls:
+        out["View in Flare (link)"] = _join(flare_urls)
 
     leaked_files = _expand_items(event, "leaked_files")
     files_root = None
@@ -420,10 +508,10 @@ def _ransomleak(event: dict) -> dict[str, str]:
             files_root = root
             break
     if files_root is not None and "total_count" in files_root:
-        out["Files"] = _text(files_root.get("total_count"))
-    out["File path"] = _items_field(leaked_files, "filepath")
-    out["Size (KB, MB or GB)"] = _items_field(leaked_files, "size")
-    out["File date"] = _items_field(leaked_files, "created_at")
+        _put_key(out, "Files", files_root, "total_count")
+    _put_items(out, "File path", leaked_files, "filepath")
+    _put_items(out, "Size (KB, MB or GB)", leaked_files, "size")
+    _put_items(out, "File date", leaked_files, "created_at")
     return out
 
 
@@ -442,15 +530,16 @@ def _credit_card(event: dict) -> dict[str, str]:
         )
     )
     data = _data(event)
-    out["Cardholder"] = _text(data.get("owner"))
-    out["BIN"] = _text(data.get("bin"))
-    out["Card brand"] = _text(data.get("brand"))
-    out["Issuing bank"] = _text(data.get("bank"))
-    out["Expires (MM/YYYY)"] = _text(data.get("expiration"))
-    out["Issuing country"] = _text(data.get("country"))
-    out["State code"] = _text(data.get("state_code"))
-    out["Postal code"] = _text(data.get("zip"))
-    out["Data included in the leak"] = _true_flag_labels(data, _CC_INCLUDED_FLAGS)
+    _put_key(out, "Cardholder", data, "owner")
+    _put_key(out, "BIN", data, "bin")
+    _put_key(out, "Card brand", data, "brand")
+    _put_key(out, "Issuing bank", data, "bank")
+    _put_key(out, "Expires (MM/YYYY)", data, "expiration")
+    _put_key(out, "Issuing country", data, "country")
+    _put_key(out, "State code", data, "state_code")
+    _put_key(out, "Postal code", data, "zip")
+    if any(key in data for key, _label in _CC_INCLUDED_FLAGS):
+        out["Data included in the leak"] = _true_flag_labels(data, _CC_INCLUDED_FLAGS)
     return out
 
 
@@ -470,17 +559,18 @@ def _forum_post(event: dict) -> dict[str, str]:
     )
     actor = _as_dict(_dig(event, "actor"))
     context = _as_dict(_dig(event, "context"))
-    out["Post content"] = _data_text(event, "content") or _highlight_text(
-        event, "content", "description"
-    )
-    out["Author"] = _text(actor.get("name"))
-    out["Topic"] = _text(context.get("topic_title"))
-    out["Forum section"] = _text(context.get("category_path_name"))
-    out["Posted at"] = _data_text(event, "posted_at")
-    out["Post URL (text)"] = _data_text(event, "url")
-    out["Category"] = _text(context.get("category_name"))
-    out["Author ID"] = _text(actor.get("id"))
-    out["Topic ID"] = _text(context.get("topic_id"))
+    if _data_has(event, "content") or _highlight_has(event, "content", "description"):
+        out["Post content"] = _data_text(event, "content") or _highlight_text(
+            event, "content", "description"
+        )
+    _put_key(out, "Author", actor, "name")
+    _put_key(out, "Topic", context, "topic_title")
+    _put_key(out, "Forum section", context, "category_path_name")
+    _put_data(out, "Posted at", event, "posted_at")
+    _put_data(out, "Post URL (text)", event, "url")
+    _put_key(out, "Category", context, "category_name")
+    _put_key(out, "Author ID", actor, "id")
+    _put_key(out, "Topic ID", context, "topic_id")
     return out
 
 
@@ -499,14 +589,14 @@ def _forum_topic(event: dict) -> dict[str, str]:
     )
     data = _data(event)
     actor = _as_dict(data.get("actor"))
-    out["First post"] = _text(data.get("first_post_preview"))
-    out["Author"] = _text(actor.get("name"))
-    out["Category"] = _text(data.get("category_name"))
-    out["Tags"] = _join(_as_list(data.get("tags")))
-    out["Created at"] = _text(data.get("posted_at"))
-    out["Last reply at"] = _text(data.get("last_reply_at"))
-    out["Topic URL (text)"] = _text(data.get("url"))
-    out["Author ID"] = _text(actor.get("id"))
+    _put_key(out, "First post", data, "first_post_preview")
+    _put_key(out, "Author", actor, "name")
+    _put_key(out, "Category", data, "category_name")
+    _put_join(out, "Tags", data, "tags")
+    _put_key(out, "Created at", data, "posted_at")
+    _put_key(out, "Last reply at", data, "last_reply_at")
+    _put_key(out, "Topic URL (text)", data, "url")
+    _put_key(out, "Author ID", actor, "id")
     return out
 
 
@@ -525,14 +615,14 @@ def _forum_profile(event: dict) -> dict[str, str]:
     )
     data = _data(event)
     actor = _as_dict(data.get("actor"))
-    out["Username"] = _text(data.get("username"))
-    out["Rank"] = _text(data.get("title"))
-    out["Posts"] = _text(data.get("posts_count"))
-    out["Registered at"] = _text(data.get("registered_at"))
-    out["Last active at"] = _text(data.get("last_active_at"))
-    out["Profile URL (text)"] = _text(data.get("url"))
-    out["Actor name"] = _text(actor.get("name"))
-    out["Actor ID"] = _text(actor.get("id"))
+    _put_key(out, "Username", data, "username")
+    _put_key(out, "Rank", data, "title")
+    _put_key(out, "Posts", data, "posts_count")
+    _put_key(out, "Registered at", data, "registered_at")
+    _put_key(out, "Last active at", data, "last_active_at")
+    _put_key(out, "Profile URL (text)", data, "url")
+    _put_key(out, "Actor name", actor, "name")
+    _put_key(out, "Actor ID", actor, "id")
     return out
 
 
@@ -552,22 +642,25 @@ def _seller(event: dict) -> dict[str, str]:
     )
     data = _data(event)
     actor = _as_dict(data.get("actor"))
-    out["Seller description"] = _text(data.get("about"))
-    out["Seller"] = _text(data.get("username"))
-    rating = _text(data.get("rating"))
-    ratings_count = _text(data.get("ratings_count"))
-    if rating and ratings_count:
-        out["Rating"] = f"{rating} ({ratings_count} ratings)"
-    elif rating:
-        out["Rating"] = rating
-    elif ratings_count:
-        out["Rating"] = f"({ratings_count} ratings)"
-    out["Transactions"] = _text(data.get("transactions_count"))
-    out["Seller since"] = _text(data.get("created_at"))
-    out["Last active at"] = _text(data.get("last_active_at"))
-    out["Seller URL (text)"] = _text(data.get("url"))
-    out["Actor name"] = _text(actor.get("name"))
-    out["Actor ID"] = _text(actor.get("id"))
+    _put_key(out, "Seller description", data, "about")
+    _put_key(out, "Seller", data, "username")
+    if "rating" in data or "ratings_count" in data:
+        rating = _text(data.get("rating"))
+        ratings_count = _text(data.get("ratings_count"))
+        if rating and ratings_count:
+            out["Rating"] = f"{rating} ({ratings_count} ratings)"
+        elif rating:
+            out["Rating"] = rating
+        elif ratings_count:
+            out["Rating"] = f"({ratings_count} ratings)"
+        else:
+            out["Rating"] = ""
+    _put_key(out, "Transactions", data, "transactions_count")
+    _put_key(out, "Seller since", data, "created_at")
+    _put_key(out, "Last active at", data, "last_active_at")
+    _put_key(out, "Seller URL (text)", data, "url")
+    _put_key(out, "Actor name", actor, "name")
+    _put_key(out, "Actor ID", actor, "id")
     return out
 
 
@@ -592,24 +685,28 @@ def _listing(event: dict) -> dict[str, str]:
     actor = _as_dict(_dig(event, "actor"))
     context = _as_dict(_dig(event, "context"))
     classification = _as_dict(_dig(event, "classification"))
-    out["Description"] = _data_text(event, "content") or _highlight_text(
-        event, "description", "content"
-    )
-    out["Classified as"] = _true_flag_labels(
-        _as_dict(classification.get("classes")), _LISTING_CLASS_LABELS
-    )
-    out["Listing type"] = _true_flag_labels(
-        _as_dict(classification.get("types")), _LISTING_TYPE_LABELS
-    )
-    out["Price"] = _combine(data.get("price"), data.get("currency"))
-    out["Seller"] = _text(actor.get("name"))
-    out["Market category"] = _text(context.get("category_name"))
-    out["In stock"] = _data_text(event, "stock_count")
-    out["Escrow required"] = _text(_dig(event, "escrow"))
-    out["Listing URL (text)"] = _data_text(event, "url")
-    out["Ships from"] = _join(_as_list(data.get("ship_from")))
-    out["Ships to"] = _join(_as_list(data.get("ship_to")))
-    out["Seller ID"] = _text(actor.get("id"))
+    if _data_has(event, "content") or _highlight_has(event, "description", "content"):
+        out["Description"] = _data_text(event, "content") or _highlight_text(
+            event, "description", "content"
+        )
+    if _has(classification, "classes"):
+        out["Classified as"] = _true_flag_labels(
+            _as_dict(classification.get("classes")), _LISTING_CLASS_LABELS
+        )
+    if _has(classification, "types"):
+        out["Listing type"] = _true_flag_labels(
+            _as_dict(classification.get("types")), _LISTING_TYPE_LABELS
+        )
+    _put_combine(out, "Price", data, "price", "currency")
+    _put_key(out, "Seller", actor, "name")
+    _put_key(out, "Market category", context, "category_name")
+    _put_data(out, "In stock", event, "stock_count")
+    if _data_has(event, "escrow"):
+        out["Escrow required"] = _text(_dig(event, "escrow"))
+    _put_data(out, "Listing URL (text)", event, "url")
+    _put_join(out, "Ships from", data, "ship_from")
+    _put_join(out, "Ships to", data, "ship_to")
+    _put_key(out, "Seller ID", actor, "id")
     return out
 
 
@@ -632,45 +729,60 @@ def _chat_message(event: dict) -> dict[str, str]:
     context = _as_dict(_dig(event, "context"))
     forward_info = _as_dict(_dig(event, "forward_info"))
     parent_context = _as_dict(_dig(event, "parent_context"))
-    out["Message"] = _data_text(event, "content") or _highlight_text(
-        event, "message", "content"
-    )
-    out["Author"] = _text(actor.get("name")) or _data_text(event, "actor", "name")
-    out["Channel or group"] = _text(context.get("conversation_name")) or _data_text(
+    if _data_has(event, "content") or _highlight_has(event, "message", "content"):
+        out["Message"] = _data_text(event, "content") or _highlight_text(
+            event, "message", "content"
+        )
+    if _has(actor, "name") or _data_has(event, "actor", "name"):
+        out["Author"] = _text(actor.get("name")) or _data_text(event, "actor", "name")
+    if _has(context, "conversation_name") or _data_has(
         event, "context", "conversation_name"
-    )
-    out["Posted at"] = _data_text(event, "posted_at")
-    was_forwarded_raw = _dig(event, "was_forwarded")
-    out["Forwarded"] = _text(was_forwarded_raw)
-    was_forwarded = was_forwarded_raw is True or _text(was_forwarded_raw).lower() in {
-        "yes",
-        "true",
-        "1",
-    }
-    if was_forwarded:
-        out["Forwarded from"] = _text(
-            forward_info.get("forwarded_from_username")
-        ) or _data_text(event, "forward_info", "forwarded_from_username")
-    else:
-        out["Forwarded from"] = ""
-    out["Forwarded message time"] = _text(
-        forward_info.get("forwarded_message_time")
-    ) or _data_text(event, "forward_info", "forwarded_message_time")
-    out["Parent UID"] = _text(parent_context.get("parent_uid")) or _data_text(
+    ):
+        out["Channel or group"] = _text(
+            context.get("conversation_name")
+        ) or _data_text(event, "context", "conversation_name")
+    _put_data(out, "Posted at", event, "posted_at")
+    if _data_has(event, "was_forwarded"):
+        was_forwarded_raw = _dig(event, "was_forwarded")
+        out["Forwarded"] = _text(was_forwarded_raw)
+        was_forwarded = was_forwarded_raw is True or _text(
+            was_forwarded_raw
+        ).lower() in {"yes", "true", "1"}
+        if was_forwarded and (
+            _has(forward_info, "forwarded_from_username")
+            or _data_has(event, "forward_info", "forwarded_from_username")
+        ):
+            out["Forwarded from"] = _text(
+                forward_info.get("forwarded_from_username")
+            ) or _data_text(event, "forward_info", "forwarded_from_username")
+    if _has(forward_info, "forwarded_message_time") or _data_has(
+        event, "forward_info", "forwarded_message_time"
+    ):
+        out["Forwarded message time"] = _text(
+            forward_info.get("forwarded_message_time")
+        ) or _data_text(event, "forward_info", "forwarded_message_time")
+    if _has(parent_context, "parent_uid") or _data_has(
         event, "parent_context", "parent_uid"
-    )
-    out["Author ID"] = _text(actor.get("id")) or _data_text(event, "actor", "id")
-    out["Conversation ID"] = _text(context.get("conversation_id")) or _data_text(
+    ):
+        out["Parent UID"] = _text(parent_context.get("parent_uid")) or _data_text(
+            event, "parent_context", "parent_uid"
+        )
+    if _has(actor, "id") or _data_has(event, "actor", "id"):
+        out["Author ID"] = _text(actor.get("id")) or _data_text(event, "actor", "id")
+    if _has(context, "conversation_id") or _data_has(
         event, "context", "conversation_id"
-    )
+    ):
+        out["Conversation ID"] = _text(
+            context.get("conversation_id")
+        ) or _data_text(event, "context", "conversation_id")
     return out
 
 def _blog_post(event: dict) -> dict[str, str]:
     out = _empty(("Posted at", "Post URL (text)", "Post content"))
     data = _data(event)
-    out["Posted at"] = _text(data.get("posted_at"))
-    out["Post URL (text)"] = _text(data.get("url"))
-    out["Post content"] = _text(data.get("content"))
+    _put_key(out, "Posted at", data, "posted_at")
+    _put_key(out, "Post URL (text)", data, "url")
+    _put_key(out, "Post content", data, "content")
     return out
 
 
@@ -687,12 +799,12 @@ def _paste(event: dict) -> dict[str, str]:
     )
     data = _data(event)
     actor = _as_dict(data.get("actor"))
-    out["Paste content (in full)"] = _text(data.get("content"))
-    out["Author"] = _text(actor.get("name"))
-    out["Expires at"] = _text(data.get("expires_at"))
-    out["Paste URL (text, not a link)"] = _text(data.get("url"))
-    out["Syntax"] = _text(data.get("syntax"))
-    out["Author ID"] = _text(actor.get("id"))
+    _put_key(out, "Paste content (in full)", data, "content")
+    _put_key(out, "Author", actor, "name")
+    _put_key(out, "Expires at", data, "expires_at")
+    _put_key(out, "Paste URL (text, not a link)", data, "url")
+    _put_key(out, "Syntax", data, "syntax")
+    _put_key(out, "Author ID", actor, "id")
     return out
 
 
@@ -715,22 +827,22 @@ def _driller_source_code(event: dict) -> dict[str, str]:
     out = _empty(labels)
     data = _data(event)
     actor = _as_dict(data.get("actor"))
-    out["Repository"] = _text(data.get("repository"))
-    out["File or resource"] = _text(data.get("title"))
-    out["Source URL"] = _text(data.get("url"))
-    out["Secrets detected"] = _text(data.get("contains_secrets"))
+    _put_key(out, "Repository", data, "repository")
+    _put_key(out, "File or resource", data, "title")
+    _put_key(out, "Source URL", data, "url")
+    _put_key(out, "Secrets detected", data, "contains_secrets")
 
     secrets = _expand_items(event, "secrets")
-    out["Secret type"] = _items_field(secrets, "secret_type")
-    out["Severity (1 to 5)"] = _items_field(secrets, "secret_severity")
-    out["Secret (as shown in Flare)"] = _items_field(secrets, "obfuscated_content")
-    out["Secret hash"] = _items_field(secrets, "secret_hash")
+    _put_items(out, "Secret type", secrets, "secret_type")
+    _put_items(out, "Severity (1 to 5)", secrets, "secret_severity")
+    _put_items(out, "Secret (as shown in Flare)", secrets, "obfuscated_content")
+    _put_items(out, "Secret hash", secrets, "secret_hash")
 
-    out["Author"] = _text(actor.get("name"))
-    out["Commit, kind"] = _combine(data.get("sha"), data.get("type"), sep=", ")
-    out["Created at"] = _text(data.get("created_at"))
-    out["Code (monospace)"] = _text(data.get("content"))
-    out["Author ID"] = _text(actor.get("id"))
+    _put_key(out, "Author", actor, "name")
+    _put_combine(out, "Commit, kind", data, "sha", "type", sep=", ")
+    _put_key(out, "Created at", data, "created_at")
+    _put_key(out, "Code (monospace)", data, "content")
+    _put_key(out, "Author ID", actor, "id")
     return out
 
 
@@ -752,20 +864,21 @@ def _source_code_secret(event: dict) -> dict[str, str]:
     parent = _parent_data(event)
     parent_actor = _as_dict(parent.get("actor"))
     position = _as_dict(data.get("position"))
-    out["Secret type"] = _text(data.get("type"))
-    out["Repository"] = _text(parent.get("repository"))
-    out["File or resource"] = _text(parent.get("title"))
-    start_line = _text(position.get("start_line"))
-    end_line = _text(position.get("end_line"))
-    if start_line and end_line:
-        out["Lines"] = f"{start_line} to {end_line}"
-    elif start_line or end_line:
-        out["Lines"] = start_line or end_line
-    out["Source URL"] = _text(parent.get("url"))
-    out["Code (monospace)"] = _text(parent.get("content"))
-    out["Author"] = _text(parent_actor.get("name"))
-    out["Commit"] = _text(parent.get("sha"))
-    out["Created at"] = _text(parent.get("created_at"))
+    _put_key(out, "Secret type", data, "type")
+    _put_key(out, "Repository", parent, "repository")
+    _put_key(out, "File or resource", parent, "title")
+    if _has(position, "start_line") or _has(position, "end_line"):
+        start_line = _text(position.get("start_line"))
+        end_line = _text(position.get("end_line"))
+        if start_line and end_line:
+            out["Lines"] = f"{start_line} to {end_line}"
+        else:
+            out["Lines"] = start_line or end_line
+    _put_key(out, "Source URL", parent, "url")
+    _put_key(out, "Code (monospace)", parent, "content")
+    _put_key(out, "Author", parent_actor, "name")
+    _put_key(out, "Commit", parent, "sha")
+    _put_key(out, "Created at", parent, "created_at")
     return out
 
 
@@ -784,14 +897,14 @@ def _driller_forum_post(event: dict) -> dict[str, str]:
     )
     data = _data(event)
     actor = _as_dict(data.get("actor"))
-    out["Post content"] = _text(data.get("content"))
-    out["Site"] = _text(data.get("site"))
-    out["Question"] = _text(data.get("topic_title"))
-    out["Author"] = _text(actor.get("name"))
-    out["Posted at"] = _text(data.get("created_at"))
-    out["Post URL"] = _text(data.get("url"))
-    out["Topic ID"] = _text(data.get("topic_id"))
-    out["Author ID"] = _text(actor.get("id"))
+    _put_key(out, "Post content", data, "content")
+    _put_key(out, "Site", data, "site")
+    _put_key(out, "Question", data, "topic_title")
+    _put_key(out, "Author", actor, "name")
+    _put_key(out, "Posted at", data, "created_at")
+    _put_key(out, "Post URL", data, "url")
+    _put_key(out, "Topic ID", data, "topic_id")
+    _put_key(out, "Author ID", actor, "id")
     return out
 
 
@@ -808,12 +921,12 @@ def _driller_forum_topic(event: dict) -> dict[str, str]:
     )
     data = _data(event)
     actor = _as_dict(data.get("actor"))
-    out["Site"] = _text(data.get("site"))
-    out["Tags"] = _join(_as_list(data.get("tags")))
-    out["Author"] = _text(actor.get("name"))
-    out["Posted at"] = _text(data.get("created_at"))
-    out["Question URL"] = _text(data.get("url"))
-    out["Author ID"] = _text(actor.get("id"))
+    _put_key(out, "Site", data, "site")
+    _put_join(out, "Tags", data, "tags")
+    _put_key(out, "Author", actor, "name")
+    _put_key(out, "Posted at", data, "created_at")
+    _put_key(out, "Question URL", data, "url")
+    _put_key(out, "Author ID", actor, "id")
     return out
 
 
@@ -830,26 +943,27 @@ def _driller_google(event: dict) -> dict[str, str]:
         )
     )
     data = _data(event)
-    out["Resource URL"] = _text(data.get("url"))
-    out["Host"] = _text(data.get("host"))
-    out["File name, type"] = _combine(
-        data.get("filename"),
-        _join(_as_list(data.get("filetypes"))),
-        sep=", ",
-    )
-    out["Search query"] = _text(data.get("search_query"))
-    out["Extracted content"] = _text(data.get("content"))
-    out["Browser URL"] = _text(data.get("browser_url"))
-    out["Search URL"] = _text(data.get("search_url"))
+    _put_key(out, "Resource URL", data, "url")
+    _put_key(out, "Host", data, "host")
+    if "filename" in data or "filetypes" in data:
+        out["File name, type"] = _combine(
+            data.get("filename"),
+            _join(_as_list(data.get("filetypes"))),
+            sep=", ",
+        )
+    _put_key(out, "Search query", data, "search_query")
+    _put_key(out, "Extracted content", data, "content")
+    _put_key(out, "Browser URL", data, "browser_url")
+    _put_key(out, "Search URL", data, "search_url")
     return out
 
 
 def _social_media_account(event: dict) -> dict[str, str]:
     out = _empty(("Username", "Platform", "Profile URL"))
     data = _data(event)
-    out["Username"] = _text(data.get("username"))
-    out["Platform"] = _text(data.get("site"))
-    out["Profile URL"] = _text(data.get("url"))
+    _put_key(out, "Username", data, "username")
+    _put_key(out, "Platform", data, "site")
+    _put_key(out, "Profile URL", data, "url")
     return out
 
 
@@ -866,17 +980,18 @@ def _lookalike(event: dict) -> dict[str, str]:
         )
     )
     data = _data(event)
-    out["Lookalike domain (text, not a link)"] = _data_text(event, "domain")
-    out["Imitates"] = _join(_as_list(data.get("identifier_domains")))
-    out["Registered at"] = _data_text(event, "registered_at")
-    out["Certificate issuer"] = _data_text(event, "issuer")
-    out["Certificate subject"] = _data_text(event, "subject")
-    out["Feed"] = _data_text(event, "feed")
-    cert_data = data.get("cert_data")
-    if isinstance(cert_data, dict):
-        out["Certificate data"] = _kv_list(cert_data)
-    else:
-        out["Certificate data"] = _text(cert_data)
+    _put_data(out, "Lookalike domain (text, not a link)", event, "domain")
+    _put_join(out, "Imitates", data, "identifier_domains")
+    _put_data(out, "Registered at", event, "registered_at")
+    _put_data(out, "Certificate issuer", event, "issuer")
+    _put_data(out, "Certificate subject", event, "subject")
+    _put_data(out, "Feed", event, "feed")
+    if "cert_data" in data:
+        cert_data = data.get("cert_data")
+        if isinstance(cert_data, dict):
+            out["Certificate data"] = _kv_list(cert_data)
+        else:
+            out["Certificate data"] = _text(cert_data)
     return out
 
 
@@ -909,21 +1024,24 @@ def _service(event: dict) -> dict[str, str]:
         )
     )
     data = _data(event)
-    out["IP address, port"] = _combine(
-        _dig(event, "ip_address"), _dig(event, "port"), sep=", "
-    )
-    out["Protocol"] = _data_text(event, "service")
-    out["Product"] = _data_text(event, "product")
-    out["Hostname"] = _data_text(event, "hostname")
-    out["Network owner, ASN"] = _combine(
-        _dig(event, "organization"), _dig(event, "asn"), sep=", "
-    )
-    out["Country"] = _data_text(event, "country_code")
-    out["Service URL (text)"] = _data_text(event, "url")
-    out["Service response (monospace)"] = _data_text(event, "content")
-    out["Possible vulnerabilities (CVE, plain text)"] = _join(
-        _as_list(data.get("vulnerabilities"))
-    )
+    if _data_has(event, "ip_address") or _data_has(event, "port"):
+        out["IP address, port"] = _combine(
+            _dig(event, "ip_address"), _dig(event, "port"), sep=", "
+        )
+    _put_data(out, "Protocol", event, "service")
+    _put_data(out, "Product", event, "product")
+    _put_data(out, "Hostname", event, "hostname")
+    if _data_has(event, "organization") or _data_has(event, "asn"):
+        out["Network owner, ASN"] = _combine(
+            _dig(event, "organization"), _dig(event, "asn"), sep=", "
+        )
+    _put_data(out, "Country", event, "country_code")
+    _put_data(out, "Service URL (text)", event, "url")
+    _put_data(out, "Service response (monospace)", event, "content")
+    if "vulnerabilities" in data:
+        out["Possible vulnerabilities (CVE, plain text)"] = _join(
+            _as_list(data.get("vulnerabilities"))
+        )
     return out
 
 
@@ -931,9 +1049,9 @@ def _bucket(event: dict) -> dict[str, str]:
     out = _empty(("Bucket host", "Provider", "Bucket URL (text)"))
     data = _data(event)
     bucket = _as_dict(data.get("bucket"))
-    out["Bucket host"] = _text(bucket.get("host"))
-    out["Provider"] = _text(bucket.get("provider"))
-    out["Bucket URL (text)"] = _text(data.get("url"))
+    _put_key(out, "Bucket host", bucket, "host")
+    _put_key(out, "Provider", bucket, "provider")
+    _put_key(out, "Bucket URL (text)", data, "url")
     return out
 
 
@@ -941,9 +1059,9 @@ def _bucket_object(event: dict) -> dict[str, str]:
     out = _empty(("File URL (text)", "Bucket host", "Provider"))
     data = _data(event)
     bucket = _as_dict(data.get("bucket"))
-    out["File URL (text)"] = _text(data.get("url"))
-    out["Bucket host"] = _text(bucket.get("host"))
-    out["Provider"] = _text(bucket.get("provider"))
+    _put_key(out, "File URL (text)", data, "url")
+    _put_key(out, "Bucket host", bucket, "host")
+    _put_key(out, "Provider", bucket, "provider")
     return out
 
 
@@ -960,13 +1078,13 @@ def _docker_repository(event: dict) -> dict[str, str]:
         )
     )
     data = _data(event)
-    out["Repository URL"] = _text(data.get("url"))
-    out["Pulls"] = _text(data.get("pull_count"))
-    out["Stars"] = _text(data.get("star_count"))
-    out["Last updated at"] = _text(data.get("last_updated_at"))
-    out["Created at"] = _text(data.get("registered_at"))
-    out["Collaborators"] = _text(data.get("collaborator_count"))
-    out["Last modified at"] = _text(data.get("last_modified_at"))
+    _put_key(out, "Repository URL", data, "url")
+    _put_key(out, "Pulls", data, "pull_count")
+    _put_key(out, "Stars", data, "star_count")
+    _put_key(out, "Last updated at", data, "last_updated_at")
+    _put_key(out, "Created at", data, "registered_at")
+    _put_key(out, "Collaborators", data, "collaborator_count")
+    _put_key(out, "Last modified at", data, "last_modified_at")
     return out
 
 
@@ -982,38 +1100,40 @@ def _docker_image(event: dict) -> dict[str, str]:
         )
     )
     data = _data(event)
-    tag_parts = []
-    for tag in _as_list(data.get("tags")):
-        if not isinstance(tag, dict):
-            continue
-        repo = _text(tag.get("repository_name"))
-        name = _text(tag.get("name"))
-        if repo and name:
-            tag_parts.append(f"{repo}:{name}")
-        elif name:
-            tag_parts.append(name)
-        elif repo:
-            tag_parts.append(repo)
-    out["Tags"] = _join(tag_parts)
-    out["Digest"] = _text(data.get("digest"))
-    out["Platform"] = _combine(data.get("os"), data.get("architecture"), sep="/")
-    out["Last pushed at"] = _text(data.get("last_pushed_at"))
-    out["Image content: manifest or description"] = _text(data.get("content"))
-    out["Last pulled at"] = _text(data.get("last_pulled_at"))
+    if "tags" in data:
+        tag_parts = []
+        for tag in _as_list(data.get("tags")):
+            if not isinstance(tag, dict):
+                continue
+            repo = _text(tag.get("repository_name"))
+            name = _text(tag.get("name"))
+            if repo and name:
+                tag_parts.append(f"{repo}:{name}")
+            elif name:
+                tag_parts.append(name)
+            elif repo:
+                tag_parts.append(repo)
+        out["Tags"] = _join(tag_parts)
+    _put_key(out, "Digest", data, "digest")
+    _put_combine(out, "Platform", data, "os", "architecture", sep="/")
+    _put_key(out, "Last pushed at", data, "last_pushed_at")
+    _put_key(out, "Image content: manifest or description", data, "content")
+    _put_key(out, "Last pulled at", data, "last_pulled_at")
     return out
 
 
 def _experimental(event: dict) -> dict[str, str]:
     out = _empty(("Content (plain text)", "Source", "URL (text)", "Attributes"))
     data = _data(event)
-    out["Content (plain text)"] = _text(data.get("content"))
-    out["Source"] = _text(data.get("source"))
-    out["URL (text)"] = _text(data.get("url"))
-    attributes = data.get("attributes")
-    if isinstance(attributes, dict):
-        out["Attributes"] = _kv_list(attributes)
-    else:
-        out["Attributes"] = _text(attributes)
+    _put_key(out, "Content (plain text)", data, "content")
+    _put_key(out, "Source", data, "source")
+    _put_key(out, "URL (text)", data, "url")
+    if "attributes" in data:
+        attributes = data.get("attributes")
+        if isinstance(attributes, dict):
+            out["Attributes"] = _kv_list(attributes)
+        else:
+            out["Attributes"] = _text(attributes)
     return out
 
 
@@ -1054,7 +1174,11 @@ _MAPPERS = {
 
 
 def map_event_type_fields(event: dict, event_type: str | None = None) -> dict[str, str]:
-    """Return Label -> value for the event's type. Missing paths are ``""``."""
+    """Return Label -> value for the event's type.
+
+    Labels are included only when their mapped JSON path exists. Present-but-null
+    or empty values become ``""``. Absent paths are omitted from the result.
+    """
     source_type = (event_type or "").strip()
     if not source_type:
         meta = _as_dict(event.get("metadata"))

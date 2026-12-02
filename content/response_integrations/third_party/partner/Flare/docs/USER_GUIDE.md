@@ -37,7 +37,7 @@ The connector can ingest all configured tenants. Each action runs against one te
 - Results are returned as JSON (`JsonResult`) for the next playbook step. List actions return `{"items": [...], "count": n}`.
 - A missing record (HTTP 404) completes with result `false`. Authentication, permission, rate-limit, and validation errors fail the action.
 - List actions accept **Max Records To Return** (1–1000, default 50). Search-style results page with a cursor. Identifier, alert, and entity lists page with `limit` and `offset`.
-- Calls are paced to Flare's organization limits (4 requests/second for basic calls, 1 request/second for search). HTTP 429 is retried after the wait Flare recommends. HTTP 401 refreshes the token once.
+- Calls are paced to Flare's organization limits ([basic 4/s, search 1/s](https://api.docs.flare.io/concepts/rate-limits-and-quotas)), including across concurrent playbook/connector processes on the same host. HTTP 429 is retried after the 10-second wait Flare recommends. HTTP 401 refreshes the token once.
 
 Four actions change data in Flare: **Execute Event Action**, **Execute Credential Action**, **Update Tenant Metadata**, and **Set Identifier Status**.
 
