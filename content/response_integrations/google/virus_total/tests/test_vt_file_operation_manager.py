@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from unittest import mock
 
-from virus_total.core.VTFileOperationManager import FileOperationManager, SSH_PORT
+from virus_total.core.VTFileOperationManager import SSH_PORT, FileOperationManager
 
 
 def test_unused_ssh_methods_removed() -> None:
@@ -36,6 +36,11 @@ def test_get_remote_unix_file_content_reads_sftp_bytes() -> None:
     mock_sftp.open.return_value = mock_file
     mock_transport = mock.MagicMock()
 
+    mock_host = "mock-host"
+    mock_user = "mock-user"
+    mock_cred = "mock-cred"
+    remote_file_path = "/remote/path/sample.bin"
+
     with (
         mock.patch(
             "virus_total.core.VTFileOperationManager.paramiko.Transport",
@@ -46,15 +51,11 @@ def test_get_remote_unix_file_content_reads_sftp_bytes() -> None:
             return_value=mock_sftp,
         ) as from_transport,
     ):
-        result = manager.get_remote_unix_file_content(
-            "10.0.0.5", "testuser", "testpass", "/tmp/sample.bin"
-        )
+        result = manager.get_remote_unix_file_content(mock_host, mock_user, mock_cred, remote_file_path)
 
     assert result == b"sample-file-content"
-    transport_cls.assert_called_once_with("10.0.0.5", SSH_PORT)
-    mock_transport.connect.assert_called_once_with(
-        username="testuser", password="testpass"
-    )
+    transport_cls.assert_called_once_with(mock_host, SSH_PORT)
+    mock_transport.connect.assert_called_once_with(username=mock_user, password=mock_cred)
     from_transport.assert_called_once_with(mock_transport)
-    mock_sftp.open.assert_called_once_with("/tmp/sample.bin", mode="rb")
+    mock_sftp.open.assert_called_once_with(remote_file_path, mode="rb")
     mock_file.read.assert_called_once_with()
