@@ -14,14 +14,25 @@ from TIPCommon.rest.soar_api import (
     get_case_overview_details,
     set_alert_priority,
 )
+from TIPCommon.soar_ops import get_users_profile_cards_with_pagination
 from soar_sdk.SiemplifyDataModel import InsightSeverity, InsightType
 
 from ..core import constants
+from ..core.assignee_sync import (
+    assignee_sync_direction,
+    normalize_assignee_key,
+    vega_single_assignee_email,
+)
 from ..core.case_insight import (
     build_case_description,
     build_incident_insight,
     extract_signal_id_from_ticket,
     incident_ids_from_soar_alert,
+)
+from ..core.comment_sync import (
+    comment_fingerprint,
+    iter_case_comments_to_vega,
+    iter_vega_comments_to_case,
 )
 from ..core.mapping import collect_label_tags, is_graphql_alert_id, pending_case_tags
 from ..core.severity_sync import (
@@ -702,22 +713,118 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
         """Respect the Severity (Bidirectional) job checkbox (default on)."""
         return bool(getattr(self.params, constants.SEVERITY_BIDIRECTIONAL_PARAM_ATTR, True))
 
+    def _is_assignee_sync_enabled(self) -> bool:
+        return bool(getattr(self.params, constants.ASSIGNEE_BIDIRECTIONAL_PARAM_ATTR, True))
+
+    def _is_comments_sync_enabled(self) -> bool:
+        return bool(getattr(self.params, constants.COMMENTS_BIDIRECTIONAL_PARAM_ATTR, True))
+
+    def _resolve_case_incident(self, job_case: JobCase) -> tuple[SingleJson, str]:
+        """Return (incident, incident_id) from cache or a targeted fetch."""
+        cached = self._case_vega_cache.get(str(job_case.case_detail.id_)) or {}
+        incident: SingleJson = cached.get("incident") or {}
+        incident_id = str(cached.get("incident_id") or "")
+        if incident:
+            if not incident_id:
+                incident_id = str(
+                    incident.get("id")
+                    or incident.get("vegaUniqueIncidentId")
+                    or incident.get("incidentId")
+                    or ""
+                ).strip()
+            return incident, incident_id
+        incident_ids = self._extract_product_ids_from_case(job_case)
+        if not incident_ids or not self.manager:
+            return {}, ""
+        try:
+            fetched = self.manager.get_incidents_by_ids(incident_ids)
+        except Exception as exc:
+            self.logger.warn(f"Unable to fetch Vega incident for case {job_case.case_detail.id_}: {exc}")
+            return {}, ""
+        for candidate in incident_ids:
+            incident = fetched.get(str(candidate)) or {}
+            if incident:
+                self._store_incident(incident)
+                return incident, str(candidate)
+        return {}, ""
+
+    def sync_comments(self, job_case: JobCase) -> None:
+        """Bidirectional case ↔ Vega incident comments when Comments checkbox is on."""
+        if not self._is_comments_sync_enabled() or not self.manager:
+            return
+        if job_case.case_detail.is_closed:
+            return
+        if not is_incident_case_for_priority(str(job_case.case_detail.name or "")):
+            return
+        incident, incident_id = self._resolve_case_incident(job_case)
+        if not incident:
+            return
+        graphql_id = str(incident.get("id") or incident_id).strip()
+        if not graphql_id:
+            return
+        case_id = int(job_case.case_detail.id_)
+        alerts = list(job_case.case_detail.alerts or [])
+        alert_identifier = str(getattr(alerts[0], "identifier", None) or "") if alerts else None
+        case_comments = [row for row in (job_case.case_comments or []) if isinstance(row, dict)]
+        vega_comments = [row for row in (incident.get("comments") or []) if isinstance(row, dict)]
+        case_fps = {comment_fingerprint(str(row.get("comment") or "")) for row in case_comments}
+        vega_fps = {comment_fingerprint(str(row.get("text") or "")) for row in vega_comments}
+        last_run = int(self.last_run_time or 0)
+
+        for body in iter_vega_comments_to_case(
+            vega_comments,
+            case_fingerprints=case_fps,
+            last_run_ms=last_run,
+        ):
+            try:
+                self.soar_job.add_comment(
+                    case_id=case_id,
+                    comment=body,
+                    alert_identifier=alert_identifier,
+                )
+                case_fps.add(comment_fingerprint(body))
+                self.logger.info(f"Synced Vega comment → SecOps case {case_id}.")
+            except Exception as exc:
+                self.logger.warn(f"Unable to add Vega comment on case {case_id}: {exc}")
+
+        for body in iter_case_comments_to_vega(case_comments, vega_fingerprints=vega_fps):
+            try:
+                self.manager.update_incidents({"incidentIds": [graphql_id], "comment": body})
+                vega_fps.add(comment_fingerprint(body))
+                self.logger.info(f"Synced SecOps comment → Vega incident {graphql_id}.")
+            except Exception as exc:
+                self.logger.warn(f"Unable to add SecOps comment on Vega incident {graphql_id}: {exc}")
+
     def sync_severity(self, job_case: JobCase) -> None:
         """Populate case priority from Vega; optional bidirectional severity sync."""
+        if not self.manager:
+            return
+        if job_case.case_detail.is_closed:
+            self.logger.info(f"Skipping severity sync on closed case {job_case.case_detail.id_}.")
+            return
+        bidirectional = self._is_severity_sync_enabled()
+        # Case priority population always runs; bidirectional adds SecOps → Vega.
+        if is_incident_case_for_priority(str(job_case.case_detail.name or "")):
+            self._sync_case_incident_severity(job_case, bidirectional=bidirectional)
+        if bidirectional:
+            self._sync_alert_severities(job_case)
+
+    def sync_assignee(self, job_case: JobCase) -> None:
+        """Populate case assignee from Vega; optional bidirectional assignee sync."""
         case_id = str(job_case.case_detail.id_)
         try:
             if not self.manager:
                 return
             if job_case.case_detail.is_closed:
-                self.logger.info(f"Skipping severity sync on closed case {job_case.case_detail.id_}.")
                 return
-            bidirectional = self._is_severity_sync_enabled()
-            # Case priority population always runs; bidirectional adds SecOps → Vega.
-            if is_incident_case_for_priority(str(job_case.case_detail.name or "")):
-                self._sync_case_incident_severity(job_case, bidirectional=bidirectional)
-            if bidirectional:
-                self._sync_alert_severities(job_case)
+            if not is_incident_case_for_priority(str(job_case.case_detail.name or "")):
+                return
+            self._sync_case_incident_assignee(
+                job_case,
+                bidirectional=self._is_assignee_sync_enabled(),
+            )
         finally:
+            # Last custom sync step for this case — drop the preload cache entry.
             self._case_vega_cache.pop(case_id, None)
 
     def _sync_alert_severities(self, job_case: JobCase) -> None:
@@ -798,22 +905,133 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
                 except Exception as exc:
                     self.logger.warn(f"Unable to set Vega alert severity for {vega_id}: {exc}")
 
-    def _is_case_priority_seeded(self, case_id: int | str) -> bool:
-        raw = self._get_case_context_property(
-            str(case_id),
-            constants.CASE_PRIORITY_SEEDED_CONTEXT_KEY,
-        )
+    def _is_case_context_flag(self, case_id: int | str, key: str) -> bool:
+        raw = self._get_case_context_property(str(case_id), key)
         return str(raw or "").strip() in {"1", "true", "True"}
 
-    def _mark_case_priority_seeded(self, case_id: int | str) -> None:
+    def _mark_case_context_flag(self, case_id: int | str, key: str, *, label: str) -> None:
         try:
-            self._set_case_context_property(
-                str(case_id),
-                constants.CASE_PRIORITY_SEEDED_CONTEXT_KEY,
-                "1",
-            )
+            self._set_case_context_property(str(case_id), key, "1")
         except Exception as exc:
-            self.logger.warn(f"Unable to mark case {case_id} priority as seeded: {exc}")
+            self.logger.warn(f"Unable to mark case {case_id} {label} as seeded: {exc}")
+
+    def _is_case_priority_seeded(self, case_id: int | str) -> bool:
+        return self._is_case_context_flag(case_id, constants.CASE_PRIORITY_SEEDED_CONTEXT_KEY)
+
+    def _mark_case_priority_seeded(self, case_id: int | str) -> None:
+        self._mark_case_context_flag(case_id, constants.CASE_PRIORITY_SEEDED_CONTEXT_KEY, label="priority")
+
+    def _is_case_assignee_seeded(self, case_id: int | str) -> bool:
+        return self._is_case_context_flag(case_id, constants.CASE_ASSIGNEE_SEEDED_CONTEXT_KEY)
+
+    def _mark_case_assignee_seeded(self, case_id: int | str) -> None:
+        self._mark_case_context_flag(case_id, constants.CASE_ASSIGNEE_SEEDED_CONTEXT_KEY, label="assignee")
+
+    def _secops_case_assignee_email(self, job_case: JobCase) -> str:
+        try:
+            user = self.get_secops_assignee(job_case)
+        except Exception as exc:
+            self.logger.warn(f"Unable to resolve SecOps assignee for case {job_case.case_detail.id_}: {exc}")
+            return ""
+        if not user:
+            return ""
+        raw = getattr(user, "raw_data", None)
+        if isinstance(raw, dict):
+            return str(raw.get("email") or raw.get("userName") or "").strip()
+        if isinstance(user, dict):
+            return str(user.get("email") or user.get("userName") or "").strip()
+        return str(getattr(user, "email", None) or "").strip()
+
+    def _find_secops_user_by_email(self, email: str) -> SingleJson | None:
+        target = normalize_assignee_key(email)
+        if not target:
+            return None
+        if not self._secops_user_list:
+            try:
+                self._secops_user_list = [
+                    user.raw_data for user in get_users_profile_cards_with_pagination(self.soar_job)
+                ]
+            except Exception as exc:
+                self.logger.warn(f"Unable to load SecOps users for assignee sync: {exc}")
+                self._secops_user_list = []
+        for user in self._secops_user_list or []:
+            if not isinstance(user, dict):
+                continue
+            candidates = (
+                user.get("email"),
+                user.get("userName"),
+                user.get("userEmail"),
+            )
+            if any(normalize_assignee_key(item) == target for item in candidates):
+                return user
+        return None
+
+    def _sync_case_incident_assignee(self, job_case: JobCase, *, bidirectional: bool) -> None:
+        """Case assignee ↔ Vega incident single assignee.email — never alert assignees."""
+        incident, incident_id = self._resolve_case_incident(job_case)
+        if not incident:
+            return
+        vega_email = vega_single_assignee_email(incident)
+        if not vega_email:
+            return
+        secops_email = self._secops_case_assignee_email(job_case)
+        case_id = int(job_case.case_detail.id_)
+        seeded = self._is_case_assignee_seeded(case_id)
+        if normalize_assignee_key(vega_email) == normalize_assignee_key(secops_email):
+            if not seeded:
+                self._mark_case_assignee_seeded(case_id)
+                self.logger.info(
+                    f"Case {case_id} assignee already matches Vega incident "
+                    f"{incident_id} ({vega_email}); marked seeded."
+                )
+            return
+        direction = assignee_sync_direction(
+            seeded=seeded,
+            bidirectional=bidirectional,
+            vega_email=vega_email,
+            secops_email=secops_email,
+            vega_updated_ms=record_updated_ms(incident),
+            secops_updated_ms=int(getattr(job_case.case_detail, "modification_time_unix_time_ms", 0) or 0),
+        )
+        if not direction:
+            return
+        alerts = list(job_case.case_detail.alerts or [])
+        alert_identifier = str(getattr(alerts[0], "identifier", None) or "") if alerts else ""
+        if direction == constants.SEVERITY_SYNC_TO_SECOPS:
+            user = self._find_secops_user_by_email(vega_email)
+            if not user:
+                self.logger.warn(
+                    f"No SecOps user matched Vega assignee email {vega_email} for case {case_id}."
+                )
+                return
+            display_name = str(
+                user.get("displayName") or user.get("userFullName") or user.get("email") or ""
+            ).strip()
+            if not display_name:
+                return
+            try:
+                self.sync_assignee_to_case(alert_identifier, str(case_id), display_name)
+                self._mark_case_assignee_seeded(case_id)
+                self.logger.info(
+                    f"Populated SecOps case {case_id} assignee {display_name} "
+                    f"from Vega incident {incident_id}."
+                )
+            except Exception as exc:
+                self.logger.warn(f"Unable to set SecOps assignee on case {case_id}: {exc}")
+        elif direction == constants.SEVERITY_SYNC_TO_VEGA:
+            graphql_id = str(incident.get("id") or incident_id).strip()
+            if not graphql_id or not secops_email:
+                return
+            try:
+                self.manager.update_incidents(
+                    {"incidentIds": [graphql_id], "assigneeEmails": [secops_email]}
+                )
+                self.logger.info(
+                    f"Synced SecOps case {case_id} assignee → "
+                    f"Vega incident {graphql_id} ({secops_email})."
+                )
+            except Exception as exc:
+                self.logger.warn(f"Unable to set Vega assignee on incident {graphql_id}: {exc}")
 
     def _sync_case_incident_severity(self, job_case: JobCase, *, bidirectional: bool) -> None:
         """Map Vega incident severity to case priority — never fan out to alerts.
@@ -821,32 +1039,9 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
         First touch per case always populates SecOps from Vega (never SecOps → Vega).
         Later runs: population only, or newer-wins bidirectional when enabled.
         """
-        cached = self._case_vega_cache.get(str(job_case.case_detail.id_)) or {}
-        incident: SingleJson = cached.get("incident") or {}
-        incident_id = str(cached.get("incident_id") or "")
-        if not incident:
-            incident_ids = self._extract_product_ids_from_case(job_case)
-            if not incident_ids:
-                return
-            try:
-                fetched = self.manager.get_incidents_by_ids(incident_ids) if self.manager else {}
-            except Exception as exc:
-                self.logger.warn(f"Unable to fetch Vega incidents for case priority sync: {exc}")
-                return
-            for candidate in incident_ids:
-                incident = fetched.get(str(candidate)) or {}
-                if incident:
-                    incident_id = str(candidate)
-                    break
+        incident, incident_id = self._resolve_case_incident(job_case)
         if not incident:
             return
-        if not incident_id:
-            incident_id = str(
-                incident.get("id")
-                or incident.get("vegaUniqueIncidentId")
-                or incident.get("incidentId")
-                or ""
-            ).strip()
         vega_severity = str(incident.get("severity") or "").strip().upper()
         secops_severity = priority_to_severity(getattr(job_case.case_detail, "priority", None))
         if not vega_severity:

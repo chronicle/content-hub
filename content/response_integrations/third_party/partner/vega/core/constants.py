@@ -60,6 +60,7 @@ SYNC_ALERTS_IDENTIFIER: str = "Vega_SyncAlerts"
 SYNC_ALERTS_TAG = "Vega"
 # Case context: first Sync Alerts touch populated case priority from Vega.
 CASE_PRIORITY_SEEDED_CONTEXT_KEY = "vega_case_priority_seeded"
+CASE_ASSIGNEE_SEEDED_CONTEXT_KEY = "vega_case_assignee_seeded"
 CASES_SYNC_LIMIT = 50
 # Soft cap for Sync Alerts time-window getIncidents(updatedFrom) discovery.
 VEGA_SYNC_RECENT_MAX = 1000
@@ -145,6 +146,10 @@ SEVERITY_SYNC_TO_SECOPS = "to_secops"
 SEVERITY_SYNC_TO_VEGA = "to_vega"
 # Job UI "Severity (Bidirectional)" → camel_to_snake_case keeps the parentheses.
 SEVERITY_BIDIRECTIONAL_PARAM_ATTR = "severity(_bidirectional)"
+ASSIGNEE_BIDIRECTIONAL_PARAM_ATTR = "assignee(_bidirectional)"
+COMMENTS_BIDIRECTIONAL_PARAM_ATTR = "comments(_bidirectional)"
+COMMENT_PREFIX_VEGA = "[Vega]"
+COMMENT_PREFIX_SECOPS = "[SecOps]"
 
 MSG_UNAUTHORIZED = "The Access Key or Access Key ID is incorrect. Check both values and try again."
 MSG_INVALID_ACCESS_KEY = "The Access Key is incorrect. Enter a valid Access Key and try again."
