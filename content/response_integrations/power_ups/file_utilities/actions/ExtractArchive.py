@@ -25,6 +25,8 @@ from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAI
 from soar_sdk.SiemplifyAction import SiemplifyAction
 from soar_sdk.SiemplifyUtils import output_handler
 
+from ..core.AttachmentsManager import AttachmentsManager
+
 DEST_DIR = "/opt/siemplify/siemplify_server/Scripting/FileUtilities/Extract"
 
 
@@ -96,18 +98,42 @@ def safe_extract_tar(
             tar.extractall(root)
 
 
+def _reject_extracted_links(output_dir: pathlib.Path) -> None:
+    """Remove and reject any symbolic links created inside output_dir.
+
+    Args:
+        output_dir: Directory where archive members were extracted.
+
+    Raises:
+        ValueError: If any extracted entry is a symbolic link.
+    """
+    for dirpath, dirnames, filenames in os.walk(output_dir):
+        for name in dirnames + filenames:
+            path = os.path.join(dirpath, name)
+            if os.path.islink(path):
+                os.unlink(path)
+                raise ValueError(f"Archive links are not allowed: '{name}'")
+
+
 def safe_extract_zip(
     archive_path: str | pathlib.Path,
     output_dir: str | pathlib.Path,
+    password: str | None = None,
 ) -> None:
     """Safely extracts a ZIP archive after validating all members.
+
+    Falls back to the 7z CLI binary if the zipfile module does not support the
+    compression or encryption of the archive, for example WinZip AES.
 
     Args:
         archive_path: Path to the ZIP archive.
         output_dir: Target directory for extraction.
+        password: Password of the archive, if it is encrypted.
 
     Raises:
         ValueError: If any member escapes destination or contains links.
+        RuntimeError: If the archive cannot be extracted, for example because
+            of a wrong or missing password.
     """
     root = pathlib.Path(output_dir).resolve()
 
@@ -118,12 +144,20 @@ def safe_extract_zip(
 
             validate_destination_path(member.filename, root)
 
-        zf.extractall(root)
+        try:
+            zf.extractall(root, pwd=password.encode() if password else None)
+        except NotImplementedError:
+            # zipfile does not support this compression or encryption method.
+            AttachmentsManager.extract_zip_with_7z(
+                str(archive_path), str(root), password
+            )
+            _reject_extracted_links(root)
 
 
 def safe_unpack_archive(
     archive_path: str | pathlib.Path,
     output_dir: str | pathlib.Path,
+    password: str | None = None,
 ) -> None:
     """Extract an archive file safely by inspecting and validating all members.
 
@@ -132,14 +166,17 @@ def safe_unpack_archive(
     Args:
         archive_path: Path to the archive file.
         output_dir: Destination directory.
+        password: Password of the archive. Used for ZIP archives only.
 
     Raises:
         ValueError: If format is unsupported or malicious members are detected.
+        RuntimeError: If a ZIP archive cannot be extracted, for example
+            because of a wrong or missing password.
     """
     if tarfile.is_tarfile(archive_path):
         safe_extract_tar(archive_path, output_dir)
     elif zipfile.is_zipfile(archive_path):
-        safe_extract_zip(archive_path, output_dir)
+        safe_extract_zip(archive_path, output_dir, password)
     else:
         raise ValueError(f"Unsupported or invalid archive format: '{archive_path}'")
 
@@ -178,6 +215,7 @@ def main() -> None:
     archives = [
         archive.strip() for archive in raw_archives.split(",") if archive.strip()
     ]
+    password = siemplify.parameters.get("Archive Password") or None
 
     dest_root = pathlib.Path(DEST_DIR).resolve()
     status = EXECUTION_STATE_COMPLETED
@@ -217,7 +255,7 @@ def main() -> None:
                     )
                     failed_files.append(archive)
                     continue
-            safe_unpack_archive(archive, output_dir)
+            safe_unpack_archive(archive, output_dir, password)
             files = path_to_dict(output_dir)
             files_w_path = [
                 os.path.join(output_dir, f)

@@ -15,9 +15,11 @@
 from __future__ import annotations
 
 import pathlib
+import sys
 import tarfile
 import zipfile
 from collections.abc import Callable
+from unittest.mock import MagicMock
 
 import pytest
 from file_utilities.actions import ExtractArchive
@@ -28,11 +30,14 @@ from file_utilities.actions.ExtractArchive import (
     safe_unpack_archive,
     validate_destination_path,
 )
+from file_utilities.core.AttachmentsManager import AttachmentsManager
 from file_utilities.tests.common import EXPECTED_EXTRACT_SUCCESS_MESSAGE
 from file_utilities.tests.core.product import FileUtilitiesProduct
 from file_utilities.tests.core.session import FileUtilitiesMockSession
 from integration_testing.platform.script_output import MockActionOutput
 from TIPCommon.base.action import ExecutionState
+
+ARCHIVE_PASSWORD = "p@ssw0rd"
 
 
 def test_validate_destination_path_safe(tmp_path: pathlib.Path) -> None:
@@ -199,6 +204,138 @@ def test_safe_extract_zip_symlink_rejected(tmp_path: pathlib.Path) -> None:
         safe_extract_zip(archive_path, output_dir)
 
 
+def test_safe_extract_zip_password_protected(
+    tmp_path: pathlib.Path,
+    encrypted_zip_factory: Callable[..., pathlib.Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ensure the zipfile module extracts a ZipCrypto archive with the password."""
+    archive_path = encrypted_zip_factory(
+        tmp_path / "zipcrypto.zip",
+        {"doc.txt": b"secret"},
+        ARCHIVE_PASSWORD,
+        encryption="ZipCrypto",
+    )
+    output_dir = tmp_path / "extracted"
+    output_dir.mkdir()
+    fallback = MagicMock()
+    monkeypatch.setattr(AttachmentsManager, "extract_zip_with_7z", fallback)
+
+    safe_extract_zip(archive_path, output_dir, ARCHIVE_PASSWORD)
+
+    assert (output_dir / "doc.txt").read_bytes() == b"secret"
+    fallback.assert_not_called()
+
+
+@pytest.mark.parametrize("encryption", ["ZipCrypto", "AES256"])
+def test_safe_extract_zip_missing_password_fails(
+    tmp_path: pathlib.Path,
+    encrypted_zip_factory: Callable[..., pathlib.Path],
+    monkeypatch: pytest.MonkeyPatch,
+    encryption: str,
+) -> None:
+    """Ensure an encrypted archive without a password fails before the 7z fallback."""
+    archive_path = encrypted_zip_factory(
+        tmp_path / "protected.zip",
+        {"doc.txt": b"secret"},
+        ARCHIVE_PASSWORD,
+        encryption=encryption,
+    )
+    output_dir = tmp_path / "extracted"
+    output_dir.mkdir()
+    fallback = MagicMock()
+    monkeypatch.setattr(AttachmentsManager, "extract_zip_with_7z", fallback)
+
+    with pytest.raises(RuntimeError, match="password required"):
+        safe_extract_zip(archive_path, output_dir)
+
+    fallback.assert_not_called()
+
+
+def test_safe_extract_zip_aes_encrypted(
+    tmp_path: pathlib.Path,
+    encrypted_zip_factory: Callable[..., pathlib.Path],
+) -> None:
+    """Ensure the 7z fallback extracts a WinZip AES archive with LZMA compression."""
+    archive_path = encrypted_zip_factory(
+        tmp_path / "aes.zip",
+        {"doc.txt": b"secret", "folder/nested.txt": b"nested secret"},
+        ARCHIVE_PASSWORD,
+        compression="LZMA",
+    )
+    output_dir = tmp_path / "extracted"
+    output_dir.mkdir()
+
+    safe_extract_zip(archive_path, output_dir, ARCHIVE_PASSWORD)
+
+    assert (output_dir / "doc.txt").read_bytes() == b"secret"
+    assert (output_dir / "folder" / "nested.txt").read_bytes() == b"nested secret"
+
+
+def test_safe_extract_zip_aes_wrong_password_fails(
+    tmp_path: pathlib.Path,
+    encrypted_zip_factory: Callable[..., pathlib.Path],
+) -> None:
+    """Ensure a wrong password for a WinZip AES archive fails in the 7z fallback."""
+    archive_path = encrypted_zip_factory(
+        tmp_path / "aes.zip",
+        {"doc.txt": b"secret"},
+        ARCHIVE_PASSWORD,
+    )
+    output_dir = tmp_path / "extracted"
+    output_dir.mkdir()
+
+    with pytest.raises(RuntimeError, match="Failed to extract ZIP archive with 7z"):
+        safe_extract_zip(archive_path, output_dir, "wrong")
+
+
+def test_safe_extract_zip_validates_members_before_7z_fallback(
+    tmp_path: pathlib.Path,
+    traversal_zip_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ensure member validation rejects an archive before the 7z fallback runs."""
+    output_dir = tmp_path / "extracted"
+    output_dir.mkdir()
+    fallback = MagicMock()
+    monkeypatch.setattr(AttachmentsManager, "extract_zip_with_7z", fallback)
+    monkeypatch.setattr(
+        zipfile.ZipFile, "extractall", MagicMock(side_effect=NotImplementedError)
+    )
+
+    with pytest.raises(ValueError, match="traversal components"):
+        safe_extract_zip(traversal_zip_path, output_dir)
+
+    fallback.assert_not_called()
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Creating symlinks requires elevated privileges on Windows",
+)
+def test_safe_extract_zip_rejects_links_after_7z_fallback(
+    tmp_path: pathlib.Path,
+    valid_zip_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ensure links produced by the 7z fallback are removed and rejected."""
+    output_dir = tmp_path / "extracted"
+    output_dir.mkdir()
+    monkeypatch.setattr(
+        zipfile.ZipFile, "extractall", MagicMock(side_effect=NotImplementedError)
+    )
+
+    def _create_link(_archive: str, dest: str, _password: str | None = None) -> None:
+        (pathlib.Path(dest) / "bad_link").symlink_to(tmp_path)
+
+    monkeypatch.setattr(AttachmentsManager, "extract_zip_with_7z", _create_link)
+
+    with pytest.raises(ValueError, match="Archive links are not allowed"):
+        safe_extract_zip(valid_zip_path, output_dir)
+
+    assert not (output_dir / "bad_link").is_symlink()
+
+
 def test_safe_unpack_archive_tar_and_zip(
     tmp_path: pathlib.Path,
     tar_archive_factory: Callable[[pathlib.Path, dict[str, bytes]], pathlib.Path],
@@ -351,3 +488,82 @@ def test_main_extract_archive_dot_stem_equals_root_fails(
     )
     assert not (dest_base / "escaped.txt").exists()
     assert script_session._product is product
+
+
+def test_main_extract_archive_password_protected_zip(
+    mock_extract_archive_context: Callable[..., pathlib.Path],
+    encrypted_zip_factory: Callable[..., pathlib.Path],
+    action_output: MockActionOutput,
+    tmp_path: pathlib.Path,
+) -> None:
+    """Test full main() execution with the Archive Password parameter."""
+    archive_path = encrypted_zip_factory(
+        tmp_path / "protected.zip",
+        {"doc.txt": b"secret"},
+        ARCHIVE_PASSWORD,
+        compression="LZMA",
+    )
+    dest_base = mock_extract_archive_context(str(archive_path), ARCHIVE_PASSWORD)
+
+    ExtractArchive.main()
+
+    assert action_output.results.execution_state == ExecutionState.COMPLETED
+    assert action_output.results.result_value is True
+    assert EXPECTED_EXTRACT_SUCCESS_MESSAGE in action_output.results.output_message
+    assert (dest_base / "protected" / "doc.txt").read_bytes() == b"secret"
+
+
+def test_main_extract_archive_wrong_password_fails(
+    mock_extract_archive_context: Callable[..., pathlib.Path],
+    encrypted_zip_factory: Callable[..., pathlib.Path],
+    action_output: MockActionOutput,
+    tmp_path: pathlib.Path,
+) -> None:
+    """Test full main() execution fails cleanly on a wrong archive password."""
+    archive_path = encrypted_zip_factory(
+        tmp_path / "protected.zip",
+        {"doc.txt": b"secret"},
+        ARCHIVE_PASSWORD,
+    )
+    mock_extract_archive_context(str(archive_path), "wrong")
+
+    ExtractArchive.main()
+
+    assert action_output.results.execution_state == ExecutionState.FAILED
+    assert action_output.results.result_value == "Failed"
+    assert (
+        "Failed to extract ZIP archive with 7z"
+        in action_output.results.output_message
+    )
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows file names cannot contain '*'",
+)
+def test_main_extract_archive_wildcard_name_extracts_one_archive(
+    mock_extract_archive_context: Callable[..., pathlib.Path],
+    encrypted_zip_factory: Callable[..., pathlib.Path],
+    action_output: MockActionOutput,
+    tmp_path: pathlib.Path,
+) -> None:
+    """Ensure 7z does not treat '*' in the archive name as a wildcard."""
+    source_dir = tmp_path / "source"
+    source_dir.mkdir()
+    encrypted_zip_factory(
+        source_dir / "invoice1.zip",
+        {"sibling.txt": b"sibling"},
+        ARCHIVE_PASSWORD,
+    )
+    archive_path = encrypted_zip_factory(
+        tmp_path / "plain.zip",
+        {"doc.txt": b"secret"},
+        ARCHIVE_PASSWORD,
+    ).rename(source_dir / "inv*.zip")
+    dest_base = mock_extract_archive_context(str(archive_path), ARCHIVE_PASSWORD)
+
+    ExtractArchive.main()
+
+    assert action_output.results.execution_state == ExecutionState.COMPLETED
+    assert [path.name for path in dest_base.iterdir()] == ["inv*"]
+    assert [path.name for path in (dest_base / "inv*").iterdir()] == ["doc.txt"]

@@ -657,7 +657,8 @@ class AttachmentsManager:
             "archive."
         )
 
-    def _get_7z_cli_binary(self) -> str:
+    @staticmethod
+    def _get_7z_cli_binary() -> str:
         """Find the path to the 7z, 7za or 7zr CLI binary.
 
         Returns:
@@ -728,8 +729,8 @@ class AttachmentsManager:
 
             return self._read_cli_extracted_files(str(extracted_dir), zip_filename)
 
+    @staticmethod
     def _build_7z_cmd(
-        self,
         cli_binary: str,
         temp_archive: str,
         extracted_dir: str,
@@ -758,6 +759,45 @@ class AttachmentsManager:
         else:
             cmd.append("-p-")
         return cmd
+
+    @staticmethod
+    def extract_zip_with_7z(
+        archive_path: str,
+        output_dir: str,
+        password: str | None = None,
+    ) -> None:
+        """Extract a ZIP archive file to a directory using the 7z CLI binary.
+
+        Args:
+            archive_path: Path to the ZIP archive file.
+            output_dir: Directory to extract to.
+            password: Password of the archive, if it is encrypted.
+
+        Raises:
+            RuntimeError: If no CLI binary is found or extraction fails.
+        """
+        # 7z replaces "*" in the output directory with the archive name, so
+        # the output directory is passed as the working directory.
+        cmd: list[str] = AttachmentsManager._build_7z_cmd(
+            AttachmentsManager._get_7z_cli_binary(),
+            os.path.abspath(archive_path),
+            ".",
+            password,
+        )
+        # Read the file as a ZIP archive only, and do not treat "*" and "?" in
+        # the archive path as wildcards.
+        cmd += ["-tzip", "-spd"]
+        res: subprocess.CompletedProcess[bytes] = subprocess.run(
+            cmd,
+            cwd=output_dir,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if res.returncode != 0:
+            raise RuntimeError(
+                "Failed to extract ZIP archive with 7z. Wrong password or "
+                "unsupported archive."
+            )
 
     def _read_cli_extracted_files(
         self,

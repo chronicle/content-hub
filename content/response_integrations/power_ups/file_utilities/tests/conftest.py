@@ -18,6 +18,7 @@ import io
 import json
 import os
 import pathlib
+import subprocess
 import tarfile
 import zipfile
 from collections.abc import Callable
@@ -27,6 +28,7 @@ from unittest.mock import MagicMock, PropertyMock
 import pytest
 from integration_testing.common import use_live_api
 from integration_testing.platform.input_context import get_mock_input_context
+from py7zz.core import find_7z_binary
 from SiemplifyBase import SiemplifyBase
 from soar_sdk.SiemplifyAction import SiemplifyAction
 from TIPCommon.base.utils import CreateSession
@@ -205,6 +207,43 @@ def zip_archive_factory() -> Callable[[pathlib.Path, dict[str, bytes]], pathlib.
 
 
 @pytest.fixture
+def encrypted_zip_factory() -> Callable[..., pathlib.Path]:
+    """Factory fixture to create password-protected ZIP archives with 7z."""
+
+    def _create_zip(
+        archive_path: pathlib.Path,
+        members: dict[str, bytes],
+        password: str,
+        encryption: str = "AES256",
+        compression: str = "Deflate",
+    ) -> pathlib.Path:
+        source_dir = archive_path.with_suffix(".src")
+        for name, content in members.items():
+            member_path = source_dir / name
+            member_path.parent.mkdir(parents=True, exist_ok=True)
+            member_path.write_bytes(content)
+
+        subprocess.run(
+            [
+                find_7z_binary(),
+                "a",
+                "-tzip",
+                f"-mem={encryption}",
+                f"-mm={compression}",
+                f"-p{password}",
+                str(archive_path),
+                ".",
+            ],
+            cwd=source_dir,
+            check=True,
+            capture_output=True,
+        )
+        return archive_path
+
+    return _create_zip
+
+
+@pytest.fixture
 def valid_tar_path(
     tmp_path: pathlib.Path,
     tar_archive_factory: Callable[[pathlib.Path, dict[str, bytes]], pathlib.Path],
@@ -273,7 +312,7 @@ def mock_extract_archive_context(
     mock_session: FileUtilitiesMockSession,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pathlib.Path,
-) -> Callable[[str], pathlib.Path]:
+) -> Callable[..., pathlib.Path]:
     """Configure action context and extraction destination directory."""
     dest_base = tmp_path / "dest_base"
     monkeypatch.setattr(
@@ -281,12 +320,15 @@ def mock_extract_archive_context(
         str(dest_base),
     )
 
-    def _configure(archive_path: str) -> pathlib.Path:
+    def _configure(archive_path: str, password: str | None = None) -> pathlib.Path:
         path_obj = pathlib.Path(archive_path)
         if path_obj.is_file():
             product.set_blob(path_obj.name, path_obj.read_bytes())
+        parameters: dict[str, Any] = {"Archive": archive_path}
+        if password is not None:
+            parameters["Archive Password"] = password
         context_dict: dict[str, Any] = {
-            "parameters": {"Archive": archive_path},
+            "parameters": parameters,
         }
         ctx_bytes = get_mock_input_context(context_dict)
         monkeypatch.setattr(
