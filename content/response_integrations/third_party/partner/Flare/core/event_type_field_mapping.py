@@ -1,15 +1,15 @@
 """Map Flare Get Event JSON onto per-event_type display fields (Label -> value).
 
-Field lists come from ``flare-metron-field-mapping``. Only those Labels are
-emitted for each ``event_type``. Labels are included only when their JSON path
-exists; present-but-empty/null values become ``""``; absent paths are omitted.
+Only Flare display Labels are emitted for each ``event_type``. Labels are
+included only when their JSON path exists; present-but-empty/null values become
+``""``; absent paths are omitted.
 """
 from __future__ import annotations
 
 import json
 from typing import Any
 
-# Listing classification flag -> display label (MD class/type tables).
+# Listing classification flag -> display label.
 _LISTING_CLASS_LABELS = (
     ("is_carding", "Carding"),
     ("is_bypass", "Bypass"),

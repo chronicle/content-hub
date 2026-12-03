@@ -90,7 +90,7 @@ class TestFetchMode:
                     "risks": [4, 5],
                     "alert_channel": {
                         "id": 218400,
-                        "name": "Metron<>Flare",
+                        "name": "Flare Test Channel",
                         "type": "jira",
                     },
                 },
@@ -127,7 +127,7 @@ class TestFetchMode:
             "alert_id": 436059,
             "alert_name": "test ",
             "alert_channel_id": 218400,
-            "alert_channel_name": "Metron<>Flare",
+            "alert_channel_name": "Flare Test Channel",
             "alert_channel_type": "jira",
             "search_types": ["leak", "listing"],
             "risks": [4, 5],

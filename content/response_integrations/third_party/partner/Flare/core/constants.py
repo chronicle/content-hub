@@ -130,8 +130,8 @@ SEVERITY_TO_ALERT_PRIORITY = {
     "low": 40,
     "info": 20,
 }
-# Human labels from flare-metron-field-mapping Title prefixes (event types
-# and feed filter categories). Used for Source Types UI / tags — not alert names.
+# Human labels for Flare event types and feed filter categories.
+# Used for Source Types UI / tags — not alert names.
 MD_TYPE_LABEL = {
     # Event types
     "leaked_credential": "Leaked credential",

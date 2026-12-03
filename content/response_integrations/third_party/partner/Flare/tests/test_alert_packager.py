@@ -104,7 +104,7 @@ def test_labels_then_details_flare_uid_flare_url_order() -> None:
         "identifiers": [{"id": 23077811, "name": "testbench.qa.flared.io"}],
     }
     labels = list(map_event_type_fields(event).keys())
-    assert labels, "expected MD Labels for service"
+    assert labels, "expected Flare Labels for service"
     payload = build_event_dict(event, 1, 1, tenant_id=747671)
     keys = list(payload.keys())
 
@@ -177,7 +177,7 @@ def test_build_event_dict_leaked_credential_fields() -> None:
     assert payload["tenant_id"] == "747671"
     assert "password" not in payload
     assert "alert_id" not in payload
-    # MD Labels appear before scaffolding keys.
+    # Flare Labels appear before scaffolding keys.
     assert list(payload.keys())[0] == "Identity"
 
 
@@ -355,11 +355,11 @@ def test_create_alerts_sets_name_and_description(monkeypatch) -> None:
     assert len(alerts) == 1
     alert = alerts[0]
     assert alert.name == event["data"]["title"]
-    assert alert.rule_generator == f"{VENDOR_NAME}-{event['data']['title']}-1"
+    assert alert.rule_generator == f"{VENDOR_NAME}-{event['data']['title']}"
     assert alert.source_system_url == event["metadata"]["flare_url"]
     assert alert.source_rule_identifier == event["metadata"]["uid"]
     assert alert.alert_metadata == {}
-    assert alert.extensions["IngestIndex"] == 1
+    assert "IngestIndex" not in alert.extensions
     assert event["data"]["content"] in alert.description
     assert alert.events[0]["ThreatActor"] == "Elan Sel'Sabagno"
 
@@ -394,7 +394,7 @@ def test_create_alerts_copies_alert_rule_into_metadata(monkeypatch) -> None:
         "alert_id": 437914,
         "alert_name": "Regression & Re-Testing",
         "alert_channel_id": 218400,
-        "alert_channel_name": "Metron<>Flare",
+        "alert_channel_name": "Flare Test Channel",
         "alert_channel_type": "jira",
         "search_types": ["blog_post", "bot", "leak"],
         "risks": [2, 3, 4, 5],
@@ -406,7 +406,7 @@ def test_create_alerts_copies_alert_rule_into_metadata(monkeypatch) -> None:
         "alert_id": 437914,
         "alert_name": "Regression & Re-Testing",
         "alert_channel_id": 218400,
-        "alert_channel_name": "Metron<>Flare",
+        "alert_channel_name": "Flare Test Channel",
         "alert_channel_type": "jira",
         "search_types": "blog_post, bot, leak",
         "risks": "2, 3, 4, 5",
@@ -521,7 +521,7 @@ def test_build_event_dict_includes_alert_rule_fields() -> None:
         "alert_id": 437914,
         "alert_name": "Regression & Re-Testing",
         "alert_channel_id": 218400,
-        "alert_channel_name": "Metron<>Flare",
+        "alert_channel_name": "Flare Test Channel",
         "alert_channel_type": "jira",
         "search_types": ["blog_post", "bot", "leak"],
         "risks": [2, 3, 4, 5],
@@ -531,7 +531,7 @@ def test_build_event_dict_includes_alert_rule_fields() -> None:
     assert payload["alert_id"] == 437914
     assert payload["alert_name"] == "Regression & Re-Testing"
     assert payload["alert_channel_id"] == 218400
-    assert payload["alert_channel_name"] == "Metron<>Flare"
+    assert payload["alert_channel_name"] == "Flare Test Channel"
     assert payload["alert_channel_type"] == "jira"
     assert payload["search_types"] == "blog_post, bot, leak"
     assert payload["risks"] == "2, 3, 4, 5"
@@ -676,7 +676,7 @@ def test_driller_omits_created_at_when_path_absent() -> None:
     assert "Created at" not in payload
     assert payload["estimated_created_at"] == "2026-08-14T15:30:59Z"
     assert payload["matched_at"] == "2026-08-14T16:09:56Z"
-    assert payload["collected_timestamp"] == "2026-08-14T16:09:56Z"
+    assert "collected_timestamp" not in payload
     assert "remediated_at" not in payload
 
     event["data"]["created_at"] = None
@@ -748,7 +748,7 @@ def test_source_type_ignores_data_type_for_driller() -> None:
 
 
 def test_domain_feed_maps_lookalike_labels_first() -> None:
-    """Search type domain + Get Event lookalike must emit MD Labels at top."""
+    """Search type domain + Get Event lookalike must emit Flare Labels at top."""
     from ..core.AlertPackager import _source_type
 
     event = {

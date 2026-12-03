@@ -136,10 +136,10 @@ def _feed_item_title(event: dict) -> str:
 
 
 def _md_title_for_event(event: dict) -> str:
-    """Build the Metron MD Title for this event_type.
+    """Build the Flare display title for this event_type.
 
     Missing placeholders become empty strings (e.g. ``Forum topic: `` when
-    ``data.title`` is absent). Uses Metron MD Title templates.
+    ``data.title`` is absent).
     """
     source_type = _source_type(event)
     data = _data(event)
@@ -260,7 +260,7 @@ def _title(event: dict) -> str:
     """Alert/event display name.
 
     Prefer top-level Flare ``title``, then ``data.title``; otherwise the
-    Metron MD Title template for the event type (missing fields stay empty).
+    Flare display-title template for the event type (missing fields stay empty).
     """
     finding_title = _finding_title(event)
     if finding_title:
@@ -641,8 +641,8 @@ def build_event_dict(
 ) -> dict:
     """Flat SOAR event payload for AlertInfo.events.
 
-    MD Label fields are inserted first so they appear at the top of the event
-    in SecOps. Duplicate UID/type/severity keys are not repeated.
+    Flare display Labels are inserted first so they appear at the top of the
+    event in SecOps. Duplicate UID/type/severity keys are not repeated.
 
     ``tenant_id`` is the tenant the connector fetched this event for. Flare
     event metadata does not carry it, so the packaged event uses this value.
@@ -666,17 +666,13 @@ def build_event_dict(
         key: value for key, value in event.items() if key != "_flare_alert_rule"
     }
 
-    # 1) MD Labels first (full set — never truncated).
     payload: dict[str, Any] = {}
     payload.update(map_event_type_fields(event, event_type))
 
-    # 2) Highest-priority scaffolding immediately after Labels.
     payload["details"] = _safe_json(event_for_details)
-    # flare_uid is used by remediation; product_log_id is the SOAR id.
     payload["flare_uid"] = uid
     payload["flare_url"] = _flare_url(event)
 
-    # 3) Remaining SOAR / connector scaffolding (no duplicate UID/type keys).
     payload["StartTime"] = start_time
     payload["EndTime"] = end_time
     payload["name"] = _title(event)
@@ -684,7 +680,6 @@ def build_event_dict(
     payload["device_product"] = DEVICE_PRODUCT
     payload["product_log_id"] = uid
     payload["DeviceEventClassID"] = event_type
-    # SecOps case severity reads these names.
     payload["severity"] = severity
     payload["sa_rule_severity"] = severity
     payload["event_type"] = event_type
@@ -692,7 +687,6 @@ def build_event_dict(
     _set_if(payload, "remediated_at", tenant.get("remediated_at"))
     payload["tenant_id"] = str(tenant_id if tenant_id not in (None, "") else "")
 
-    # Present only when the connector fetched this event from an alert rule.
     _set_if(payload, "alert_id", alert_rule.get("alert_id"))
     _set_if(payload, "alert_name", alert_rule.get("alert_name"))
     _set_if(payload, "alert_channel_id", alert_rule.get("alert_channel_id"))
@@ -705,8 +699,6 @@ def build_event_dict(
     _set_if(payload, "matched_at", meta.get("matched_at"))
     if not payload.get("estimated_created_at") and not payload.get("matched_at"):
         _set_if(payload, "estimated_created_at", _timestamp(event))
-    # UDM metadata.collected_timestamp <- Flare matched_at
-    _set_if(payload, "collected_timestamp", payload.get("matched_at") or payload.get("estimated_created_at"))
 
     _set_if(payload, "description", description)
     _set_if(payload, "source_name", source.get("name"))
@@ -718,10 +710,8 @@ def build_event_dict(
 
     host = _destination_host(event)
     if host:
-        # Alert Grouping (Product Flare, Group By Entities) matches this field.
         payload["DestinationHostName"] = host
     _set_if(payload, "identifier_id", ident_id)
-    # Skip identifier_name when it duplicates the grouping host.
     if ident_name and ident_name != host:
         _set_if(payload, "identifier_name", ident_name)
     identity_name = _nonempty_str(data.get("identity_name"))
@@ -732,10 +722,8 @@ def build_event_dict(
     elif identity_name:
         payload["SourceUserName"] = identity_name
 
-    # Flat entity keys for ontology (distinct from MD Label keys).
     domains = _event_domains(event)
     lookalike_domain = _nonempty_str(data.get("domain"))
-    # Avoid a second domain key that only repeats the lookalike Label value.
     if domains and domains != lookalike_domain:
         _set_if(payload, "domain", domains)
     elif domains and not lookalike_domain:
@@ -778,13 +766,10 @@ def create_alerts(
         tenant_key,
     )
 
-    for index, event in enumerate(events, start=1):
+    for event in events:
         source_type = _source_type(event)
         finding_key = _uid(event) or str(uuid.uuid4())
-        # TEMP: suffix ticket/display ids so already-ingested Flare UIDs are
-        # treated as new alerts during re-test. Remove before shipping.
-        ingest_test_suffix = ":test-108"
-        alert_id = f"{tenant_key}:{finding_key}{ingest_test_suffix}"
+        alert_id = f"{tenant_key}:{finding_key}"
         severity = _severity(event)
         start_time, end_time = _event_start_end_times(event, current_time)
         description = _description(event)
@@ -792,12 +777,11 @@ def create_alerts(
         source_url = _source_system_url(event)
 
         alert = AlertInfo()
-        alert.display_id = f"{VENDOR_NAME}:{finding_key}{ingest_test_suffix}-{index}"
+        alert.display_id = f"{VENDOR_NAME}:{finding_key}"
         alert.ticket_id = alert_id
-        alert.rule_generator = f"{_case_rule_generator(event)}-{index}"
+        alert.rule_generator = _case_rule_generator(event)
         alert.device_event_class_id = alert_id
         alert.name = _title(event)
-        # Group by identifier + type + severity (type.severity when no identifier).
         grouping_key = _grouping_key(event)
         alert.source_grouping_identifier = grouping_key
         alert.sourceGroupIdentifier = grouping_key
@@ -819,10 +803,6 @@ def create_alerts(
         )
         alert.case_tags = [VENDOR_NAME, source_type]
         event_payload = build_event_dict(event, start_time, end_time, tenant_id)
-        # TEMP: suffix the event type (for example ":test-89-service") so the
-        # tenant registers a fresh ontology event row during re-test. The
-        # connector EventClassId setting reads event_type. Remove before shipping.
-        test_event_type = f"{ingest_test_suffix}-{source_type}"
         event_payload["event_type"] = source_type
         event_payload["DeviceEventClassID"] = source_type
         alert.events = [event_payload]
@@ -833,7 +813,6 @@ def create_alerts(
             "TenantId": tenant_key,
             "FlareUid": finding_key,
             "CaseId": alert_id,
-            "IngestIndex": index,
         }
         alerts.append(alert)
 
