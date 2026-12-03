@@ -43,7 +43,7 @@ ParamValue = str | bool | int | float | None
 JsonPayload = list[object] | dict[str, object]
 
 
-@dataclasses.dataclass(unsafe_hash=True)
+@dataclasses.dataclass(unsafe_hash=True, slots=True)
 class MockSiemplifyEntity:
     """Minimal Siemplify entity stub for black-box action tests."""
 
@@ -51,7 +51,7 @@ class MockSiemplifyEntity:
     entity_type: str
 
 
-@dataclasses.dataclass
+@dataclasses.dataclass(slots=True)
 class ActionOutput:
     """Captures output arguments passed to ``SiemplifyAction.end``."""
 
@@ -77,7 +77,7 @@ class ActionOutput:
         self.status = status
 
 
-@dataclasses.dataclass
+@dataclasses.dataclass(slots=True)
 class ActionJsonResults:
     """Captures JSON payloads passed to ``siemplify.result.add_result_json``."""
 
