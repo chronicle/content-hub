@@ -59,6 +59,13 @@ def main():
         param_name="Password",
         is_mandatory=True,
     )
+    known_hosts = extract_configuration_param(
+        siemplify,
+        provider_name=INTEGRATION_NAME,
+        param_name="Known Hosts",
+        default_value="",
+        is_mandatory=False,
+    )
 
     siemplify.LOGGER.info("----------------- Main - Started -----------------")
     result = True
@@ -80,6 +87,7 @@ def main():
             username=username,
             password=password,
             siemplify_logger=siemplify.LOGGER,
+            known_hosts=known_hosts,
         )
 
         for entity in suitable_entities:
