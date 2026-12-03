@@ -14,15 +14,18 @@
 
 from __future__ import annotations
 
-from base64 import b64encode
-from http import HTTPStatus
 import os
 import pathlib
 import time
-import requests
-from urllib.parse import urljoin, urlparse
+from base64 import b64encode
 from datetime import datetime
+from http import HTTPStatus
+from urllib.parse import urljoin, urlparse
 
+import requests
+
+from . import datamodels
+from .api_utils import validate_response
 from .constants import (
     COLLECT_FILE_DUPLICATE_TASK_CODE,
     COLLECT_FILE_NOT_SUPPORTED_CODE,
@@ -35,12 +38,39 @@ from .constants import (
     REQUEST_TIMEOUT_SECONDS,
     SUCCESSFUL_STATUS_CODES,
 )
-from . import datamodels
 from .TrendVisionOneExceptions import TrendVisionOneException
 from .TrendVisionOneParser import TrendVisionOneParser
-from .api_utils import validate_response
 
+DEFAULT_HTTPS_PORT = 443
 DOWNLOAD_CONNECTION_ERRORS = (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError)
+
+
+def _resolve_download_origin(resource_location: str, api_root: str) -> bool:
+    """Validate that a download URL uses HTTPS and check if it matches the API root origin.
+
+    Args:
+        resource_location: The download location from the task result.
+        api_root: The configured API root URL.
+
+    Returns:
+        True if the download URL shares the HTTPS scheme, hostname, and port of the API root.
+
+    Raises:
+        TrendVisionOneException: If the download URL does not use HTTPS or has an invalid port.
+
+    """
+    location, root = urlparse(resource_location), urlparse(api_root)
+    if location.scheme != "https" or not location.hostname:
+        message = "The collect file task download location must use HTTPS."
+        raise TrendVisionOneException(message, error_type="VENDOR_ERROR")
+    try:
+        location_port = DEFAULT_HTTPS_PORT if location.port is None else location.port
+        root_port = DEFAULT_HTTPS_PORT if root.port is None else root.port
+    except ValueError:
+        message = "The collect file task download location has an invalid port."
+        raise TrendVisionOneException(message, error_type="VENDOR_ERROR") from None
+
+    return root.scheme == "https" and location.hostname == root.hostname and location_port == root_port
 
 
 def _get_collect_file_error_type(status: int, code: str | None, message: str) -> str:
@@ -309,7 +339,10 @@ class TrendVisionOneManager:
             None,
         )
         if task_url and error.get("code") == COLLECT_FILE_DUPLICATE_TASK_CODE:
-            self.siemplify.LOGGER.info(f"A collect file task for this file already exists on agent {guid}. Using it.")
+            if self.siemplify:
+                self.siemplify.LOGGER.info(
+                    f"A collect file task for this file already exists on agent {guid}. Using it."
+                )
             return task_url
         if status not in SUCCESSFUL_STATUS_CODES:
             message = error.get("message") or f"The collect file request failed with status {status}."
@@ -329,9 +362,11 @@ class TrendVisionOneManager:
     ) -> str:
         """Download the archive of a finished collect file task.
 
-        The API does not document if the resource location needs the API token. The token is sent only to the
-        API root host over HTTPS. If that request gets 401 or 403, or if the host is different, the request is sent
-        with no token. Error messages do not include the URL. A failed download leaves no partial file.
+        The API does not document if the resource location needs the API token. Non-HTTPS locations are
+        rejected. The token is sent only to the API root host and port over HTTPS. If that request gets
+        401 or 403, or if the origin is different, the request is sent through the session with the
+        Authorization header omitted. Error messages do not include the URL. A failed download leaves no
+        partial file.
 
         Args:
             resource_location: The download location from the task result.
@@ -376,14 +411,19 @@ class TrendVisionOneManager:
         """
         deadline = time.monotonic() + max_seconds
         timeout = min(max_seconds, REQUEST_TIMEOUT_SECONDS)
-        location, api_root = urlparse(resource_location), urlparse(self.api_root)
+        same_origin = _resolve_download_origin(resource_location, self.api_root)
         response: requests.Response | None = None
-        if location.scheme == "https" and location.hostname == api_root.hostname:
+        if same_origin:
             response = self.session.get(resource_location, stream=True, timeout=timeout)
         if response is None or response.status_code in {HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN}:
             if response is not None:
                 response.close()
-            response = requests.get(resource_location, stream=True, verify=self.verify_ssl, timeout=timeout)
+            response = self.session.get(
+                resource_location,
+                stream=True,
+                headers={"Authorization": None},
+                timeout=timeout,
+            )
         with response:
             if not response.ok:
                 message = f"Failed to download the collected file. HTTP status: {response.status_code}."

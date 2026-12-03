@@ -880,6 +880,21 @@ class TestCollectFile:
         assert manager.collect_file("g1", FILE_PATH, "reason") == location
         manager.siemplify.LOGGER.info.assert_called_once()
 
+    def test_duplicate_task_without_siemplify_returns_existing_task_url(self) -> None:
+        """Verifies that a duplicate collect file task succeeds when siemplify is None."""
+        manager = TrendVisionOneManager(API_ROOT, "token", verify_ssl=True)
+        manager.session = MagicMock()
+        location = f"{TASK_URL}00000001"
+        manager.session.post.return_value.json.return_value = [
+            {
+                "status": 400,
+                "headers": [{"name": "Operation-Location", "value": location}],
+                "body": {"error": {"code": "TaskError", "message": "Task duplication."}},
+            }
+        ]
+
+        assert manager.collect_file("g1", FILE_PATH, "reason") == location
+
     def test_item_without_location_raises(self) -> None:
         """Verifies that a 2xx item with no Operation-Location raises VENDOR_ERROR."""
         manager = make_manager()
@@ -894,51 +909,75 @@ class TestCollectFile:
 class TestDownloadCollectedFile:
     """Tests for TrendVisionOneManager.download_collected_file."""
 
-    def test_api_host_uses_bearer_session(self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Verifies that a location on the API host is downloaded with the bearer session only."""
+    def test_api_host_uses_bearer_session(self, tmp_path: pathlib.Path) -> None:
+        """Verifies that a location on the API host and port is downloaded with the bearer session only."""
         manager = make_manager()
         manager.session.get.return_value = make_download_response(200)
-        plain_get = MagicMock()
-        monkeypatch.setattr(requests, "get", plain_get)
         destination = str(tmp_path / "a.zip")
 
         assert manager.download_collected_file(f"{API_ROOT}/files/1", destination) == destination
         assert pathlib.Path(destination).read_bytes() == b"archive"
-        plain_get.assert_not_called()
+        manager.session.get.assert_called_once_with(f"{API_ROOT}/files/1", stream=True, timeout=REQUEST_TIMEOUT_SECONDS)
+
+    def test_explicit_https_default_port_uses_bearer_session(self, tmp_path: pathlib.Path) -> None:
+        """Verifies that explicit port 443 matches an HTTPS API root with no explicit port."""
+        manager = make_manager()
+        manager.session.get.return_value = make_download_response(200)
+        url = "https://api.xdr.trendmicro.com:443/files/1"
+
+        manager.download_collected_file(url, str(tmp_path / "a.zip"))
+
+        manager.session.get.assert_called_once_with(url, stream=True, timeout=REQUEST_TIMEOUT_SECONDS)
 
     @pytest.mark.parametrize("status_code", [401, 403])
-    def test_auth_rejection_retries_without_token(
-        self,
-        tmp_path: pathlib.Path,
-        monkeypatch: pytest.MonkeyPatch,
-        status_code: int,
-    ) -> None:
-        """Verifies that a 401 or 403 with the bearer token retries once with no Authorization header."""
+    def test_auth_rejection_retries_without_token(self, tmp_path: pathlib.Path, status_code: int) -> None:
+        """Verifies that a 401 or 403 with the bearer token retries once via the session with Authorization omitted."""
         manager = make_manager()
-        manager.session.get.return_value = make_download_response(status_code)
-        plain_get = MagicMock(return_value=make_download_response(200))
-        monkeypatch.setattr(requests, "get", plain_get)
+        first_response = make_download_response(status_code)
+        manager.session.get.side_effect = [first_response, make_download_response(200)]
 
         manager.download_collected_file(f"{API_ROOT}/files/1", str(tmp_path / "a.zip"))
 
-        manager.session.get.return_value.close.assert_called_once()
-        plain_get.assert_called_once_with(f"{API_ROOT}/files/1", stream=True, verify=True, timeout=60)
+        first_response.close.assert_called_once()
+        assert manager.session.get.call_count == 2
+        manager.session.get.assert_called_with(
+            f"{API_ROOT}/files/1",
+            stream=True,
+            headers={"Authorization": None},
+            timeout=REQUEST_TIMEOUT_SECONDS,
+        )
 
-    def test_other_host_never_gets_token(self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Verifies that a location on another host is downloaded without the bearer session."""
-        manager = make_manager()
-        plain_get = MagicMock(return_value=make_download_response(200))
-        monkeypatch.setattr(requests, "get", plain_get)
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://storage.example.com/signed?sig=secret",
+            "https://api.xdr.trendmicro.com:8443/files/1",
+        ],
+    )
+    def test_other_origin_omits_token_and_keeps_session_proxies(self, tmp_path: pathlib.Path, url: str) -> None:
+        """Verifies that another host or port omits Authorization while preserving session proxy settings."""
+        manager = TrendVisionOneManager(API_ROOT, "secret-token", verify_ssl=True, siemplify=MagicMock())
+        manager.session.trust_env = False
+        manager.session.proxies = {"https": "https://proxy.example.local:8080"}
+        sent: list[tuple[requests.PreparedRequest, dict[str, object]]] = []
 
-        manager.download_collected_file("https://storage.example.com/signed?sig=secret", str(tmp_path / "a.zip"))
+        def fake_send(request: requests.PreparedRequest, **kwargs: object) -> MagicMock:
+            sent.append((request, kwargs))
 
-        manager.session.get.assert_not_called()
-        plain_get.assert_called_once()
+            return make_download_response(200)
 
-    def test_failed_download_hides_url(self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        with patch.object(manager.session, "send", side_effect=fake_send):
+            manager.download_collected_file(url, str(tmp_path / "a.zip"))
+
+        assert len(sent) == 1
+        prepared_request, send_kwargs = sent[0]
+        assert "Authorization" not in prepared_request.headers
+        assert send_kwargs["proxies"] == {"https": "https://proxy.example.local:8080"}
+
+    def test_failed_download_hides_url(self, tmp_path: pathlib.Path) -> None:
         """Verifies that a failed download raises with the HTTP status, no URL, and the HTTP error type."""
         manager = make_manager()
-        monkeypatch.setattr(requests, "get", MagicMock(return_value=make_download_response(403)))
+        manager.session.get.return_value = make_download_response(403)
 
         with pytest.raises(TrendVisionOneException) as error:
             manager.download_collected_file("https://storage.example.com/signed?sig=secret", str(tmp_path / "a.zip"))
@@ -947,16 +986,28 @@ class TestDownloadCollectedFile:
         assert "secret" not in str(error.value.__cause__)
         assert classify_exception(error.value) == ("PERMISSION_DENIED", "TrendVisionOneException", 403)
 
-    def test_http_location_never_gets_token(self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Verifies that a plain HTTP location on the API host is downloaded without the bearer session."""
+    @pytest.mark.parametrize(
+        "bad_url",
+        [
+            "http://api.xdr.trendmicro.com/files/1?sig=secret",
+            "http://storage.example.com/signed?sig=secret",
+            "file:///etc/passwd",
+            "https:///no-host?sig=secret",
+            "https://storage.example.com:notaport/signed?sig=secret",
+        ],
+    )
+    def test_non_https_or_invalid_location_is_rejected(self, tmp_path: pathlib.Path, bad_url: str) -> None:
+        """Verifies that non-HTTPS or malformed download URLs fail before any request without leaking the URL."""
         manager = make_manager()
-        plain_get = MagicMock(return_value=make_download_response(200))
-        monkeypatch.setattr(requests, "get", plain_get)
+        destination = tmp_path / "a.zip"
 
-        manager.download_collected_file("http://api.xdr.trendmicro.com/files/1", str(tmp_path / "a.zip"))
+        with pytest.raises(TrendVisionOneException) as error:
+            manager.download_collected_file(bad_url, str(destination))
 
+        assert error.value.error_type == "VENDOR_ERROR"
+        assert "secret" not in str(error.value)
         manager.session.get.assert_not_called()
-        plain_get.assert_called_once()
+        assert not destination.exists()
 
     @pytest.mark.parametrize(
         ("error", "error_type"),
@@ -968,13 +1019,12 @@ class TestDownloadCollectedFile:
     def test_request_error_hides_url(
         self,
         tmp_path: pathlib.Path,
-        monkeypatch: pytest.MonkeyPatch,
         error: requests.RequestException,
         error_type: str,
     ) -> None:
         """Verifies that a requests error is replaced by an error with no URL in its text or traceback."""
         manager = make_manager()
-        monkeypatch.setattr(requests, "get", MagicMock(side_effect=error))
+        manager.session.get.side_effect = error
 
         with pytest.raises(TrendVisionOneException) as raised:
             manager.download_collected_file(SIGNED_URL, str(tmp_path / "a.zip"))
@@ -983,12 +1033,12 @@ class TestDownloadCollectedFile:
         assert raised.value.error_type == error_type
         assert "secret" not in "".join(traceback.format_exception(raised.value))
 
-    def test_stream_error_removes_partial_file(self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_stream_error_removes_partial_file(self, tmp_path: pathlib.Path) -> None:
         """Verifies that a connection drop during the stream removes the partial archive and is a connection error."""
         manager = make_manager()
         response = make_download_response(200)
         response.iter_content.side_effect = lambda chunk_size: _chunks_then_raise(b"arch", "drop")
-        monkeypatch.setattr(requests, "get", MagicMock(return_value=response))
+        manager.session.get.return_value = response
         destination = tmp_path / "a.zip"
 
         with pytest.raises(TrendVisionOneException) as raised:
@@ -1000,7 +1050,7 @@ class TestDownloadCollectedFile:
     def test_time_limit_stops_download(self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """Verifies that a download past its time limit raises TIMEOUT and removes the partial archive."""
         manager = make_manager()
-        monkeypatch.setattr(requests, "get", MagicMock(return_value=make_download_response(200)))
+        manager.session.get.return_value = make_download_response(200)
         monkeypatch.setattr(manager_module.time, "monotonic", MagicMock(side_effect=[0, 5, 11]))
         destination = tmp_path / "a.zip"
 

@@ -239,20 +239,21 @@ class TestSummaryLine:
         siemplify.LOGGER.warn.assert_called_once()
 
 
+def make_timeout_action(deadline: int) -> MagicMock:
+    """Build an action object with an async deadline."""
+    siemplify = MagicMock()
+    siemplify.async_total_duration_deadline = deadline
+    siemplify.async_polling_interval_in_sec = 30
+
+    return siemplify
+
+
 class TestTimeoutMarker:
     """Tests for the one-shot timeout marker."""
 
-    @staticmethod
-    def make_action(deadline: int) -> MagicMock:
-        """Build an action object with an async deadline."""
-        siemplify = MagicMock()
-        siemplify.async_total_duration_deadline = deadline
-        siemplify.async_polling_interval_in_sec = 30
-        return siemplify
-
     def test_marker_logged_once_near_deadline(self) -> None:
         """Verifies that the marker is logged once and the flag is saved in the state."""
-        siemplify = self.make_action(unix_now() + 10_000)
+        siemplify = make_timeout_action(unix_now() + 10_000)
         state = {}
 
         utils.log_timeout_marker_once(siemplify, state, lambda: (1, 0, ["TIMEOUT"], 0))
@@ -266,7 +267,7 @@ class TestTimeoutMarker:
 
     def test_no_marker_far_from_deadline(self) -> None:
         """Verifies that no marker is logged when the deadline is far away or unknown."""
-        siemplify = self.make_action(unix_now() + 3_600_000)
+        siemplify = make_timeout_action(unix_now() + 3_600_000)
         state = {}
 
         utils.log_timeout_marker_once(siemplify, state, lambda: (1, 0, ["TIMEOUT"], 0))
@@ -278,7 +279,7 @@ class TestTimeoutMarker:
 
     def test_marker_warns_and_never_raises(self) -> None:
         """Verifies that a failure while building or logging the marker warns without raising, even if warn raises."""
-        siemplify = self.make_action(unix_now() + 10_000)
+        siemplify = make_timeout_action(unix_now() + 10_000)
 
         utils.log_timeout_marker_once(siemplify, {}, lambda: 1 / 0)
 
@@ -293,7 +294,7 @@ class TestTimeoutMarker:
 
     def test_marker_keeps_skipped_count(self) -> None:
         """Verify log_timeout_marker_once keeps the skipped count of the callback."""
-        siemplify = self.make_action(unix_now() + 10_000)
+        siemplify = make_timeout_action(unix_now() + 10_000)
 
         utils.log_timeout_marker_once(siemplify, {}, lambda: (1, 0, ["TIMEOUT"], 2))
 
@@ -303,7 +304,7 @@ class TestTimeoutMarker:
 
     def test_marker_handles_none_polling_interval_without_warning(self) -> None:
         """Verify log_timeout_marker_once handles None polling interval and missing deadline without warning."""
-        siemplify = self.make_action(0)
+        siemplify = make_timeout_action(0)
         siemplify.async_polling_interval_in_sec = None
 
         utils.log_timeout_marker_once(siemplify, {}, lambda: (1, 0, ["TIMEOUT"], 0))
