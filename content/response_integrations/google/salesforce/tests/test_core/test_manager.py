@@ -19,11 +19,12 @@ from unittest.mock import patch
 
 import pytest
 
-from salesforce.core.constants import DEFAULT_MAX_RECORDS, INVALID_MAX_RECORDS_MSG, MAX_RECORDS_LIMIT
+from salesforce.core.constants import DEFAULT_MAX_RECORDS, DEFAULT_TIMEOUT, INVALID_MAX_RECORDS_MSG, MAX_RECORDS_LIMIT
 from salesforce.core.SalesforceManager import (
     CASE_PROPERTIES,
     SalesforceManager,
     SalesforceManagerError,
+    TimeoutHTTPAdapter,
 )
 from salesforce.core.utils import parse_max_records
 
@@ -246,15 +247,42 @@ def test_parse_max_records_rejects_invalid_inputs(invalid_raw: str) -> None:
         pytest.param(0, id="zero"),
         pytest.param(-5, id="negative-int"),
         pytest.param(MAX_RECORDS_LIMIT + 1, id="above-max-int"),
+        pytest.param(True, id="bool-true"),
+        pytest.param(False, id="bool-false"),
     ],
 )
-def test_get_cases_rejects_invalid_max_records_before_query(manager: SalesforceManager, invalid_limit: int) -> None:
-    """Out-of-range max_records raises SalesforceManagerError without querying Salesforce."""
+def test_get_cases_rejects_invalid_max_records_before_query(manager: SalesforceManager, invalid_limit: Any) -> None:
+    """Out-of-range or boolean max_records raises SalesforceManagerError without querying Salesforce."""
     with pytest.raises(SalesforceManagerError) as exc_info:
         manager.get_cases(max_records=invalid_limit)
 
     assert str(exc_info.value) == INVALID_MAX_RECORDS_MSG
     manager.sf.query.assert_not_called()
+
+
+def test_manager_mounts_timeout_http_adapter_on_session() -> None:
+    """SalesforceManager mounts TimeoutHTTPAdapter on http:// and https:// with DEFAULT_TIMEOUT."""
+    with patch("salesforce.core.SalesforceManager.Salesforce") as salesforce_cls:
+        SalesforceManager("user", "pass", "token")
+
+    session = salesforce_cls.call_args.kwargs["session"]
+    https_adapter = session.get_adapter("https://example.my.salesforce.com")
+    http_adapter = session.get_adapter("http://example.my.salesforce.com")
+    assert isinstance(https_adapter, TimeoutHTTPAdapter)
+    assert isinstance(http_adapter, TimeoutHTTPAdapter)
+    assert https_adapter.timeout == DEFAULT_TIMEOUT
+    assert http_adapter.timeout == DEFAULT_TIMEOUT
+
+
+def test_timeout_http_adapter_applies_default_timeout() -> None:
+    """TimeoutHTTPAdapter injects its default timeout only when request timeout is None."""
+    adapter = TimeoutHTTPAdapter(timeout=45)
+    with patch("requests.adapters.HTTPAdapter.send") as super_send:
+        adapter.send(object())
+        assert super_send.call_args.kwargs["timeout"] == 45
+
+        adapter.send(object(), timeout=10)
+        assert super_send.call_args.kwargs["timeout"] == 10
 
 
 def test_run_query_stops_pagination_once_max_records_reached(manager: SalesforceManager) -> None:

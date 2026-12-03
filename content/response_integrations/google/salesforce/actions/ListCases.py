@@ -17,9 +17,9 @@ from __future__ import annotations
 from soar_sdk.ScriptResult import EXECUTION_STATE_FAILED
 from soar_sdk.SiemplifyAction import SiemplifyAction
 from soar_sdk.SiemplifyUtils import construct_csv, output_handler
-from TIPCommon.extraction import extract_action_param
+from TIPCommon.extraction import extract_action_param, extract_configuration_param
 
-from ..core.constants import DEFAULT_MAX_RECORDS
+from ..core.constants import DEFAULT_MAX_RECORDS, INTEGRATION_NAME
 from ..core.SalesforceManager import SalesforceManager
 from ..core.utils import parse_max_records
 
@@ -27,14 +27,51 @@ from ..core.utils import parse_max_records
 @output_handler
 def main() -> None:
     siemplify = SiemplifyAction()
-    configurations = siemplify.get_configuration("Salesforce")
-    server_addr = configurations["Api Root"]
-    username = configurations["Username"]
-    password = configurations["Password"]
-    token = configurations["Token"]
-    verify_ssl = configurations.get("Verify SSL", "False").lower() == "true"
 
     try:
+        server_addr = extract_configuration_param(
+            siemplify,
+            provider_name=INTEGRATION_NAME,
+            param_name="Api Root",
+            input_type=str,
+            is_mandatory=True,
+            print_value=True,
+        )
+        username = extract_configuration_param(
+            siemplify,
+            provider_name=INTEGRATION_NAME,
+            param_name="Username",
+            input_type=str,
+            is_mandatory=True,
+            print_value=True,
+        )
+        password = extract_configuration_param(
+            siemplify,
+            provider_name=INTEGRATION_NAME,
+            param_name="Password",
+            input_type=str,
+            is_mandatory=True,
+            print_value=False,
+            remove_whitespaces=False,
+        )
+        token = extract_configuration_param(
+            siemplify,
+            provider_name=INTEGRATION_NAME,
+            param_name="Token",
+            input_type=str,
+            is_mandatory=True,
+            print_value=False,
+            remove_whitespaces=False,
+        )
+        verify_ssl = extract_configuration_param(
+            siemplify,
+            provider_name=INTEGRATION_NAME,
+            param_name="Verify SSL",
+            default_value=False,
+            input_type=bool,
+            is_mandatory=True,
+            print_value=True,
+        )
         max_records = parse_max_records(
             extract_action_param(
                 siemplify,

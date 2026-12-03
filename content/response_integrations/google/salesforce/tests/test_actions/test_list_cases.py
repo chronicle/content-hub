@@ -162,3 +162,18 @@ def test_list_cases_handles_auth_error_cleanly(sf_cls: MagicMock) -> None:
     )
     siemplify.result.add_result_json.assert_not_called()
     siemplify.result.add_data_table.assert_not_called()
+
+
+def test_list_cases_handles_missing_required_config_cleanly(sf_cls: MagicMock) -> None:
+    """Missing required integration configuration fails cleanly with EXECUTION_STATE_FAILED."""
+    incomplete_config = {k: v for k, v in CONFIG.items() if k != "Api Root"}
+    with patch.object(ListCases, "SiemplifyAction") as action_cls:
+        siemplify: MagicMock = action_cls.return_value
+        siemplify.get_configuration.return_value = incomplete_config
+        siemplify.parameters = {}
+        ListCases.main()
+
+    siemplify.LOGGER.exception.assert_called_once()
+    assert siemplify.end.call_args.args[1:] == ("false", EXECUTION_STATE_FAILED)
+    assert siemplify.end.call_args.args[0].startswith('Error executing action "List Cases". Reason:')
+    sf_cls.assert_not_called()

@@ -31,9 +31,17 @@ from typing import Any
 
 import requests
 from pypika import Field, Query, Table
+from requests.adapters import HTTPAdapter
 from simple_salesforce import Salesforce, format_soql
 
-from .constants import DEFAULT_API_VERSION, DEFAULT_MAX_RECORDS, INVALID_MAX_RECORDS_MSG, MAX_RECORDS_LIMIT
+from .constants import (
+    DEFAULT_API_VERSION,
+    DEFAULT_MAX_RECORDS,
+    DEFAULT_TIMEOUT,
+    INVALID_MAX_RECORDS_MSG,
+    MAX_RECORDS_LIMIT,
+)
+from .exceptions import SalesforceManagerError
 
 # ============================== CONSTS ===================================== #
 
@@ -85,12 +93,32 @@ IDS_CHUNK = 50
 # ============================= CLASSES ===================================== #
 
 
-class SalesforceManagerError(Exception):
-    """
-    General Exception for Salesforce manager
-    """
+class TimeoutHTTPAdapter(HTTPAdapter):
+    """HTTPAdapter that applies a default timeout when none is specified per request."""
 
-    pass
+    def __init__(self, timeout: float = DEFAULT_TIMEOUT, *args: Any, **kwargs: Any) -> None:
+        self.timeout = timeout
+        super().__init__(*args, **kwargs)
+
+    def send(
+        self,
+        request: requests.PreparedRequest,
+        stream: bool = False,
+        timeout: float | tuple[float, float] | tuple[float, None] | None = None,
+        verify: bool | str = True,
+        cert: bytes | str | tuple[bytes | str, bytes | str] | None = None,
+        proxies: Any = None,
+    ) -> requests.Response:
+        if timeout is None:
+            timeout = self.timeout
+        return super().send(
+            request,
+            stream=stream,
+            timeout=timeout,
+            verify=verify,
+            cert=cert,
+            proxies=proxies,
+        )
 
 
 class SalesforceManager:
@@ -99,17 +127,26 @@ class SalesforceManager:
     """
 
     def __init__(
-        self, username, password, security_token, server_addr=None, verify_ssl=False
+        self,
+        username,
+        password,
+        security_token,
+        server_addr=None,
+        verify_ssl=False,
+        timeout: float = DEFAULT_TIMEOUT,
     ):
         session = requests.Session()
         session.verify = verify_ssl
+        adapter = TimeoutHTTPAdapter(timeout=timeout)
+        session.mount("https://", adapter)
+        session.mount("http://", adapter)
         self.sf = Salesforce(
             instance_url=server_addr,
             username=username,
             password=password,
             security_token=security_token,
             session=session,
-            version = DEFAULT_API_VERSION
+            version=DEFAULT_API_VERSION,
         )
 
     def test_connectivity(self) -> bool:
@@ -186,7 +223,7 @@ class SalesforceManager:
             SalesforceManagerError: If max_records is out of range.
 
         """
-        if not 1 <= max_records <= MAX_RECORDS_LIMIT:
+        if isinstance(max_records, bool) or not isinstance(max_records, int) or not 1 <= max_records <= MAX_RECORDS_LIMIT:
             raise SalesforceManagerError(INVALID_MAX_RECORDS_MSG)
         query: str = format_soql(
             "SELECT {:literal} FROM Case ORDER BY CreatedDate DESC LIMIT {:literal}",

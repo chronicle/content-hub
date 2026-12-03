@@ -15,7 +15,7 @@
 from __future__ import annotations
 
 from .constants import DEFAULT_MAX_RECORDS, INVALID_MAX_RECORDS_MSG, MAX_RECORDS_LIMIT
-from .SalesforceManager import SalesforceManagerError
+from .exceptions import SalesforceManagerError
 
 
 def parse_max_records(max_records: str | None) -> int:
