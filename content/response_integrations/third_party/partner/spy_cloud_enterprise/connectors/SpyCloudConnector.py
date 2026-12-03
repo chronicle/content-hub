@@ -1,19 +1,26 @@
 from __future__ import annotations
 
+import dataclasses
 import json
 import sys
 from collections import Counter
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
 
 from EnvironmentCommon import GetEnvironmentCommonFactory
 from soar_sdk.SiemplifyConnectors import SiemplifyConnectorExecution
 from soar_sdk.SiemplifyUtils import output_handler
 from TIPCommon.extraction import extract_connector_param
-from TIPCommon.types import SingleJson
 
 from ..core.Parser import build_alert_from_udm_event
 from ..core.spycloud_udm_converter import SpyCloudUdmConverter
 from ..core.SpyCloudManager import SpyCloudManager
+
+if TYPE_CHECKING:
+    from EnvironmentCommon import EnvironmentHandle
+    from soar_sdk.SiemplifyConnectorsDataModel import AlertInfo
+    from soar_sdk.SiemplifyLogger import SiemplifyLogger
+    from TIPCommon.types import SingleJson
 
 CONNECTOR_NAME = "SpyCloud Enterprise Connector"
 
@@ -93,7 +100,7 @@ def _collection_source_label(value: Any) -> str:
     return "+".join(sources)
 
 
-def _format_source_counts(counter: Counter) -> str:
+def _format_source_counts(counter: Counter[str]) -> str:
     if not counter:
         return "none"
     return ", ".join(f"{source}={count}" for source, count in sorted(counter.items()))
@@ -102,8 +109,8 @@ def _format_source_counts(counter: Counter) -> str:
 def _count_sources(
     items: Any,
     source_getter: Callable[[Any], list[str]],
-) -> Counter:
-    counter = Counter()
+) -> Counter[str]:
+    counter: Counter[str] = Counter()
     for item in items or []:
         for source in source_getter(item):
             counter[source] += 1
@@ -129,7 +136,7 @@ def _get_udm_event_sources(udm_event: Any) -> list[str]:
 
 
 def _get_alert_sources(alert: Any) -> list[str]:
-    counter = Counter()
+    counter: Counter[str] = Counter()
     for event in getattr(alert, "events", []) or []:
         if isinstance(event, dict):
             counter[_collection_source_label(event.get(COLLECTION_SOURCE_FIELD))] += 1
@@ -180,88 +187,85 @@ def _log_udm_samples(
         logger.info(f"UDM safe sample #{index}: {preview}")
 
 
+@dataclasses.dataclass(slots=True, frozen=True)
+class _AlertPackaging:
+    """How each UDM event is packaged into a SOAR alert."""
+
+    environment_common: EnvironmentHandle
+    device_product_field: str | None
+
+
+def _log_alert_build_sample(
+    logger: SiemplifyLogger,
+    index: int,
+    udm_event: SingleJson,
+) -> None:
+    """Log the key fields of one UDM event, sampled to keep large cycles fast.
+
+    High-volume modification pulls can produce thousands of events per cycle, and
+    logging every one is a significant contributor to hitting the connector timeout,
+    so only the first 10 events and every 500th after that are logged.
+    """
+    if index > 10 and index % 500 != 0:
+        return
+
+    security_result = udm_event.get("security_result", {})
+    metadata = udm_event.get("metadata", {})
+    additional = udm_event.get("additional", {})
+    extensions = udm_event.get("extensions", {})
+    logger.info(
+        f"Building alert #{index}: "
+        f"event_type={metadata.get('event_type')}, "
+        f"product_log_id={metadata.get('product_log_id')}, "
+        f"collection_source={_get_udm_event_sources(udm_event)}, "
+        "merged_record_count="
+        f"{extensions.get('_merged_record_count') or additional.get('_merged_record_count')}, "
+        f"source_severity={extensions.get('severity')}, "
+        "severity_label="
+        f"{additional.get('spycloud_severity_label') or extensions.get('spycloud_severity_label')}, "
+        f"soar_severity={security_result.get('severity')}, "
+        f"risk_score={security_result.get('risk_score')}, "
+        f"criticality={security_result.get('criticality')}, "
+        f"product_severity={security_result.get('product_severity')}, "
+        f"product_priority={security_result.get('product_priority')}"
+    )
+
+
 def _build_alerts_from_udm_events(
-    siemplify: SiemplifyConnectorExecution,
+    logger: SiemplifyLogger,
     udm_events: list[SingleJson],
-    environment_common: Any,
-    device_product_field: str | None,
-) -> list[Any]:
+    packaging: _AlertPackaging,
+) -> list[AlertInfo]:
     """Package each UDM event as a SOAR alert, logging a sample of the events.
 
-    An event that fails to convert is logged with a truncated preview and skipped,
-    so one malformed record cannot drop the rest of the cycle.
+    An event that fails to convert is logged with a redacted preview and skipped,
+    so one malformed record cannot drop the rest of the cycle. The preview reuses
+    ``_safe_udm_sample`` because, with "Include Plaintext Secrets" enabled, the raw
+    event's extensions carry plaintext passwords, cookies, and tokens.
     """
-    alerts = []
+    alerts: list[AlertInfo] = []
     for index, udm_event in enumerate(udm_events, start=1):
         try:
-            security_result = udm_event.get("security_result", {})
-            metadata = udm_event.get("metadata", {})
-            additional = udm_event.get("additional", {})
-            extensions = udm_event.get("extensions", {})
-
-            soar_severity = security_result.get("severity")
-            risk_score = security_result.get("risk_score")
-            criticality = security_result.get("criticality")
-            product_severity = security_result.get("product_severity")
-            product_priority = security_result.get("product_priority")
-            severity_label = additional.get("spycloud_severity_label") or extensions.get("spycloud_severity_label")
-            source_severity = extensions.get("severity")
-            product_log_id = metadata.get("product_log_id")
-            event_type = metadata.get("event_type")
-            collection_source = _get_udm_event_sources(udm_event)
-            merged_record_count = extensions.get("_merged_record_count") or additional.get("_merged_record_count")
-
-            # Sample per-record logging. High-volume modification pulls can
-            # produce thousands of events per cycle; logging every one is a
-            # significant contributor to hitting the connector timeout.
-            if index <= 10 or index % 500 == 0:
-                siemplify.LOGGER.info(
-                    "Building alert #{idx}: "
-                    "event_type={event_type}, "
-                    "product_log_id={product_log_id}, "
-                    "collection_source={collection_source}, "
-                    "merged_record_count={merged_record_count}, "
-                    "source_severity={source_severity}, "
-                    "severity_label={severity_label}, "
-                    "soar_severity={soar_severity}, "
-                    "risk_score={risk_score}, "
-                    "criticality={criticality}, "
-                    "product_severity={product_severity}, "
-                    "product_priority={product_priority}".format(
-                        idx=index,
-                        event_type=event_type,
-                        product_log_id=product_log_id,
-                        collection_source=collection_source,
-                        merged_record_count=merged_record_count,
-                        source_severity=source_severity,
-                        severity_label=severity_label,
-                        soar_severity=soar_severity,
-                        risk_score=risk_score,
-                        criticality=criticality,
-                        product_severity=product_severity,
-                        product_priority=product_priority,
-                    )
-                )
-
+            _log_alert_build_sample(logger, index, udm_event)
             alert = build_alert_from_udm_event(
                 udm_event,
-                environment_common=environment_common,
-                device_product_field=device_product_field,
+                environment_common=packaging.environment_common,
+                device_product_field=packaging.device_product_field,
             )
-
             if not alert:
-                siemplify.LOGGER.error(f"Parser returned an empty alert object for product_log_id={product_log_id}")
+                product_log_id = udm_event.get("metadata", {}).get("product_log_id")
+                logger.error(f"Parser returned an empty alert object for product_log_id={product_log_id}")
                 continue
 
             alerts.append(alert)
 
         except Exception as e:
             try:
-                preview = json.dumps(udm_event, default=str)[:2000]
+                preview = json.dumps(_safe_udm_sample(udm_event), sort_keys=True, default=str)[:2000]
             except Exception:
-                preview = str(udm_event)[:2000]
+                preview = str(_safe_udm_sample(udm_event))[:2000]
 
-            siemplify.LOGGER.error(f"Failed to process UDM event #{index} into alert: {e}. UDM preview: {preview}")
+            logger.error(f"Failed to process UDM event #{index} into alert: {e}. UDM preview: {preview}")
 
     return alerts
 
@@ -269,7 +273,7 @@ def _build_alerts_from_udm_events(
 def _collect_alerts(
     siemplify: SiemplifyConnectorExecution,
     is_test_run: bool,
-) -> tuple[SpyCloudManager, list[Any], str | None]:
+) -> tuple[SpyCloudManager, list[AlertInfo], str | None]:
     """Run one collection cycle and return ``(manager, alerts, checkpoint_until)``.
 
     Deliberately does no stdout writing: `main` owns the single `return_package`
@@ -371,10 +375,12 @@ def _collect_alerts(
         return manager, [], checkpoint_until
 
     alerts = _build_alerts_from_udm_events(
-        siemplify,
+        siemplify.LOGGER,
         udm_events,
-        environment_common,
-        device_product_field,
+        _AlertPackaging(
+            environment_common=environment_common,
+            device_product_field=device_product_field,
+        ),
     )
 
     siemplify.LOGGER.info(f"Created {len(alerts)} alerts")
@@ -410,7 +416,7 @@ def main(is_test_run: bool) -> None:
     siemplify.script_name = CONNECTOR_NAME
 
     manager: SpyCloudManager | None = None
-    alerts: list[Any] = []
+    alerts: list[AlertInfo] = []
     checkpoint_until: str | None = None
     collection_succeeded = False
 

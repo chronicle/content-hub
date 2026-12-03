@@ -152,3 +152,33 @@ class TestSingleReturnPackage:
 
         assert siemplify.packages == [[]]
         assert commits == []
+
+
+class TestAlertBuildFailurePreview:
+    def test_failed_event_preview_is_redacted(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A UDM event that fails to package must not leak plaintext secrets into logs."""
+        secret = "Sup3r$ecretValue"
+        udm_event = {
+            "metadata": {"product_log_id": "abc123", "event_type": "USER_UNCATEGORIZED"},
+            "security_result": {"severity": "HIGH"},
+            "extensions": {"severity": 25, "spycloud_password_plaintext": secret},
+            "additional": {},
+        }
+
+        def _boom(*_: object, **__: object) -> None:
+            raise ValueError("cannot build alert")
+
+        monkeypatch.setattr(connector_module, "build_alert_from_udm_event", _boom)
+        logger = _Logger()
+
+        alerts = connector_module._build_alerts_from_udm_events(
+            logger,
+            [udm_event],
+            connector_module._AlertPackaging(environment_common=None, device_product_field=None),
+        )
+
+        assert alerts == []
+        failure = [message for message in logger.messages if "Failed to process UDM event #1" in message]
+        assert len(failure) == 1
+        assert "abc123" in failure[0]
+        assert secret not in "\n".join(logger.messages)

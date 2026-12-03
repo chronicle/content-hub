@@ -19,12 +19,14 @@ from __future__ import annotations
 import html
 import re
 import string
+from collections.abc import Iterable
 from datetime import datetime, timezone
-from typing import Any, Iterable
-
-from TIPCommon.types import SingleJson
+from typing import TYPE_CHECKING, Any
 
 from .spycloud_udm_converter import SpyCloudUdmConverter
+
+if TYPE_CHECKING:
+    from TIPCommon.types import SingleJson
 
 # Reuse the converter's single source of truth for secret field names, then add a
 # fragment-based guard for defense in depth so unexpected sensitive keys are also
@@ -103,8 +105,11 @@ class SpyCloudExposure:
 
     @property
     def severity(self) -> int | None:
+        value = self.raw.get("severity")
+        if value is None:
+            return None
         try:
-            return int(self.raw.get("severity"))
+            return int(value)
         except (TypeError, ValueError):
             return None
 

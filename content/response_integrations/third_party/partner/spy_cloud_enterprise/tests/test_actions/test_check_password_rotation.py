@@ -16,6 +16,8 @@ import json
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+from soar_sdk.ScriptResult import EXECUTION_STATE_FAILED
+
 from spy_cloud_enterprise.actions import CheckPasswordRotation
 
 
@@ -58,15 +60,15 @@ def _make_siemplify(
 
     end_calls: list[dict[str, Any]] = []
 
-    def _end(message: str = "", result_value: Any = None, status: Any = None) -> None:
-        end_calls.append({"message": message, "result_value": result_value, "status": status})
+    def _end(message: str = "", result_value: Any = None, execution_state: Any = None) -> None:
+        end_calls.append({"message": message, "result_value": result_value, "status": execution_state})
 
     siemplify.end.side_effect = _end
     return siemplify, end_calls
 
 
 def _run(siemplify: MagicMock) -> None:
-    with patch.object(CheckPasswordRotation, "SiemplifyAction", return_value=siemplify):
+    with patch("TIPCommon.base.action.base_action.create_soar_action", return_value=siemplify):
         CheckPasswordRotation.main()
 
 
@@ -329,3 +331,20 @@ class TestCheckPasswordRotation:
         _run(siemplify)
 
         assert end_calls[0]["result_value"] == 0
+
+    def test_invalid_password_exposures_only_value_fails_toward_reset(self) -> None:
+        """A malformed parameter fails the action but still requests the reset."""
+        alerts = [_Alert("SpyCloud", [_event(spycloud_publish_date="2026-06-14")])]
+        siemplify, end_calls = _make_siemplify(
+            alerts,
+            params={
+                "Last Password Reset Time": "2026-07-01T09:15:00Z",
+                "Password Exposures Only": "maybe",
+            },
+        )
+
+        _run(siemplify)
+
+        assert end_calls[0]["status"] == EXECUTION_STATE_FAILED
+        assert end_calls[0]["result_value"] == 1
+        assert "Password Exposures Only" in end_calls[0]["message"]

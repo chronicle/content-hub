@@ -3,14 +3,17 @@ from __future__ import annotations
 import json
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from TIPCommon.extraction import extract_connector_param
-from TIPCommon.types import SingleJson
 
 from .CheckpointManager import CheckpointManager
 from .Constants import ENDPOINT_PING
-from .SpyCloudSDK import SpyCloudInvalidCursorException, SpyCloudSDK
+from .exceptions import SpyCloudInvalidCursorException
+from .SpyCloudSDK import SpyCloudSDK
+
+if TYPE_CHECKING:
+    from TIPCommon.types import SingleJson
 
 SPYCLOUD_API_KEY = "API Key"
 ENABLE_COMPASS = "Enable Compass"

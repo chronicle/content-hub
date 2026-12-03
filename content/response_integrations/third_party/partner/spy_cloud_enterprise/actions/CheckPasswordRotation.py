@@ -1,5 +1,4 @@
-"""
-SpyCloud Enterprise - Check Password Rotation
+"""SpyCloud Enterprise - Check Password Rotation.
 
 Decides whether a case's exposed credentials are still live, so the password
 response playbooks can skip a reset the user has already performed themselves.
@@ -39,17 +38,16 @@ from __future__ import annotations
 import dataclasses
 import re
 from datetime import datetime, time, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from soar_sdk.ScriptResult import (
-    EXECUTION_STATE_COMPLETED,
-    EXECUTION_STATE_FAILED,
-)
-from soar_sdk.SiemplifyAction import SiemplifyAction
-from soar_sdk.SiemplifyUtils import output_handler
+from TIPCommon.base.action import ExecutionState
 
 from ..core import datamodels
+from ..core.base_action import BaseAction, parse_bool_param
 from ..core.Constants import CHECK_PASSWORD_ROTATION_SCRIPT_NAME
+
+if TYPE_CHECKING:
+    from TIPCommon.types import Entity
 
 SCRIPT_NAME = CHECK_PASSWORD_ROTATION_SCRIPT_NAME
 
@@ -188,72 +186,55 @@ def _build_output_message(summary: _RotationSummary) -> str:
     return f"Reset required: {summary.reason} ({summary.considered} exposure(s) considered)."
 
 
-@output_handler
-def main() -> None:
-    """Compare the IdP's last password change against the case's exposure dates."""
-    siemplify = SiemplifyAction()
-    siemplify.script_name = SCRIPT_NAME
+class CheckPasswordRotation(BaseAction):
+    """Compare the IdP's last password change against the case's exposure publish dates."""
 
-    siemplify.LOGGER.info("----------------- Main - Started -----------------")
+    def _extract_action_parameters(self) -> None:
+        """Read the action parameters as raw strings."""
+        self.params.last_reset_raw = self._extract_raw_param(LAST_RESET_PARAM)
+        self.params.email_raw = self._extract_raw_param(EMAIL_PARAM)
+        self.params.password_exposures_only_raw = self._extract_raw_param(PASSWORD_EXPOSURES_ONLY_PARAM)
 
-    status = EXECUTION_STATE_COMPLETED
-    result_value = RESET_NEEDED
-    output_message = ""
-
-    try:
-        last_reset_raw = siemplify.extract_action_param(
-            param_name=LAST_RESET_PARAM,
-            is_mandatory=False,
-            print_value=True,
-        )
-        email_filter = siemplify.extract_action_param(
-            param_name=EMAIL_PARAM,
-            is_mandatory=False,
-            print_value=True,
-        )
-        password_exposures_only = siemplify.extract_action_param(
-            param_name=PASSWORD_EXPOSURES_ONLY_PARAM,
-            is_mandatory=False,
-            input_type=bool,
-            default_value=DEFAULT_PASSWORD_EXPOSURES_ONLY,
-            print_value=True,
+    def _validate_params(self) -> None:
+        """Convert the raw parameters into the values the comparison uses."""
+        self.params.email_filter = self.params.email_raw.lower()
+        self.params.last_reset = datamodels.parse_timestamp(self.params.last_reset_raw)
+        self.params.password_exposures_only = parse_bool_param(
+            PASSWORD_EXPOSURES_ONLY_PARAM,
+            self.params.password_exposures_only_raw,
+            DEFAULT_PASSWORD_EXPOSURES_ONLY,
         )
 
-        email_filter = str(email_filter or "").strip().lower()
-        last_reset = datamodels.parse_timestamp(last_reset_raw)
+    def _perform_action(self, _: Entity | None = None) -> None:
+        """Find the newest matching exposure and decide whether a reset is still needed."""
+        alerts = self.soar_action.case.alerts or []
+        self.logger.info(f"Scanning {len(alerts)} alert(s) in the case")
 
-        # Walk the case's SpyCloud events and keep the newest publish date among
-        # the exposures this decision is about.
-        alerts = siemplify.case.alerts or []
-        siemplify.LOGGER.info(f"Scanning {len(alerts)} alert(s) in the case")
-
-        (
-            latest_publish,
-            latest_publish_raw,
-            considered,
-            undated,
-        ) = _extract_latest_publish_date(alerts, email_filter, password_exposures_only)
-
+        latest_publish, latest_publish_raw, considered, undated = _extract_latest_publish_date(
+            alerts,
+            self.params.email_filter,
+            self.params.password_exposures_only,
+        )
+        last_reset = self.params.last_reset
         rotated, reason = _evaluate_rotation_status(last_reset, latest_publish, undated)
-        result_value = RESET_NOT_NEEDED if rotated else RESET_NEEDED
+        self.result_value = RESET_NOT_NEEDED if rotated else RESET_NEEDED
 
-        siemplify.result.add_result_json({
-            "case_id": str(getattr(siemplify, "case_id", "") or ""),
+        self.json_results = {
+            "case_id": str(getattr(self.soar_action, "case_id", "") or ""),
             "timestamp": datetime.now(timezone.utc).isoformat(),
-            "email_filter": email_filter,
-            "password_exposures_only": password_exposures_only,
+            "email_filter": self.params.email_filter,
+            "password_exposures_only": self.params.password_exposures_only,
             "last_password_reset": last_reset.isoformat() if last_reset else "",
-            "last_password_reset_raw": str(last_reset_raw or ""),
-            "latest_exposure_publish_date": (latest_publish.isoformat() if latest_publish else ""),
+            "last_password_reset_raw": self.params.last_reset_raw,
+            "latest_exposure_publish_date": latest_publish.isoformat() if latest_publish else "",
             "latest_exposure_publish_date_raw": latest_publish_raw,
             "exposures_considered": considered,
             "exposures_without_publish_date": undated,
             "password_already_rotated": rotated,
             "reset_required": not rotated,
             "reason": reason,
-        })
-
-        output_message = _build_output_message(
+        }
+        self.output_message = _build_output_message(
             _RotationSummary(
                 rotated=rotated,
                 reason=reason,
@@ -263,17 +244,15 @@ def main() -> None:
             )
         )
 
-    except Exception as error:
-        siemplify.LOGGER.error(f'Error executing action "{SCRIPT_NAME}". Reason: {error}')
-        siemplify.LOGGER.exception(error)
-        status = EXECUTION_STATE_FAILED
-        # Fail toward remediation: an error here must not silently cancel a reset.
-        result_value = RESET_NEEDED
-        output_message = f'Error executing action "{SCRIPT_NAME}". Reason: {error}'
+    def _finalize(self) -> None:
+        """Fail toward remediation: an error must not silently cancel a reset."""
+        if self.execution_state == ExecutionState.FAILED:
+            self.result_value = RESET_NEEDED
 
-    siemplify.LOGGER.info("----------------- Main - Finished -----------------")
-    siemplify.LOGGER.info(f"status: {status}, result_value: {result_value}, output_message: {output_message}")
-    siemplify.end(output_message, result_value, status)
+
+def main() -> None:
+    """Run the Check Password Rotation action."""
+    CheckPasswordRotation(SCRIPT_NAME).run()
 
 
 if __name__ == "__main__":

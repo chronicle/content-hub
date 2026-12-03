@@ -13,6 +13,7 @@ from .Constants import (
     ENDPOINT_COMPASS_DATA,
     ENDPOINT_PING,
 )
+from .exceptions import SpyCloudException, SpyCloudInvalidCursorException
 
 DEFAULT_TIMEOUT = 30
 DEFAULT_MAX_RETRIES = 4
@@ -21,28 +22,6 @@ DEFAULT_RATE_LIMIT_WAIT_SECONDS = 3.0
 DEFAULT_INTER_REQUEST_DELAY_SECONDS = 0.0
 
 RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
-
-
-class SpyCloudException(Exception):
-    """
-    General exception for SpyCloud
-    """
-
-    pass
-
-
-class SpyCloudInvalidCursorException(SpyCloudException):
-    """
-    Raised when SpyCloud rejects a pagination cursor (HTTP 400, e.g.
-    "Invalid parameter: 'cursor'. Cursor not found.").
-
-    Cursors are short-lived server-side handles. A resumable drain that persists
-    one across connector cycles must be able to recognize this specific failure
-    and restart the current window from its start, rather than re-sending a dead
-    cursor on every subsequent cycle.
-    """
-
-    pass
 
 
 class APIClient:
@@ -582,23 +561,26 @@ class SpyCloudSDK:
             inter_request_delay_seconds=inter_request_delay_seconds,
             verify_ssl=verify_ssl,
         )
-        self._clients = {
-            "breach_data": BreachDataClient(self._handler),
-            "breach_catalog": BreachCatalogClient(self._handler),
-            "compass": CompassClient(self._handler),
+        self._breach_data = BreachDataClient(self._handler)
+        self._breach_catalog = BreachCatalogClient(self._handler)
+        self._compass = CompassClient(self._handler)
+        self._clients: dict[str, BaseClient] = {
+            "breach_data": self._breach_data,
+            "breach_catalog": self._breach_catalog,
+            "compass": self._compass,
         }
 
     @property
     def breach_data(self) -> BreachDataClient:
-        return self._clients["breach_data"]
+        return self._breach_data
 
     @property
     def breach_catalog(self) -> BreachCatalogClient:
-        return self._clients["breach_catalog"]
+        return self._breach_catalog
 
     @property
     def compass(self) -> CompassClient:
-        return self._clients["compass"]
+        return self._compass
 
     def close(self) -> None:
         self._handler.close()

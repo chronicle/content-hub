@@ -57,15 +57,15 @@ def _make_siemplify(
 
     end_calls: list[dict[str, Any]] = []
 
-    def _end(message: str = "", result_value: Any = None, status: Any = None) -> None:
-        end_calls.append({"message": message, "result_value": result_value, "status": status})
+    def _end(message: str = "", result_value: Any = None, execution_state: Any = None) -> None:
+        end_calls.append({"message": message, "result_value": result_value, "status": execution_state})
 
     siemplify.end.side_effect = _end
     return siemplify, end_calls
 
 
 def _run(siemplify: MagicMock) -> None:
-    with patch.object(FilterPasswordsByPolicy, "SiemplifyAction", return_value=siemplify):
+    with patch("TIPCommon.base.action.base_action.create_soar_action", return_value=siemplify):
         FilterPasswordsByPolicy.main()
 
 
@@ -263,3 +263,14 @@ class TestFilterPasswordsByPolicy:
             assert end_calls[0]["status"] == EXECUTION_STATE_FAILED
             assert end_calls[0]["result_value"] == 0
             assert "must be at least 1" in end_calls[0]["message"]
+
+    def test_non_numeric_minimum_length_fails(self) -> None:
+        """A minimum length that is not a whole number fails with no passwords reported."""
+        alerts = [_Alert("SpyCloud", [_event(spycloud_password_plaintext="Sup3r$ecret")])]
+        siemplify, end_calls = _make_siemplify(alerts, params={"Minimum Password Length": "eight"})
+
+        _run(siemplify)
+
+        assert end_calls[0]["status"] == EXECUTION_STATE_FAILED
+        assert end_calls[0]["result_value"] == 0
+        assert "must be a whole number" in end_calls[0]["message"]

@@ -1,5 +1,4 @@
-"""
-SpyCloud Enterprise - Filter Passwords By Policy
+"""SpyCloud Enterprise - Filter Passwords By Policy.
 
 Decides whether a case's exposed passwords still matter under the organization's
 password policy, so the identity-provider password response playbooks (Entra ID and
@@ -39,17 +38,16 @@ from __future__ import annotations
 
 import dataclasses
 from datetime import datetime, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from soar_sdk.ScriptResult import (
-    EXECUTION_STATE_COMPLETED,
-    EXECUTION_STATE_FAILED,
-)
-from soar_sdk.SiemplifyAction import SiemplifyAction
-from soar_sdk.SiemplifyUtils import output_handler
+from TIPCommon.base.action import ExecutionState
 
 from ..core import datamodels
+from ..core.base_action import BaseAction, parse_bool_param, parse_int_param
 from ..core.Constants import FILTER_PASSWORDS_BY_POLICY_SCRIPT_NAME
+
+if TYPE_CHECKING:
+    from TIPCommon.types import Entity
 
 SCRIPT_NAME = FILTER_PASSWORDS_BY_POLICY_SCRIPT_NAME
 
@@ -118,6 +116,16 @@ def _filter_case_passwords(
     return per_email, total_passwords, remaining, sorted(all_emails)
 
 
+def _count_resettable_passwords(per_email: dict[str, Any]) -> int:
+    """Count the policy-matching passwords tied to an email address.
+
+    Only these can drive a reset. The JSON result keeps the full ``remaining`` count,
+    but a result above zero with no email to act on would send the playbook into a
+    reset step with an empty target.
+    """
+    return sum(len(data["kept"]) for data in per_email.values() if data["email"])
+
+
 def _build_output_message(
     total_passwords: int,
     remaining: int,
@@ -144,89 +152,66 @@ def _build_output_message(
     )
 
 
-@output_handler
-def main() -> None:
+class FilterPasswordsByPolicy(BaseAction):
     """Filter the case's exposed passwords against the configured password policy."""
-    siemplify = SiemplifyAction()
-    siemplify.script_name = SCRIPT_NAME
 
-    siemplify.LOGGER.info("----------------- Main - Started -----------------")
+    def _extract_action_parameters(self) -> None:
+        """Read the action parameters as raw strings."""
+        self.params.minimum_length_raw = self._extract_raw_param(MIN_LENGTH_PARAM)
+        self.params.require_symbol_raw = self._extract_raw_param(REQUIRE_SYMBOL_PARAM)
 
-    status = EXECUTION_STATE_COMPLETED
-    result_value = 0
-    output_message = ""
-
-    try:
-        minimum_length = siemplify.extract_action_param(
-            param_name=MIN_LENGTH_PARAM,
-            is_mandatory=False,
-            input_type=int,
-            default_value=DEFAULT_MIN_LENGTH,
-            print_value=True,
-        )
+    def _validate_params(self) -> None:
+        """Convert the policy parameters and reject a minimum length below 1."""
+        minimum_length = parse_int_param(MIN_LENGTH_PARAM, self.params.minimum_length_raw, DEFAULT_MIN_LENGTH)
         if minimum_length < 1:
             raise ValueError(f'"{MIN_LENGTH_PARAM}" must be at least 1.')
-        require_symbol = siemplify.extract_action_param(
-            param_name=REQUIRE_SYMBOL_PARAM,
-            is_mandatory=False,
-            input_type=bool,
-            default_value=DEFAULT_REQUIRE_SYMBOL,
-            print_value=True,
-        )
+        require_symbol = parse_bool_param(REQUIRE_SYMBOL_PARAM, self.params.require_symbol_raw, DEFAULT_REQUIRE_SYMBOL)
+        self.params.policy = _PasswordPolicy(minimum_length=minimum_length, require_symbol=require_symbol)
+        self.logger.info(f"Password policy: minimum length {minimum_length}, require symbol {require_symbol}")
 
-        policy = _PasswordPolicy(minimum_length=minimum_length, require_symbol=require_symbol)
-        siemplify.LOGGER.info(f"Password policy: minimum length {minimum_length}, require symbol {require_symbol}")
-
-        alerts = siemplify.case.alerts or []
-        siemplify.LOGGER.info(f"Scanning {len(alerts)} alert(s) in the case")
+    def _perform_action(self, _: Entity | None = None) -> None:
+        """Evaluate every exposed password on the case and report what still matches."""
+        policy: _PasswordPolicy = self.params.policy
+        alerts = self.soar_action.case.alerts or []
+        self.logger.info(f"Scanning {len(alerts)} alert(s) in the case")
 
         per_email, total_passwords, remaining, all_exposed_emails = _filter_case_passwords(
             alerts,
             policy,
         )
-
-        dropped = total_passwords - remaining
         emails_with_remaining = sorted(data["email"] for data in per_email.values() if data["email"] and data["kept"])
-        # Only passwords tied to an identity can drive a reset. The JSON keeps the
-        # full ``remaining`` count, but a result above zero with no email to act on
-        # would send the playbook into a reset step with an empty target.
-        result_value = sum(len(data["kept"]) for data in per_email.values() if data["email"])
+        self.result_value = _count_resettable_passwords(per_email)
 
-        siemplify.result.add_result_json({
-            "case_id": str(getattr(siemplify, "case_id", "") or ""),
+        self.json_results = {
+            "case_id": str(getattr(self.soar_action, "case_id", "") or ""),
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "policy": {
-                "minimum_length": minimum_length,
-                "require_symbol": require_symbol,
+                "minimum_length": policy.minimum_length,
+                "require_symbol": policy.require_symbol,
             },
             "total_passwords": total_passwords,
             "remaining": remaining,
-            "dropped": dropped,
+            "dropped": total_passwords - remaining,
             "emails_with_remaining_passwords": emails_with_remaining,
-            # Every exposed identity on the case, whether or not it came with a
-            # password. The session-clearing path binds to this so it still has
-            # an identity on a password-free session cookie theft case.
             "all_exposed_emails": all_exposed_emails,
             "results_by_email": list(per_email.values()),
-        })
-
-        output_message = _build_output_message(total_passwords, remaining, policy)
-        if remaining > result_value:
-            output_message += (
-                f" {remaining - result_value} matching password(s) carry no email address "
+        }
+        self.output_message = _build_output_message(total_passwords, remaining, policy)
+        if remaining > self.result_value:
+            self.output_message += (
+                f" {remaining - self.result_value} matching password(s) carry no email address "
                 "and are not counted in the result value, since there is no identity to reset."
             )
 
-    except Exception as error:
-        siemplify.LOGGER.error(f'Error executing action "{SCRIPT_NAME}". Reason: {error}')
-        siemplify.LOGGER.exception(error)
-        status = EXECUTION_STATE_FAILED
-        result_value = 0
-        output_message = f'Error executing action "{SCRIPT_NAME}". Reason: {error}'
+    def _finalize(self) -> None:
+        """Report no remaining passwords when the action fails."""
+        if self.execution_state == ExecutionState.FAILED:
+            self.result_value = 0
 
-    siemplify.LOGGER.info("----------------- Main - Finished -----------------")
-    siemplify.LOGGER.info(f"status: {status}, result_value: {result_value}, output_message: {output_message}")
-    siemplify.end(output_message, result_value, status)
+
+def main() -> None:
+    """Run the Filter Passwords By Policy action."""
+    FilterPasswordsByPolicy(SCRIPT_NAME).run()
 
 
 if __name__ == "__main__":
