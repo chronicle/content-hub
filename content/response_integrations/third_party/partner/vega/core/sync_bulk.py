@@ -32,16 +32,18 @@ def alert_related_incident_ids(record: dict[str, Any] | None) -> list[str]:
     record = record or {}
     ids: list[str] = []
     seen: set[str] = set()
+
+    def _add(value: str) -> None:
+        text = str(value or "").strip()
+        if text and text not in seen:
+            seen.add(text)
+            ids.append(text)
+
     for rel in record.get("relatedIncidents") or []:
         if not isinstance(rel, dict):
             continue
-        value = str(rel.get("incidentId") or "").strip()
-        if value and value not in seen:
-            seen.add(value)
-            ids.append(value)
+        _add(str(rel.get("incidentId") or rel.get("id") or ""))
     escalation = record.get("escalation") if isinstance(record.get("escalation"), dict) else {}
     incident = escalation.get("incident") if isinstance(escalation.get("incident"), dict) else {}
-    value = str(incident.get("incidentId") or "").strip()
-    if value and value not in seen:
-        ids.append(value)
+    _add(str(incident.get("incidentId") or incident.get("id") or ""))
     return ids

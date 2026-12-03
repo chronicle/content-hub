@@ -266,8 +266,10 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
                     self._store_incident(record)
                     self._vega_incident_by_id[str(key)] = record
 
+        # Collect signal ids first (parser strips legacy `` Test N`` ticket junk).
         alert_ids: list[str] = []
         seen_alerts: set[str] = set()
+        case_signal_ids: dict[str, list[str]] = {}
         for job_case in cases:
             case_id = str(job_case.case_detail.id_)
             incident: SingleJson = {}
@@ -275,7 +277,9 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
                 incident = self._lookup_incident(candidate)
                 if incident:
                     break
-            for alert_id in self._signal_ids_for_case(job_case, incident):
+            signals = self._signal_ids_for_case(job_case, incident)
+            case_signal_ids[case_id] = signals
+            for alert_id in signals:
                 if alert_id not in seen_alerts:
                     seen_alerts.add(alert_id)
                     alert_ids.append(alert_id)
@@ -284,6 +288,37 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
         if missing_alerts:
             for row in self._fetch_alert_records(missing_alerts):
                 self._store_alert(row)
+
+        # Post-fix: ticket incident id rejected / stale → resolve via alert → relatedIncidents.
+        unresolved_incident_ids: list[str] = []
+        seen_unresolved: set[str] = set()
+        for job_case in cases:
+            case_id = str(job_case.case_detail.id_)
+            if any(self._lookup_incident(c) for c in (case_incident_ids.get(case_id) or [])):
+                continue
+            for alert_id in case_signal_ids.get(case_id) or []:
+                alert_row = self._vega_alert_by_id.get(alert_id) or {}
+                for related_id in alert_related_incident_ids(alert_row):
+                    if related_id not in self._vega_incident_by_id and related_id not in seen_unresolved:
+                        seen_unresolved.add(related_id)
+                        unresolved_incident_ids.append(related_id)
+                    case_incident_ids.setdefault(case_id, [])
+                    if related_id not in case_incident_ids[case_id]:
+                        case_incident_ids[case_id].append(related_id)
+        if unresolved_incident_ids:
+            self.logger.info(
+                f"Resolving {len(unresolved_incident_ids)} incident id(s) via alert relatedIncidents "
+                "(legacy ticket / rejected incident id post-fix)."
+            )
+            try:
+                fetched = self.manager.get_incidents_by_ids(unresolved_incident_ids)
+            except Exception as exc:
+                self.logger.warn(f"Unable to fetch related incidents for post-fix: {exc}")
+                fetched = {}
+            for key, record in (fetched or {}).items():
+                if isinstance(record, dict):
+                    self._store_incident(record)
+                    self._vega_incident_by_id[str(key)] = record
 
         for job_case in cases:
             case_id = str(job_case.case_detail.id_)
@@ -294,7 +329,7 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
                 if incident:
                     incident_id = candidate
                     break
-            signal_ids = self._signal_ids_for_case(job_case, incident)
+            signal_ids = case_signal_ids.get(case_id) or self._signal_ids_for_case(job_case, incident)
             self._case_vega_cache[case_id] = {
                 "incident": incident,
                 "incident_id": incident_id,
@@ -621,7 +656,9 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
                         page_size=len(chunk),
                     )
                 except Exception as exc:
-                    self.logger.warn(f"Unable to fetch Vega alert labels for {len(chunk)} id(s): {exc}")
+                    self.logger.warn(
+                        f"Unable to fetch Vega alert labels for {len(chunk)} id(s) {chunk}: {exc}"
+                    )
                     continue
                 records.extend(row for row in (rows or []) if isinstance(row, dict))
 
@@ -733,24 +770,49 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
                     or ""
                 ).strip()
             return incident, incident_id
+        if not self.manager:
+            return {}, ""
         incident_ids = self._extract_product_ids_from_case(job_case)
-        if not incident_ids or not self.manager:
+        if incident_ids:
+            try:
+                fetched = self.manager.get_incidents_by_ids(incident_ids)
+            except Exception as exc:
+                self.logger.warn(f"Unable to fetch Vega incident for case {job_case.case_detail.id_}: {exc}")
+                fetched = {}
+            for candidate in incident_ids:
+                incident = fetched.get(str(candidate)) or {}
+                if incident:
+                    self._store_incident(incident)
+                    return incident, str(candidate)
+        # Post-fix without re-ingest: clean signal id → getAlerts → related incident.
+        signal_ids = self._signal_ids_for_case(job_case, {})
+        if not signal_ids:
             return {}, ""
-        try:
-            fetched = self.manager.get_incidents_by_ids(incident_ids)
-        except Exception as exc:
-            self.logger.warn(f"Unable to fetch Vega incident for case {job_case.case_detail.id_}: {exc}")
-            return {}, ""
-        for candidate in incident_ids:
-            incident = fetched.get(str(candidate)) or {}
-            if incident:
-                self._store_incident(incident)
-                return incident, str(candidate)
+        for row in self._fetch_alert_records(signal_ids):
+            self._store_alert(row)
+            for related_id in alert_related_incident_ids(row):
+                related = self._lookup_incident(related_id)
+                if not related:
+                    try:
+                        found = self.manager.get_incidents_by_ids([related_id])
+                    except Exception:
+                        found = {}
+                    related = found.get(related_id) or {}
+                    if related:
+                        self._store_incident(related)
+                if related:
+                    return related, related_id
         return {}, ""
 
+    def _is_case_comments_seeded(self, case_id: int | str) -> bool:
+        return self._is_case_context_flag(case_id, constants.CASE_COMMENTS_SEEDED_CONTEXT_KEY)
+
+    def _mark_case_comments_seeded(self, case_id: int | str) -> None:
+        self._mark_case_context_flag(case_id, constants.CASE_COMMENTS_SEEDED_CONTEXT_KEY, label="comments")
+
     def sync_comments(self, job_case: JobCase) -> None:
-        """Bidirectional case ↔ Vega incident comments when Comments checkbox is on."""
-        if not self._is_comments_sync_enabled() or not self.manager:
+        """First touch: seed Vega comments onto the case. Later: bi-di only if checkbox on."""
+        if not self.manager:
             return
         if job_case.case_detail.is_closed:
             return
@@ -763,24 +825,48 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
         if not graphql_id:
             return
         case_id = int(job_case.case_detail.id_)
-        alerts = list(job_case.case_detail.alerts or [])
-        alert_identifier = str(getattr(alerts[0], "identifier", None) or "") if alerts else None
+        # Case wall comments require alert_identifier=None (alert id → alert wall only).
         case_comments = [row for row in (job_case.case_comments or []) if isinstance(row, dict)]
         vega_comments = [row for row in (incident.get("comments") or []) if isinstance(row, dict)]
         case_fps = {comment_fingerprint(str(row.get("comment") or "")) for row in case_comments}
         vega_fps = {comment_fingerprint(str(row.get("text") or "")) for row in vega_comments}
-        last_run = int(self.last_run_time or 0)
+        seeded = self._is_case_comments_seeded(case_id)
+
+        # Initial run / first touch: populate existing Vega comments onto the case only.
+        if not seeded:
+            for body in iter_vega_comments_to_case(
+                vega_comments,
+                case_fingerprints=case_fps,
+                last_run_ms=0,
+                include_all=True,
+            ):
+                try:
+                    self.soar_job.add_comment(
+                        case_id=case_id,
+                        comment=body,
+                        alert_identifier=None,
+                    )
+                    case_fps.add(comment_fingerprint(body))
+                    self.logger.info(f"Populated Vega comment → SecOps case {case_id}.")
+                except Exception as exc:
+                    self.logger.warn(f"Unable to add Vega comment on case {case_id}: {exc}")
+            self._mark_case_comments_seeded(case_id)
+            return
+
+        # Later runs: both directions only when Comments (Bidirectional) is on.
+        if not self._is_comments_sync_enabled():
+            return
 
         for body in iter_vega_comments_to_case(
             vega_comments,
             case_fingerprints=case_fps,
-            last_run_ms=last_run,
+            last_run_ms=int(self.last_run_time or 0),
         ):
             try:
                 self.soar_job.add_comment(
                     case_id=case_id,
                     comment=body,
-                    alert_identifier=alert_identifier,
+                    alert_identifier=None,
                 )
                 case_fps.add(comment_fingerprint(body))
                 self.logger.info(f"Synced Vega comment → SecOps case {case_id}.")

@@ -118,10 +118,26 @@ def extract_signal_id_from_ticket(ticket_id: str) -> str:
     if idx < 0:
         return ""
     rest = text[idx + len(marker) :].strip()
-    # Optional packaging suffixes like ``:test 10`` after the alert id.
-    if ":test" in rest.lower():
-        rest = rest[: rest.lower().index(":test")]
-    return rest.strip().strip(":")
+    # Optional packaging suffixes: ``:test 10`` or legacy `` Test 06``.
+    lower_rest = rest.lower()
+    if ":test" in lower_rest:
+        rest = rest[: lower_rest.index(":test")]
+    elif " test" in lower_rest:
+        rest = rest[: lower_rest.index(" test")]
+    # Drop any trailing whitespace junk; keep the first token as the id.
+    return rest.strip().strip(":").split()[0] if rest.strip() else ""
+
+
+def normalize_legacy_ticket_id(ticket_id: str) -> str:
+    """Rewrite dirty ingested tickets (``... Test N``) to the canonical form.
+
+    Post-fix for alerts already in SecOps without re-running the connector.
+    """
+    incident = extract_incident_id_from_ticket(ticket_id)
+    signal = extract_signal_id_from_ticket(ticket_id)
+    if incident and signal:
+        return f"{VENDOR_NAME}:incident:{incident}:signal:{signal}"
+    return str(ticket_id or "").strip()
 
 
 def parse_alert_additional_properties(raw: Any) -> dict[str, Any]:

@@ -5,6 +5,7 @@ from __future__ import annotations
 from core.assignee_sync import assignee_sync_direction, vega_single_assignee_email
 from core.comment_sync import (
     comment_fingerprint,
+    format_vega_comment_for_secops,
     iter_case_comments_to_vega,
     iter_vega_comments_to_case,
     with_comment_prefix,
@@ -62,19 +63,69 @@ def test_comment_prefix_and_fingerprint() -> None:
     body = with_comment_prefix("hello", COMMENT_PREFIX_VEGA)
     assert body.startswith(COMMENT_PREFIX_VEGA)
     assert comment_fingerprint(body) == comment_fingerprint("hello")
+    authored = format_vega_comment_for_secops("hello", "Alice")
+    assert authored == f"{COMMENT_PREFIX_VEGA} Alice | hello"
+    assert comment_fingerprint(authored) == comment_fingerprint("hello")
 
 
 def test_iter_vega_comments_skips_secops_prefixed_and_old() -> None:
     pending = iter_vega_comments_to_case(
         [
             {"text": f"{COMMENT_PREFIX_SECOPS} from secops", "addedAt": "2026-12-02T12:00:00Z"},
-            {"text": "new from vega", "addedAt": "2026-12-02T12:00:00Z"},
+            {
+                "text": "new from vega",
+                "addedBy": "Alice",
+                "addedAt": "2026-12-02T12:00:00Z",
+            },
             {"text": "old from vega", "addedAt": "2020-01-01T00:00:00Z"},
         ],
         case_fingerprints=set(),
         last_run_ms=1_700_000_000_000,
     )
-    assert pending == [f"{COMMENT_PREFIX_VEGA} new from vega"]
+    assert pending == [f"{COMMENT_PREFIX_VEGA} Alice | new from vega"]
+
+
+def test_iter_vega_comments_include_all_seeds_old_comments() -> None:
+    pending = iter_vega_comments_to_case(
+        [
+            {"text": "old from vega", "addedBy": "Bob", "addedAt": "2020-01-01T00:00:00Z"},
+            {"text": "new from vega", "addedAt": "2026-12-02T12:00:00Z"},
+        ],
+        case_fingerprints=set(),
+        last_run_ms=1_700_000_000_000,
+        include_all=True,
+    )
+    assert pending == [
+        f"{COMMENT_PREFIX_VEGA} Bob | old from vega",
+        f"{COMMENT_PREFIX_VEGA} new from vega",
+    ]
+
+
+def test_iter_vega_comments_include_all_seeds_secops_prefixed() -> None:
+    pending = iter_vega_comments_to_case(
+        [
+            {"text": f"{COMMENT_PREFIX_SECOPS} test msg", "addedAt": "2026-12-03T04:42:27Z"},
+            {"text": "vega test msg", "addedBy": "Sumit", "addedAt": "2026-12-03T05:11:26Z"},
+        ],
+        case_fingerprints=set(),
+        last_run_ms=0,
+        include_all=True,
+    )
+    assert pending == [
+        f"{COMMENT_PREFIX_SECOPS} test msg",
+        f"{COMMENT_PREFIX_VEGA} Sumit | vega test msg",
+    ]
+    # Later runs still skip [SecOps].
+    later = iter_vega_comments_to_case(
+        [
+            {"text": f"{COMMENT_PREFIX_SECOPS} test msg", "addedAt": "2026-12-03T04:42:27Z"},
+            {"text": "vega test msg", "addedBy": "Sumit", "addedAt": "2026-12-03T05:11:26Z"},
+        ],
+        case_fingerprints=set(),
+        last_run_ms=0,
+        include_all=False,
+    )
+    assert later == [f"{COMMENT_PREFIX_VEGA} Sumit | vega test msg"]
 
 
 def test_iter_case_comments_skips_vega_prefixed() -> None:

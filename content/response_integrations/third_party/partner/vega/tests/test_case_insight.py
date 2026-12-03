@@ -5,7 +5,9 @@ from core.case_insight import (
     build_case_description,
     build_incident_insight,
     extract_incident_id_from_ticket,
+    extract_signal_id_from_ticket,
     incident_ids_from_soar_alert,
+    normalize_legacy_ticket_id,
 )
 
 
@@ -13,6 +15,16 @@ def test_extract_incident_id_from_ticket() -> None:
     assert extract_incident_id_from_ticket("Vega:incident:abc-123:signal:alert-9") == "abc-123"
     assert extract_incident_id_from_ticket("Vega:incident:abc-123") == "abc-123"
     assert extract_incident_id_from_ticket("other") == ""
+
+
+def test_extract_signal_id_strips_legacy_test_suffix() -> None:
+    ticket = "Vega:incident:inc-1:signal:8d44e145-c448-5d05-9093-efd9599aeafc Test 06"
+    assert extract_signal_id_from_ticket(ticket) == "8d44e145-c448-5d05-9093-efd9599aeafc"
+    assert extract_signal_id_from_ticket("Vega:incident:inc-1:signal:alert-9:test 10") == "alert-9"
+    assert (
+        normalize_legacy_ticket_id(ticket)
+        == "Vega:incident:inc-1:signal:8d44e145-c448-5d05-9093-efd9599aeafc"
+    )
 
 
 def test_build_case_description_verdict_only() -> None:

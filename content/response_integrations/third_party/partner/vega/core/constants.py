@@ -61,6 +61,7 @@ SYNC_ALERTS_TAG = "Vega"
 # Case context: first Sync Alerts touch populated case priority from Vega.
 CASE_PRIORITY_SEEDED_CONTEXT_KEY = "vega_case_priority_seeded"
 CASE_ASSIGNEE_SEEDED_CONTEXT_KEY = "vega_case_assignee_seeded"
+CASE_COMMENTS_SEEDED_CONTEXT_KEY = "vega_case_comments_seeded"
 CASES_SYNC_LIMIT = 50
 # Soft cap for Sync Alerts time-window getIncidents(updatedFrom) discovery.
 VEGA_SYNC_RECENT_MAX = 1000
