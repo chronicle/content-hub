@@ -64,14 +64,27 @@ parameters:
         comment sync entirely after the initial populate. Uses [Vega] / [SecOps]
         prefixes to avoid loops. Alert comments are not synced.'
     is_mandatory: false
+-   name: Status (Bidirectional)
+    default_value: true
+    type: boolean
+    description: 'If enabled, sync case open/closed with Vega incident userStatus
+        (RESOLVED↔closed; OPEN/IN REVIEW/ON HOLD↔open) using newer-wins. SecOps
+        close pushes reason/root cause/close comment to Vega, maps close reason to
+        Vega verdict + verdictReasoning, then sets RESOLVED;
+        Vega RESOLVED closes the case with comment "Resolved in Vega"; either
+        side reopen updates the other. Only after the job watermark (first run:
+        Max Hours Backwards). Alert statuses are not synced.'
+    is_mandatory: false
 description: 'First merges open Vega-tagged cases in the job time range that share
     the same incident id (when under Max Alerts in Case, no merge comment/tag). Then
     sets case description, writes the Vega incident insight, applies Vega incident
-    plus alert label names as SecOps case tags, and populates case priority and
-    case assignee from Vega (incident cases only). Discovers Vega-side changes via
-    time-window getIncidents/getAlerts(updatedFrom) and preloads one incident + one
-    alert batch for the sync set. Bidirectional severity, assignee, and comments
-    are controlled by their checkboxes (newer update wins for severity/assignee;
+    plus alert label names as SecOps case tags, and populates case priority,
+    assignee, and comments from Vega (incident cases only). Status is not seeded
+    in the Max Hours Backwards lookback; with Status (Bidirectional) it syncs only
+    for updates after the job watermark. Discovers Vega-side changes via time-window
+    getIncidents/getAlerts(updatedFrom) and preloads one incident + one alert batch
+    for the sync set. Bidirectional severity, assignee, comments, and status are
+    controlled by their checkboxes (newer update wins for severity/assignee/status;
     comment prefixes prevent loops). The case must have the "Vega" tag. Prefer a
     Vega-dedicated Environment Name so non-Vega cases do not consume the sync
     limit.'

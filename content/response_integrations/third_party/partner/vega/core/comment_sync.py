@@ -82,9 +82,13 @@ def iter_vega_comments_to_case(
     ``include_all=True`` (first-touch population) ignores ``last_run_ms`` and
     also seeds ``[SecOps]``-prefixed rows (so missing case-wall copies return).
     Later runs still skip ``[SecOps]`` to avoid loops.
+
+    Dedupe is per text+addedAt (same body at different times is allowed on the
+    case wall). ``case_fingerprints`` is unused — SecOps does not dedupe for us.
     """
+    del case_fingerprints
     pending: list[str] = []
-    seen = set(case_fingerprints)
+    seen_instances: set[str] = set()
     for row in vega_comments:
         if not isinstance(row, dict):
             continue
@@ -94,14 +98,15 @@ def iter_vega_comments_to_case(
         is_secops_origin = text.startswith(COMMENT_PREFIX_SECOPS)
         if is_secops_origin and not include_all:
             continue
+        added_ms = comment_added_ms(row)
         if not include_all:
-            added_ms = comment_added_ms(row)
             if last_run_ms > 0 and added_ms > 0 and added_ms <= last_run_ms:
                 continue
-        fp = comment_fingerprint(text)
-        if fp in seen:
+        # Same message twice on Vega (different addedAt) → two case comments.
+        instance_key = f"{comment_fingerprint(text)}:{added_ms}"
+        if instance_key in seen_instances:
             continue
-        seen.add(fp)
+        seen_instances.add(instance_key)
         if is_secops_origin:
             # Keep original body; do not wrap as [Vega].
             pending.append(text)

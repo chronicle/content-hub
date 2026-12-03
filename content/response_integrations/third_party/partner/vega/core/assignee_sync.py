@@ -29,20 +29,34 @@ def assignee_sync_direction(
     vega_updated_ms: int,
     secops_updated_ms: int,
 ) -> str | None:
-    """First touch always Vega → SecOps; later runs population or newer-wins bi-di."""
+    """First touch: Vega → SecOps when Vega has an assignee.
+
+    If Vega is empty and bi-di is on, allow SecOps → Vega so SecOps can assign first.
+    Later: population or newer-wins bi-di.
+    """
     left = normalize_assignee_key(vega_email)
     right = normalize_assignee_key(secops_email)
-    if not left:
+    if not left and not right:
         return None
-    if right and left == right:
+    if left and right and left == right:
         return None
     if not seeded:
-        return SEVERITY_SYNC_TO_SECOPS
-    if bidirectional and right:
-        return severity_sync_direction(
-            vega_severity=left,
-            secops_severity=right,
-            vega_updated_ms=vega_updated_ms,
-            secops_updated_ms=secops_updated_ms,
-        )
-    return SEVERITY_SYNC_TO_SECOPS
+        if left:
+            return SEVERITY_SYNC_TO_SECOPS
+        if bidirectional and right:
+            return SEVERITY_SYNC_TO_VEGA
+        return None
+    if bidirectional:
+        if left and right:
+            return severity_sync_direction(
+                vega_severity=left,
+                secops_severity=right,
+                vega_updated_ms=vega_updated_ms,
+                secops_updated_ms=secops_updated_ms,
+            )
+        if right and not left:
+            return SEVERITY_SYNC_TO_VEGA
+        if left and not right:
+            return SEVERITY_SYNC_TO_SECOPS
+        return None
+    return SEVERITY_SYNC_TO_SECOPS if left else None

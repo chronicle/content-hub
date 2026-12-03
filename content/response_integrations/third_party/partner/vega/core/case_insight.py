@@ -30,9 +30,9 @@ def _ai_verdict_text(record: SingleJson) -> str:
 
 
 def build_case_description(incident: SingleJson) -> str:
-    """Case Description: Vega verdict (and reasoning) only."""
+    """Case Description: Vega incidentSummary only."""
     record = incident if isinstance(incident, dict) else {}
-    return _ai_verdict_text(record)
+    return str(record.get("incidentSummary") or "").strip()
 
 
 def _top_signals(record: SingleJson, *, limit: int = 10) -> list[str]:

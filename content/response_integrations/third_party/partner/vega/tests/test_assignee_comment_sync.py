@@ -59,6 +59,31 @@ def test_seeded_bidirectional_assignee_newer_secops() -> None:
     )
 
 
+def test_empty_vega_assignee_allows_secops_to_vega_when_bidirectional() -> None:
+    assert (
+        assignee_sync_direction(
+            seeded=False,
+            bidirectional=True,
+            vega_email="",
+            secops_email="b@secops.io",
+            vega_updated_ms=1,
+            secops_updated_ms=999,
+        )
+        == SEVERITY_SYNC_TO_VEGA
+    )
+    assert (
+        assignee_sync_direction(
+            seeded=False,
+            bidirectional=False,
+            vega_email="",
+            secops_email="b@secops.io",
+            vega_updated_ms=1,
+            secops_updated_ms=999,
+        )
+        is None
+    )
+
+
 def test_comment_prefix_and_fingerprint() -> None:
     body = with_comment_prefix("hello", COMMENT_PREFIX_VEGA)
     assert body.startswith(COMMENT_PREFIX_VEGA)
@@ -126,6 +151,22 @@ def test_iter_vega_comments_include_all_seeds_secops_prefixed() -> None:
         include_all=False,
     )
     assert later == [f"{COMMENT_PREFIX_VEGA} Sumit | vega test msg"]
+
+
+def test_iter_vega_comments_allows_same_text_different_added_at() -> None:
+    pending = iter_vega_comments_to_case(
+        [
+            {"text": "test msg from vega", "addedBy": "Sumit", "addedAt": "2026-12-03T04:43:12Z"},
+            {"text": "test msg from vega", "addedBy": "Sumit", "addedAt": "2026-12-03T08:55:45Z"},
+        ],
+        case_fingerprints={comment_fingerprint("test msg from vega")},
+        last_run_ms=0,
+        include_all=True,
+    )
+    assert pending == [
+        f"{COMMENT_PREFIX_VEGA} Sumit | test msg from vega",
+        f"{COMMENT_PREFIX_VEGA} Sumit | test msg from vega",
+    ]
 
 
 def test_iter_case_comments_skips_vega_prefixed() -> None:

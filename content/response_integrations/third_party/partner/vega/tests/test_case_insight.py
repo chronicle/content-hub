@@ -27,14 +27,14 @@ def test_extract_signal_id_strips_legacy_test_suffix() -> None:
     )
 
 
-def test_build_case_description_verdict_only() -> None:
+def test_build_case_description_summary_only() -> None:
     text = build_case_description({
         "verdict": "MALICIOUS",
         "verdictReasoning": "AI found phishing",
         "incidentSummary": "Campaign summary",
     })
-    assert text == "MALICIOUS — AI found phishing"
-    assert "Campaign summary" not in text
+    assert text == "Campaign summary"
+    assert "MALICIOUS" not in text
 
 
 def test_build_incident_insight_key_value_labels() -> None:

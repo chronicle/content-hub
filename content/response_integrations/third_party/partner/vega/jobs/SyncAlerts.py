@@ -10,8 +10,10 @@ from TIPCommon.base.job.job_case import JobCase
 from TIPCommon.rest.soar_api import (
     add_tags_to_case_in_bulk,
     change_case_description,
+    get_case_close_comment,
     get_case_insights,
     get_case_overview_details,
+    remove_case_tag,
     set_alert_priority,
 )
 from TIPCommon.soar_ops import get_users_profile_cards_with_pagination
@@ -34,7 +36,13 @@ from ..core.comment_sync import (
     iter_case_comments_to_vega,
     iter_vega_comments_to_case,
 )
-from ..core.mapping import collect_label_tags, is_graphql_alert_id, pending_case_tags
+from ..core.mapping import (
+    collect_label_tags,
+    is_graphql_alert_id,
+    pending_case_tags,
+    stale_vega_ai_verdict_tags,
+    vega_ai_verdict_tag,
+)
 from ..core.severity_sync import (
     case_priority_sync_direction,
     index_vega_alerts,
@@ -44,8 +52,17 @@ from ..core.severity_sync import (
     severity_sync_direction,
     severity_to_priority,
 )
+from ..core.status_sync import (
+    format_secops_closure_for_vega,
+    map_secops_close_reason_to_vega,
+    normalize_vega_user_status,
+    secops_status_to_vega_user_status,
+    status_sync_direction,
+    vega_user_status_means_closed,
+    vega_user_status_means_open,
+)
 from ..core.sync_bulk import alert_related_incident_ids, incident_index_keys, ms_to_iso
-from ..core.utils import parse_iso_timestamp
+from ..core.utils import parse_iso_timestamp, to_graphql_enum
 from ..core.VegaManager import VegaClientConfig, VegaManager
 
 if TYPE_CHECKING:
@@ -672,18 +689,28 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
         incident: SingleJson,
         alert_records: list[SingleJson] | None = None,
     ) -> None:
-        """Create/assign SecOps case tags from Vega incident + alert labels."""
+        """Create/assign SecOps case tags from Vega incident + alert labels + AI verdict."""
         if alert_records is None:
             alert_records = self._fetch_alert_records(self._signal_ids_for_case(job_case, incident))
+        existing = self._case_tag_names(job_case)
         wanted = collect_label_tags(incident, *alert_records)
         # Keep the integration tag so SyncAlerts still finds the case next run.
         if constants.SYNC_ALERTS_TAG not in {name.casefold() for name in wanted}:
             wanted = [constants.SYNC_ALERTS_TAG, *wanted]
-        pending = pending_case_tags(wanted, self._case_tag_names(job_case))
+        ai_tag = vega_ai_verdict_tag(incident)
+        if ai_tag:
+            wanted = [*wanted, ai_tag]
+        pending = pending_case_tags(wanted, existing)
+        case_id = int(job_case.case_detail.id_)
+        for tag in stale_vega_ai_verdict_tags(existing, ai_tag):
+            try:
+                remove_case_tag(chronicle_soar=self.soar_job, case_id=case_id, tag=tag)
+                self.logger.info(f"Removed stale AI verdict tag on case {case_id}: {tag}.")
+            except Exception as exc:
+                self.logger.warn(f"Unable to remove tag {tag!r} on case {case_id}: {exc}")
         if not pending:
             self.logger.info(f"No new Vega label tags for case {job_case.case_detail.id_}.")
             return
-        case_id = int(job_case.case_detail.id_)
         try:
             add_tags_to_case_in_bulk(self.soar_job, [case_id], pending)
             self.logger.info(f"Added {len(pending)} Vega label tag(s) on case {case_id}: {', '.join(pending)}.")
@@ -755,6 +782,9 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
 
     def _is_comments_sync_enabled(self) -> bool:
         return bool(getattr(self.params, constants.COMMENTS_BIDIRECTIONAL_PARAM_ATTR, True))
+
+    def _is_status_sync_enabled(self) -> bool:
+        return bool(getattr(self.params, constants.STATUS_BIDIRECTIONAL_PARAM_ATTR, True))
 
     def _resolve_case_incident(self, job_case: JobCase) -> tuple[SingleJson, str]:
         """Return (incident, incident_id) from cache or a targeted fetch."""
@@ -897,18 +927,26 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
 
     def sync_assignee(self, job_case: JobCase) -> None:
         """Populate case assignee from Vega; optional bidirectional assignee sync."""
+        if not self.manager:
+            return
+        if job_case.case_detail.is_closed:
+            return
+        if not is_incident_case_for_priority(str(job_case.case_detail.name or "")):
+            return
+        self._sync_case_incident_assignee(
+            job_case,
+            bidirectional=self._is_assignee_sync_enabled(),
+        )
+
+    def sync_status(self, job_case: JobCase) -> None:
+        """Case ↔ Vega status after watermark only; no lookback/first-touch seed."""
         case_id = str(job_case.case_detail.id_)
         try:
-            if not self.manager:
-                return
-            if job_case.case_detail.is_closed:
+            if not self.manager or not self._is_status_sync_enabled():
                 return
             if not is_incident_case_for_priority(str(job_case.case_detail.name or "")):
                 return
-            self._sync_case_incident_assignee(
-                job_case,
-                bidirectional=self._is_assignee_sync_enabled(),
-            )
+            self._sync_case_incident_status(job_case)
         finally:
             # Last custom sync step for this case — drop the preload cache entry.
             self._case_vega_cache.pop(case_id, None)
@@ -1013,6 +1051,138 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
     def _mark_case_assignee_seeded(self, case_id: int | str) -> None:
         self._mark_case_context_flag(case_id, constants.CASE_ASSIGNEE_SEEDED_CONTEXT_KEY, label="assignee")
 
+    def _reopen_case_in_secops(self, case_id: int | str) -> None:
+        url = f"{self.soar_job.API_ROOT}/external/v1/cases/ExecuteBulkReopenCase"
+        response = self.soar_job.session.post(url, json=[int(case_id)])
+        response.raise_for_status()
+        try:
+            self.soar_job.add_comment(
+                case_id=int(case_id),
+                comment=constants.STATUS_REOPEN_COMMENT_VEGA,
+                alert_identifier=None,
+            )
+        except Exception as exc:
+            self.logger.warn(f"Reopened case {case_id} but could not add reopen comment: {exc}")
+
+    def _close_case_from_vega(self, job_case: JobCase) -> None:
+        case_id = job_case.case_detail.id_
+        alerts = list(job_case.case_detail.alerts or [])
+        alert_identifier = str(getattr(alerts[0], "identifier", None) or "") if alerts else None
+        self.soar_job.close_case(
+            root_cause=constants.STATUS_CLOSE_ROOT_CAUSE,
+            comment=constants.STATUS_CLOSE_COMMENT,
+            reason=constants.STATUS_CLOSE_REASON,
+            case_id=case_id,
+            alert_identifier=alert_identifier,
+        )
+
+    def _secops_closure_fields(self, job_case: JobCase) -> tuple[str, str, str]:
+        """Return (reason, root_cause, close_comment) for a closed SecOps case."""
+        reason = str(getattr(job_case.case_detail, "close_reason", None) or "").strip()
+        root_cause = str(getattr(job_case.case_detail, "root_cause", None) or "").strip()
+        comment = ""
+        case_id = job_case.case_detail.id_
+        try:
+            details = self.soar_job.get_case_closure_details([str(case_id)]) or []
+        except Exception as exc:
+            self.logger.warn(f"Unable to fetch closure details for case {case_id}: {exc}")
+            details = []
+        if details and isinstance(details[0], dict):
+            row = details[0]
+            reason = reason or str(row.get("reason") or row.get("closeReason") or "").strip()
+            root_cause = root_cause or str(row.get("rootCause") or row.get("root_cause") or "").strip()
+            comment = str(row.get("comment") or row.get("closingComment") or "").strip()
+        if not comment:
+            try:
+                comment = str(get_case_close_comment(self.soar_job, case_id) or "").strip()
+            except Exception as exc:
+                self.logger.warn(f"Unable to fetch close comment for case {case_id}: {exc}")
+        return reason, root_cause, comment
+
+    def _sync_case_incident_status(self, job_case: JobCase) -> None:
+        """Case open/closed ↔ Vega userStatus only when updates are after last_run watermark."""
+        incident, incident_id = self._resolve_case_incident(job_case)
+        if not incident:
+            return
+        user_status = normalize_vega_user_status(str(incident.get("userStatus") or ""))
+        if not user_status:
+            return
+        if not (vega_user_status_means_closed(user_status) or vega_user_status_means_open(user_status)):
+            self.logger.warn(
+                f"Skipping status sync for case {job_case.case_detail.id_}: "
+                f"unknown Vega userStatus {user_status!r}."
+            )
+            return
+        vega_closed = vega_user_status_means_closed(user_status)
+        secops_closed = bool(job_case.case_detail.is_closed)
+        case_id = int(job_case.case_detail.id_)
+        direction = status_sync_direction(
+            bidirectional=True,
+            vega_closed=vega_closed,
+            secops_closed=secops_closed,
+            vega_updated_ms=record_updated_ms(incident),
+            secops_updated_ms=int(getattr(job_case.case_detail, "modification_time_unix_time_ms", 0) or 0),
+            last_run_ms=int(self.last_run_time or 0),
+        )
+        if not direction:
+            return
+        graphql_id = str(incident.get("id") or incident_id).strip()
+        if direction == constants.SEVERITY_SYNC_TO_SECOPS:
+            try:
+                if vega_closed and not secops_closed:
+                    self._close_case_from_vega(job_case)
+                    self.logger.info(
+                        f"Closed SecOps case {case_id} from Vega incident {incident_id} "
+                        f"with comment {constants.STATUS_CLOSE_COMMENT!r}."
+                    )
+                elif not vega_closed and secops_closed:
+                    self._reopen_case_in_secops(case_id)
+                    self.logger.info(
+                        f"Reopened SecOps case {case_id} from Vega incident "
+                        f"{incident_id} userStatus {user_status}."
+                    )
+            except Exception as exc:
+                self.logger.warn(f"Unable to sync Vega status → SecOps case {case_id}: {exc}")
+            return
+        if direction == constants.SEVERITY_SYNC_TO_VEGA:
+            if not graphql_id:
+                return
+            target = secops_status_to_vega_user_status(case_closed=secops_closed)
+            payload: SingleJson = {
+                "incidentIds": [graphql_id],
+                "userStatus": to_graphql_enum(target),
+            }
+            if secops_closed:
+                reason, root_cause, close_comment = self._secops_closure_fields(job_case)
+                payload["comment"] = format_secops_closure_for_vega(
+                    reason=reason,
+                    root_cause=root_cause,
+                    comment=close_comment,
+                )
+                mapped = map_secops_close_reason_to_vega(reason)
+                if mapped:
+                    verdict, verdict_reasoning = mapped
+                    payload["verdict"] = {"value": verdict, "reasoning": verdict_reasoning}
+                else:
+                    self.logger.info(
+                        f"No Vega verdict map for SecOps close reason {reason!r} "
+                        f"on case {case_id}; resolving without verdict."
+                    )
+            else:
+                payload["comment"] = constants.STATUS_REOPEN_COMMENT_SECOPS
+            try:
+                self.manager.update_incidents(payload)
+                verdict_note = ""
+                if isinstance(payload.get("verdict"), dict):
+                    verdict_note = f" verdict={payload['verdict'].get('value')}"
+                self.logger.info(
+                    f"Synced SecOps case {case_id} "
+                    f"{'closed' if secops_closed else 'open'} → "
+                    f"Vega incident {graphql_id} userStatus {target}{verdict_note}."
+                )
+            except Exception as exc:
+                self.logger.warn(f"Unable to sync SecOps status → Vega incident {graphql_id}: {exc}")
+
     def _secops_case_assignee_email(self, job_case: JobCase) -> str:
         try:
             user = self.get_secops_assignee(job_case)
@@ -1058,12 +1228,16 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
         if not incident:
             return
         vega_email = vega_single_assignee_email(incident)
-        if not vega_email:
-            return
         secops_email = self._secops_case_assignee_email(job_case)
+        if not vega_email and not secops_email:
+            return
         case_id = int(job_case.case_detail.id_)
         seeded = self._is_case_assignee_seeded(case_id)
-        if normalize_assignee_key(vega_email) == normalize_assignee_key(secops_email):
+        if (
+            vega_email
+            and secops_email
+            and normalize_assignee_key(vega_email) == normalize_assignee_key(secops_email)
+        ):
             if not seeded:
                 self._mark_case_assignee_seeded(case_id)
                 self.logger.info(
@@ -1084,6 +1258,8 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
         alerts = list(job_case.case_detail.alerts or [])
         alert_identifier = str(getattr(alerts[0], "identifier", None) or "") if alerts else ""
         if direction == constants.SEVERITY_SYNC_TO_SECOPS:
+            if not vega_email:
+                return
             user = self._find_secops_user_by_email(vega_email)
             if not user:
                 self.logger.warn(
@@ -1112,6 +1288,7 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
                 self.manager.update_incidents(
                     {"incidentIds": [graphql_id], "assigneeEmails": [secops_email]}
                 )
+                self._mark_case_assignee_seeded(case_id)
                 self.logger.info(
                     f"Synced SecOps case {case_id} assignee → "
                     f"Vega incident {graphql_id} ({secops_email})."
