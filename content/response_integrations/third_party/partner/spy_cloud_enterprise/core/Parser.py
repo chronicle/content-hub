@@ -79,6 +79,12 @@ def get_mapped_alert_severity(udm_event: dict[str, Any]) -> int | None:
     """Read the final SecOps/SOAR-facing severity from the converter.
 
     Expected values: 40, 60, 80, 100
+
+    Args:
+        udm_event: UDM event produced by the converter.
+
+    Returns:
+        The ``security_result.severity`` value as an int, or None if missing or non-numeric.
     """
     security_result = get_udm_security_result(udm_event)
     value = security_result.get("severity")
@@ -93,6 +99,12 @@ def get_source_spycloud_severity(udm_event: dict[str, Any]) -> int | None:
     """Read the original SpyCloud source severity preserved in extensions.
 
     Expected values: 2, 5, 20, 25, 30
+
+    Args:
+        udm_event: UDM event produced by the converter.
+
+    Returns:
+        The ``extensions.severity`` value as an int, or None if missing or non-numeric.
     """
     extensions = get_udm_extensions(udm_event)
     value = extensions.get("severity")
@@ -159,6 +171,15 @@ def get_best_identifier_from_udm(udm_event: dict[str, Any]) -> str:
 
 
 def build_stable_alert_id_from_udm(udm_event: dict[str, Any]) -> str:
+    """Build a deterministic alert ID for a UDM event.
+
+    Args:
+        udm_event: UDM event to identify.
+
+    Returns:
+        ``spycloud:<id>`` using the first record identifier found in extensions, or
+        ``spycloud:<sha256>`` of the event's identifying fields when none is present.
+    """
     extensions = get_udm_extensions(udm_event)
 
     direct_id = first_present(extensions, ["document_id", "log_id", "infected_machine_id", "record_id", "id"])
@@ -202,6 +223,12 @@ def map_priority_from_mapped_severity(mapped_severity: Any) -> int:
 
     The converter normalizes severity into the SecOps-style scale, so it is
     reused directly for alert priority.
+
+    Args:
+        mapped_severity: Normalized severity value from the UDM event.
+
+    Returns:
+        The severity clamped to at most 100, or 60 when it is missing, non-numeric, or negative.
     """
     try:
         numeric = int(mapped_severity)
@@ -319,6 +346,14 @@ def normalize_event(event_dict: dict[str, Any]) -> dict[str, Any]:
 
 
 def flatten_udm_event_for_alert(udm_event: dict[str, Any]) -> dict[str, Any]:
+    """Flatten a UDM event into normalized key/value pairs for a SOAR alert event.
+
+    Args:
+        udm_event: UDM event to flatten.
+
+    Returns:
+        A flat dict of prefixed UDM fields with normalized scalar values.
+    """
     metadata = get_udm_metadata(udm_event)
     principal = get_udm_principal(udm_event)
     target = get_udm_target(udm_event)
@@ -443,6 +478,16 @@ def build_alert_from_udm_event(
     environment_common: Any = None,
     device_product_field: str | None = None,
 ) -> AlertInfo:
+    """Build a SOAR alert with a single event from a UDM event.
+
+    Args:
+        udm_event: UDM event to convert.
+        environment_common: Optional environment manager used to resolve the alert environment.
+        device_product_field: Optional event field name whose value is used as the device product.
+
+    Returns:
+        The populated ``AlertInfo`` containing one event.
+    """
     event_time_ms = get_udm_event_time_ms(udm_event)
     mapped_severity = get_mapped_alert_severity(udm_event)
     risk_score = get_udm_risk_score(udm_event)

@@ -216,6 +216,17 @@ class APIClient:
         headers: dict[str, str] | None = None,
         **kwargs: Any,
     ) -> requests.Response:
+        """Send a GET request to the SpyCloud API with retries.
+
+        Args:
+            endpoint: API endpoint path, relative to the base URL.
+            params: Optional query parameters.
+            headers: Optional headers merged over the session headers.
+            **kwargs: Extra options passed to ``requests``; ``timeout`` overrides the default.
+
+        Returns:
+            The HTTP response.
+        """
         return self._make_request("GET", endpoint, params=params, headers=headers, **kwargs)
 
     def post(
@@ -226,6 +237,18 @@ class APIClient:
         headers: dict[str, str] | None = None,
         **kwargs: Any,
     ) -> requests.Response:
+        """Send a POST request to the SpyCloud API with retries.
+
+        Args:
+            endpoint: API endpoint path, relative to the base URL.
+            data: JSON body to send with the request.
+            params: Optional query parameters.
+            headers: Optional headers merged over the session headers.
+            **kwargs: Extra options passed to ``requests``; ``timeout`` overrides the default.
+
+        Returns:
+            The HTTP response.
+        """
         return self._make_request("POST", endpoint, data=data, params=params, headers=headers, **kwargs)
 
     def put(
@@ -236,6 +259,18 @@ class APIClient:
         headers: dict[str, str] | None = None,
         **kwargs: Any,
     ) -> requests.Response:
+        """Send a PUT request to the SpyCloud API with retries.
+
+        Args:
+            endpoint: API endpoint path, relative to the base URL.
+            data: JSON body to send with the request.
+            params: Optional query parameters.
+            headers: Optional headers merged over the session headers.
+            **kwargs: Extra options passed to ``requests``; ``timeout`` overrides the default.
+
+        Returns:
+            The HTTP response.
+        """
         return self._make_request("PUT", endpoint, data=data, params=params, headers=headers, **kwargs)
 
     def delete(
@@ -245,6 +280,17 @@ class APIClient:
         headers: dict[str, str] | None = None,
         **kwargs: Any,
     ) -> requests.Response:
+        """Send a DELETE request to the SpyCloud API with retries.
+
+        Args:
+            endpoint: API endpoint path, relative to the base URL.
+            params: Optional query parameters.
+            headers: Optional headers merged over the session headers.
+            **kwargs: Extra options passed to ``requests``; ``timeout`` overrides the default.
+
+        Returns:
+            The HTTP response.
+        """
         return self._make_request("DELETE", endpoint, params=params, headers=headers, **kwargs)
 
     def patch(
@@ -255,6 +301,18 @@ class APIClient:
         headers: dict[str, str] | None = None,
         **kwargs: Any,
     ) -> requests.Response:
+        """Send a PATCH request to the SpyCloud API with retries.
+
+        Args:
+            endpoint: API endpoint path, relative to the base URL.
+            data: JSON body to send with the request.
+            params: Optional query parameters.
+            headers: Optional headers merged over the session headers.
+            **kwargs: Extra options passed to ``requests``; ``timeout`` overrides the default.
+
+        Returns:
+            The HTTP response.
+        """
         return self._make_request("PATCH", endpoint, data=data, params=params, headers=headers, **kwargs)
 
     def validate_response(self, response: requests.Response, error_msg: str = "An error occurred") -> None:
@@ -264,6 +322,10 @@ class APIClient:
         rather than ``SpyCloudException``: a rejected cursor is recoverable (restart
         the window) whereas other 400s are not, so it is surfaced as a distinct type
         instead of forcing callers to string-match on the message.
+
+        Args:
+            response: HTTP response to validate.
+            error_msg: Prefix for the raised exception message.
         """
         try:
             response.raise_for_status()
@@ -426,12 +488,25 @@ class BreachCatalogClient(BaseClient):
     """Endpoints related to breach catalog."""
 
     def ping(self) -> bool:
-        """Validate API connectivity/authentication with a lightweight catalog request."""
+        """Validate API connectivity/authentication with a lightweight catalog request.
+
+        Returns:
+            True when the request succeeds.
+        """
         response = self._handler.get(ENDPOINT_PING)
         self._handler.validate_response(response, "Unable to connect to SpyCloud breach catalog")
         return True
 
     def catalog(self, since: str | None = None, until: str | None = None) -> list[dict[str, Any]]:
+        """Fetch all breach catalog entries in the given publish-date window.
+
+        Args:
+            since: Optional start of the publish-date window.
+            until: Optional end of the publish-date window.
+
+        Returns:
+            All catalog entries across every result page.
+        """
         params = self._build_date_params(since=since, until=until)
         return self._paginate_results(ENDPOINT_BREACH_CATALOG, params)
 
@@ -444,7 +519,11 @@ class BreachCatalogClient(BaseClient):
         The global catalog is far larger than any single Watchlist, so this
         keeps enrichment bounded and well inside the SecOps connector timeout.
 
-        Returns the catalog entry dict, or None if the source is not found.
+        Args:
+            source_id: SpyCloud breach source ID to look up.
+
+        Returns:
+            The catalog entry dict, or None if the source is not found.
         """
         endpoint = "{}/{}".format(ENDPOINT_BREACH_CATALOG, source_id)
         response = self._handler.get(endpoint)
@@ -465,6 +544,18 @@ class BreachDataClient(BaseClient):
         until_modification: str | None = None,
         severities: list[int] | None = None,
     ) -> list[dict[str, Any]]:
+        """Fetch all Watchlist breach records matching the given filters.
+
+        Args:
+            since: Optional start of the publish-date window.
+            until: Optional end of the publish-date window.
+            since_modification: Optional start of the modification-date window.
+            until_modification: Optional end of the modification-date window.
+            severities: Optional severity values to filter on.
+
+        Returns:
+            All matching records across every result page.
+        """
         additional_params: dict[str, Any] = {}
 
         if severities:
@@ -494,6 +585,18 @@ class BreachDataClient(BaseClient):
         Resumable variant of :meth:`watchlist` for high-volume, once-daily
         modification pulls. Returns ``(records, next_cursor)`` so a caller can
         drain a bounded slice per invocation and resume from ``next_cursor``.
+
+        Args:
+            since: Optional start of the publish-date window.
+            until: Optional end of the publish-date window.
+            since_modification: Optional start of the modification-date window.
+            until_modification: Optional end of the modification-date window.
+            severities: Optional severity values to filter on.
+            start_cursor: Optional cursor to resume pagination from.
+            max_records: Optional soft cap on records fetched, checked at page boundaries.
+
+        Returns:
+            A ``(records, next_cursor)`` tuple; ``next_cursor`` is None once the query is drained.
         """
         additional_params: dict[str, Any] = {}
 
@@ -530,6 +633,15 @@ class CompassClient(BaseClient):
         return text
 
     def data(self, since: str | None = None, until: str | None = None) -> list[dict[str, Any]]:
+        """Fetch all Compass records in the given date window.
+
+        Args:
+            since: Optional start date; truncated to ``YYYY-MM-DD``.
+            until: Optional end date; truncated to ``YYYY-MM-DD``.
+
+        Returns:
+            All Compass records across every result page.
+        """
         params = self._build_date_params(
             since=self._date_only(since),
             until=self._date_only(until),

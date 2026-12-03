@@ -29,6 +29,11 @@ class CheckpointManager:
         return self.siemplify.fetch_timestamp(datetime_format=False, timezone=False)
 
     def save_checkpoint(self, timestamp_ms: int) -> None:
+        """Persist the connector checkpoint timestamp.
+
+        Args:
+            timestamp_ms: Checkpoint to store, in epoch milliseconds.
+        """
         self.siemplify.save_timestamp(datetime_format=False, timezone=False, new_timestamp=timestamp_ms)
 
     def iso_to_epoch_ms(self, value: str) -> int:
@@ -43,6 +48,9 @@ class CheckpointManager:
         index. The returned window can be empty (``since >= until``) when a cycle
         runs sooner than the lag interval after the previous one; callers must
         treat that as "not yet ready" and leave the checkpoint untouched.
+
+        Returns:
+            The ``(since, until)`` window as ``YYYY-MM-DDTHH:MM:SSZ`` UTC strings.
         """
         timestamp = self.load_checkpoint()
         now = datetime.now(timezone.utc)

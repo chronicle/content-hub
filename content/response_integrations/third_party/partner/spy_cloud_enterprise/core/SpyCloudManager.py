@@ -407,6 +407,11 @@ class SpyCloudManager:
         return tagged_records
 
     def get_time_window(self) -> tuple[str, str]:
+        """Get the next publish-date window from the checkpoint manager.
+
+        Returns:
+            The ``(since, until)`` window as ISO-8601 UTC strings.
+        """
         return self.checkpoint_manager.get_next_since_until()
 
     def _run_watchlist(
@@ -800,6 +805,12 @@ class SpyCloudManager:
         persisted to connector context and warms over successive cycles.
         Enrichment is best-effort: a record whose source is not yet cached is
         still ingested this cycle, just without breach title/category.
+
+        Args:
+            records: Records from this cycle whose source_ids should be enriched.
+
+        Returns:
+            A mapping of source_id to cached catalog metadata for the batch's cached sources.
         """
         cache = self._load_breach_catalog_cache()
         source_ids = self._distinct_source_ids(records)
@@ -859,6 +870,9 @@ class SpyCloudManager:
         This intentionally avoids Watchlist and Compass collection so published
         Content Hub test runs cannot bypass production since/until windows,
         Compass daily gating, or connector checkpoints.
+
+        Returns:
+            True when the ping succeeds.
         """
         self.siemplify.LOGGER.info(
             f"Test run connectivity check. Pinging SpyCloud breach catalog endpoint: {ENDPOINT_PING}"
@@ -890,6 +904,15 @@ class SpyCloudManager:
         return []
 
     def main(self, is_test_run: bool = False) -> tuple[list[dict[str, Any]], str | None]:
+        """Collect Watchlist, modification, and Compass records for one connector cycle.
+
+        Args:
+            is_test_run: Whether to run only the connectivity check and skip collection.
+
+        Returns:
+            A ``(records, checkpoint_until)`` tuple. ``checkpoint_until`` is the end of the
+            Watchlist window actually fetched, or None when the checkpoint must not move.
+        """
         if is_test_run:
             self.siemplify.LOGGER.info(
                 "Test mode enabled. Running connectivity check only; skipping "

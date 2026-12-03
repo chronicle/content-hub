@@ -226,7 +226,11 @@ class SpyCloudExposure:
     # -- presentation views ----------------------------------------------
 
     def to_json(self) -> dict[str, Any]:
-        """Structured record with every sensitive field stripped out."""
+        """Structured record with every sensitive field stripped out.
+
+        Returns:
+            The raw record without sensitive keys, plus derived breach and risk fields.
+        """
         safe = {key: value for key, value in self.raw.items() if not _is_sensitive_key(key)}
         safe.update({
             "breach_title": self.breach_title,
@@ -758,7 +762,14 @@ PLAINTEXT_PASSWORD_FIELDS = (
 
 
 def has_symbol(password: str) -> bool:
-    """Report whether the password contains at least one punctuation symbol."""
+    """Report whether the password contains at least one punctuation symbol.
+
+    Args:
+        password: The plaintext password to evaluate.
+
+    Returns:
+        ``True`` if any character is in ``string.punctuation``; ``False`` otherwise.
+    """
     return any(char in string.punctuation for char in password)
 
 
@@ -813,6 +824,12 @@ def mask_password(password: str) -> str:
 
     The real value is never surfaced; only the length is conveyed so an analyst
     can reason about the policy decision without seeing the secret.
+
+    Args:
+        password: The password to mask; None or empty is treated as length 0.
+
+    Returns:
+        A placeholder of the form ``******** (length N)``.
     """
     length = len(password or "")
     return f"******** (length {length})"

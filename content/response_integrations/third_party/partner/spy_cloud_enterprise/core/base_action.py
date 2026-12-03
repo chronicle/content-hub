@@ -49,6 +49,14 @@ class BaseAction(Action):
 def parse_bool_param(param_name: str, raw_value: str, default_value: bool) -> bool:
     """Convert a raw boolean parameter, falling back to the default when it is empty.
 
+    Args:
+        param_name: Name of the parameter, used in the error message.
+        raw_value: Raw parameter value as entered by the user.
+        default_value: Value returned when ``raw_value`` is empty.
+
+    Returns:
+        The parsed boolean value.
+
     Raises:
         ValueError: The value is neither ``true`` nor ``false``.
 
@@ -63,6 +71,14 @@ def parse_bool_param(param_name: str, raw_value: str, default_value: bool) -> bo
 
 def parse_int_param(param_name: str, raw_value: str, default_value: int) -> int:
     """Convert a raw integer parameter, falling back to the default when it is empty.
+
+    Args:
+        param_name: Name of the parameter, used in the error message.
+        raw_value: Raw parameter value as entered by the user.
+        default_value: Value returned when ``raw_value`` is empty.
+
+    Returns:
+        The parsed integer value.
 
     Raises:
         ValueError: The value is not a whole number.
