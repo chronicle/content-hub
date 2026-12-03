@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 import re
+from typing import Any
 import paramiko
 from paramiko.hostkeys import HostKeyEntry, InvalidHostKey
 from .SymantecBlueCoatProxySGExceptions import SymantecBlueCoatProxySGException
@@ -77,8 +78,13 @@ def parse_known_hosts(known_hosts_text: str) -> list[HostKeyEntry]:
 
 class SymantecBlueCoatProxySGManager:
     def __init__(
-        self, ssh_root, username, password, siemplify_logger=None, known_hosts=None
-    ):
+        self,
+        ssh_root: str,
+        username: str,
+        password: str,
+        siemplify_logger: Any | None = None,
+        known_hosts: str | None = None,
+    ) -> None:
         """
         The method is used to init an object of Manager class
         :param ssh_root: {str} Blue Coat ProxySG SSH root
@@ -121,7 +127,7 @@ class SymantecBlueCoatProxySGManager:
         # Backward-compatible fallback when no known_hosts entries are configured.
         self.ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
 
-    def _create_ssh_client(self):
+    def _create_ssh_client(self) -> paramiko.SSHClient:
         """
         Create SSH session to remote server
         :return: {SSHClient} SSHClient object
@@ -130,6 +136,7 @@ class SymantecBlueCoatProxySGManager:
         self.ssh.connect(
             self.ip, port=self.port, username=self.username, password=self.password
         )
+        return self.ssh
 
     @staticmethod
     def _get_full_command(command_id, **kwargs):
