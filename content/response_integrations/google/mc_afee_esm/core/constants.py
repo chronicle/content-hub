@@ -107,6 +107,10 @@ ACTION_TOKEN_FILE_NAME = "McAfee_ESM_Action_Sessions_{hashed_configs}.json"
 ACTION_TOKEN_DB_KEY = "McAfee_ESM_Action_Sessions_{hashed_configs}"
 ACTION_TOKEN_IDENTIFIER = "McAfee_ESM_Action_Sessions"
 TOKEN_FULL_PATH = "{file_name}"
+CONFIG_HASH_ALGORITHM = "sha256"
+CONFIG_HASH_SALT_DOMAIN = "mcafee_esm_token_cache_key_v1"
+CONFIG_HASH_ITERATIONS = 600_000
+CONFIG_HASH_KEY_LENGTH = 32
 INTEGRATION_FOLDER_NAME = "McAfeeESM"
 SUPPORTED_PRODUCT_VERSIONS = ["11.1", "11.2", "11.3", "11.4", "11.5"]
 
