@@ -32,7 +32,7 @@ from integration_testing.set_meta import set_metadata
         "Key ID": "test_key_id_123",
         "Private Key": "-----BEGIN RSA PRIVATE KEY-----"
         "test_private_key_123-----END RSA PRIVATE KEY-----",
-        "User Email": "test@google.com",
+        "User Email": "test@example.com",
         "Timestamp": "2025-03-17T08:22:50.057Z",
         "Reason": "test reason",
         "Severity": "Low",
@@ -66,7 +66,7 @@ def test_send_itp_signal_status_202_success(
         "Key ID": "test_key_id_2",
         "Private Key": "-----BEGIN RSA PRIVATE KEY-----"
         "test_private_key_123-----END RSA PRIVATE KEY-----",
-        "User Email": "test2@google.com",
+        "User Email": "test2@example.com",
         "Timestamp": "2020-03-17T08:22:50.057Z",
         "Reason": "test reason 2",
         "Severity": "Low",
@@ -92,10 +92,10 @@ def test_send_itp_signal_status_200_fail(
 
 
 def test_request_url():
-    data_okta_tenant_url = "https://nikhilp.oktapreview.com"
+    data_okta_tenant_url = "https://example.oktapreview.com"
     request_url = get_full_url(
         api_root=data_okta_tenant_url, endpoint_id="send_itp_signal"
     )
     assert request_url == (
-        "https://nikhilp.oktapreview.com/security/api/v1/security-events"
+        "https://example.oktapreview.com/security/api/v1/security-events"
     )

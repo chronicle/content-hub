@@ -14,23 +14,7 @@
 
 from __future__ import annotations
 pytest_plugins = ("integration_testing.conftest",)
-import sys
-import os
-import pkgutil
-import importlib
-import soar_sdk
-sdk_dir = soar_sdk.__path__[0]
-if sdk_dir not in sys.path:
-    sys.path.insert(0, sdk_dir)
-original_stdout = sys.stdout
-for _, name, _ in pkgutil.iter_modules(soar_sdk.__path__):
-    try:
-        flat_mod = importlib.import_module(name)
-        sys.modules[f'soar_sdk.{name}'] = flat_mod
-        setattr(soar_sdk, name, flat_mod)
-    except Exception:
-        pass
-sys.stdout = original_stdout
+import soar_sdk  # noqa: F401
 
 from collections import namedtuple
 
@@ -145,5 +129,5 @@ def comment_data() -> Comment:
 @pytest.fixture(scope="function")
 def agent_data() -> Agent:
     """ZohoDesk Agent"""
-    agent = Agent(id="115142000000092001", name="Milen", email="mivanov@siemplify.co")
+    agent = Agent(id="115142000000092001", name="Milen", email="agent@example.com")
     yield agent
