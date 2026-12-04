@@ -23,6 +23,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from ..actions.ParseBase64Email import body as parse_base64_body
+from ..core import EmailParserRegex
 from ..core.EmailManager import EmailBody, EmailManager, EmailUtils
 from ..core.EmailParser import EmlParser
 from ..core.EmailUtilitiesManager import (
@@ -264,3 +265,94 @@ def test_create_entities_observed_entity_types_filtering(
         for call in manager.create_entity_with_relation.call_args_list
     )
     assert actual_created == sorted(expected_created)
+
+
+@pytest.mark.parametrize(
+    ("input_url", "expected_url"),
+    [
+        (
+            "https://nam01.safelinks.protection.outlook.com/?url=https%3A%2F%2Fexample.com%2FTestPath%3FToken%3DAbC123",
+            "https://example.com/TestPath?Token=AbC123",
+        ),
+        (
+            "https://safelinks.protection.outlook.com/?url=https%3A%2F%2Fexample.com%2FCaseSensitive",
+            "https://example.com/CaseSensitive",
+        ),
+        (
+            "https://NAM12.SAFELINKS.PROTECTION.OUTLOOK.COM/?URL=https%3A%2F%2Fexample.com%2FPath",
+            "https://example.com/Path",
+        ),
+        (
+            "https://evil.example.net/safelinks.protection.outlook.com/?url=https%3A%2F%2Fbenign.example.com",
+            "https://evil.example.net/safelinks.protection.outlook.com/?url=https%3A%2F%2Fbenign.example.com",
+        ),
+        (
+            "https://evil.example.net/?q=safelinks.protection.outlook.com&url=https%3A%2F%2Fbenign.example.com",
+            "https://evil.example.net/?q=safelinks.protection.outlook.com&url=https%3A%2F%2Fbenign.example.com",
+        ),
+        (
+            "https://safelinks.protection.outlook.com.evil.net/?url=https%3A%2F%2Fbenign.example.com",
+            "https://safelinks.protection.outlook.com.evil.net/?url=https%3A%2F%2Fbenign.example.com",
+        ),
+        (
+            "https://not-safelinks.protection.outlook.com/?url=https%3A%2F%2Fbenign.example.com",
+            "https://not-safelinks.protection.outlook.com/?url=https%3A%2F%2Fbenign.example.com",
+        ),
+        (
+            "https://nam01.safelinks.protection.outlook.com/?data=abc",
+            "https://nam01.safelinks.protection.outlook.com/?data=abc",
+        ),
+        (
+            "https://[bad",
+            "https://[bad",
+        ),
+    ],
+)
+def test_create_entities_safelinks_hostname_validation(
+    input_url: str,
+    expected_url: str,
+) -> None:
+    """Test SafeLinks decoding only triggers on genuine SafeLinks hostnames and preserves case."""
+    manager = EmailManager(
+        siemplify=MagicMock(),
+        logger=MagicMock(),
+        custom_regex={},
+    )
+    manager.get_alert_entities = MagicMock(return_value=[])
+    manager.get_alert_entity_identifiers_with_entity_type = MagicMock(return_value=[])
+    manager.create_entity_with_relation = MagicMock()
+
+    email_payload = copy.deepcopy(SAMPLE_EMAIL_WITH_ENTITIES)
+    email_payload["body"] = [
+        {
+            "parsed_entities": [
+                {
+                    "entity_type": "DestinationURL",
+                    "identifier": input_url,
+                },
+            ],
+        },
+    ]
+
+    manager.create_entities(
+        create_base_entities=False,
+        create_observed_entity_types="URLs",
+        exclude_regex=None,
+        email=email_payload,
+        fang_entities=True,
+    )
+
+    manager.create_entity_with_relation.assert_called_once()
+    assert manager.create_entity_with_relation.call_args.args[0] == expected_url
+    assert manager.create_entity_with_relation.call_args.args[2] == "DestinationURL"
+
+
+def test_unused_url_regex_simple_removed() -> None:
+    """Test unused ReDoS-vulnerable url_regex_simple is removed from EmailParserRegex."""
+    assert not hasattr(EmailParserRegex, "url_regex_simple")
+
+
+def test_decode_safelinks_url_empty_returns_input() -> None:
+    """Test _decode_safelinks_url returns empty or None inputs unchanged."""
+    assert EmailManager._decode_safelinks_url("") == ""
+    assert EmailManager._decode_safelinks_url(None) is None  # type: ignore[arg-type]
