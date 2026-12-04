@@ -190,7 +190,7 @@ def main(is_test_run: bool):
         param_name="Backfill Range (Days)"
     )
     auto_remediate = siemplify.extract_connector_param(
-        param_name="Auto Remediate", default_value="false"
+        param_name="Auto Remediate", default_value="true"
     )
 
     try:
