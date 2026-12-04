@@ -46,29 +46,84 @@ def test_build_incident_insight_key_value_labels() -> None:
             "severity": "HIGH",
             "verdict": "MALICIOUS",
             "investigationStatus": "NEW",
-            "incidentSummary": "summary stays on insight",
-            "incidentFindings": "findings text",
-            "recommendedActions": [{"name": "block"}],
+            "userStatus": "OPEN",
+            "incidentSummary": "summary stays on description only",
+            "incidentFindings": ["finding one", "finding two"],
+            "recommendedActions": [
+                {"name": "block", "description": "Block the sender"},
+            ],
             "typedAssets": [{"value": "host-1", "type": "hostname"}],
             "typedObservables": [{"value": "1.1.1.1", "type": "ip"}],
             "alertsCount": 312,
-            "alerts": [{"alertId": "a1", "name": "Phish", "createdAt": "2026-01-01T00:00:00Z"}],
+            "alerts": [
+                {
+                    "alertId": "a1",
+                    "name": "Phish",
+                    "createdAt": "2026-01-01T00:00:00Z",
+                }
+            ],
             "link": "https://vega.io/incidents/inc-1",
+            "comments": [{"text": "should not appear"}],
+            "labels": [{"name": "campaign"}],
         },
         signals_in_case=30,
+        alert_records=[{"id": "a1", "href": "https://vega.io/alerts/a1"}],
     )
     assert "<strong>Vega Incident ID: </strong>INC-1" in insight
     assert "<strong>Vega Verdict: </strong>MALICIOUS" in insight
-    assert "<strong>Vega Incident Severity: </strong>HIGH" in insight
     assert "<strong>Vega Signals: </strong>312 total, 30 in case" in insight
-    assert "<strong>Incident Findings: </strong>findings text" in insight
-    assert "<strong>Typed Assets: </strong>" in insight
-    assert "host-1" in insight
-    assert "<strong>Typed Observables: </strong>" in insight
-    assert "1.1.1.1" in insight
-    assert "<strong>Incident Summary: </strong>summary stays on insight" in insight
+    assert "<ol>" in insight
+    assert "<li>finding one</li>" in insight
+    assert "<li>finding two</li>" in insight
+    assert "<ul>" in insight
+    assert "<li>block — Block the sender</li>" in insight
+    assert "<th>Type</th><th>Value</th>" in insight
+    assert "<td>hostname</td><td>host-1</td>" in insight
+    assert "<td>ip</td><td>1.1.1.1</td>" in insight
+    assert "a1 — Phish" in insight
+    assert "https://vega.io/alerts/a1" in insight
+    assert "Vega Incident Link" not in insight
+    assert "Vega Incident Severity" not in insight
+    assert "Incident Summary" not in insight
+    assert "Comments" not in insight
+    assert "Labels" not in insight
+    assert "should not appear" not in insight
+    assert "campaign" not in insight
+    assert "Open in Vega:" in insight
     assert "https://vega.io/incidents/inc-1" in insight
     assert not insight.strip().startswith("{")
+
+
+def test_build_incident_insight_empty_shows_na() -> None:
+    insight = build_incident_insight(
+        {
+            "id": "inc-empty",
+            "incidentFindings": [],
+            "recommendedActions": [],
+            "typedAssets": {},
+            "typedObservables": "",
+            "alerts": [],
+        },
+        signals_in_case=0,
+    )
+    assert "<strong>Incident Findings: </strong>NA<br/>" in insight
+    assert "<strong>Recommended Actions: </strong>NA<br/>" in insight
+    assert "<strong>Typed Assets: </strong>NA<br/>" in insight
+    assert "<strong>Typed Observables: </strong>NA<br/>" in insight
+    assert "<strong>Top Signals: </strong>NA<br/>" in insight
+    assert "Labels" not in insight
+
+
+def test_build_incident_insight_skips_missing_signal_href() -> None:
+    insight = build_incident_insight(
+        {
+            "id": "inc-1",
+            "alerts": [{"alertId": "a1", "name": "Phish", "createdAt": "2026-01-01T00:00:00Z"}],
+        },
+        signals_in_case=1,
+    )
+    assert "a1 — Phish" in insight
+    assert "<a href=" not in insight.split("Top Signals:")[1].split("Typed Assets:")[0]
 
 
 def test_incident_ids_from_soar_alert_parses_json_props() -> None:

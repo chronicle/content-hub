@@ -12,6 +12,8 @@ if TYPE_CHECKING:
 from .constants import DEVICE_PRODUCT, VENDOR_NAME
 from .mapping import incident_alert_stubs, rank_signals, record_name
 
+_NA = "NA"
+
 
 def _insight_value(value: Any) -> str:
     if isinstance(value, (dict, list)):
@@ -19,6 +21,16 @@ def _insight_value(value: Any) -> str:
     else:
         text = str(value)
     return html.escape(text)
+
+
+def _is_empty(value: Any) -> bool:
+    return value in (None, "", [], {})
+
+
+def _display_or_na(value: Any) -> str:
+    if _is_empty(value):
+        return _NA
+    return _insight_value(value)
 
 
 def _ai_verdict_text(record: SingleJson) -> str:
@@ -35,15 +47,127 @@ def build_case_description(incident: SingleJson) -> str:
     return str(record.get("incidentSummary") or "").strip()
 
 
-def _top_signals(record: SingleJson, *, limit: int = 10) -> list[str]:
+def _as_string_list(value: Any) -> list[str]:
+    if isinstance(value, str):
+        text = value.strip()
+        return [text] if text else []
+    if not isinstance(value, list):
+        return []
+    rows: list[str] = []
+    for item in value:
+        text = str(item or "").strip()
+        if text:
+            rows.append(text)
+    return rows
+
+
+def _ordered_list_html(items: list[str]) -> str:
+    if not items:
+        return _NA
+    parts = ["<ol>"]
+    for item in items:
+        parts.append(f"<li>{html.escape(item)}</li>")
+    parts.append("</ol>")
+    return "".join(parts)
+
+
+def _findings_html(value: Any) -> str:
+    return _ordered_list_html(_as_string_list(value))
+
+
+def _recommended_actions_html(value: Any) -> str:
+    if _is_empty(value):
+        return _NA
+    if not isinstance(value, list):
+        return _NA
+    items: list[str] = []
+    for raw in value:
+        if not isinstance(raw, dict):
+            continue
+        name = str(raw.get("name") or "").strip()
+        description = str(raw.get("description") or "").strip()
+        if name and description:
+            text = f"{name} — {description}"
+        else:
+            text = name or description
+        if text:
+            items.append(text)
+    if not items:
+        return _NA
+    parts = ["<ul>"]
+    for item in items:
+        parts.append(f"<li>{html.escape(item)}</li>")
+    parts.append("</ul>")
+    return "".join(parts)
+
+
+def _type_value_table_html(value: Any) -> str:
+    if _is_empty(value) or not isinstance(value, list):
+        return _NA
+    rows: list[tuple[str, str]] = []
+    for raw in value:
+        if not isinstance(raw, dict):
+            continue
+        type_ = str(raw.get("type") or "").strip()
+        val = str(raw.get("value") or "").strip()
+        if not type_ and not val:
+            continue
+        rows.append((type_ or _NA, val or _NA))
+    if not rows:
+        return _NA
+    parts = [
+        "<table border='1' cellpadding='4' cellspacing='0'>",
+        "<thead><tr><th>Type</th><th>Value</th></tr></thead>",
+        "<tbody>",
+    ]
+    for type_, val in rows:
+        parts.append(
+            f"<tr><td>{html.escape(type_)}</td><td>{html.escape(val)}</td></tr>"
+        )
+    parts.append("</tbody></table>")
+    return "".join(parts)
+
+
+def _alert_href_by_id(alert_records: list[SingleJson] | None) -> dict[str, str]:
+    """Map getAlerts ids → href (nested getIncidents stubs have no href)."""
+    out: dict[str, str] = {}
+    for row in alert_records or []:
+        if not isinstance(row, dict):
+            continue
+        href = str(row.get("href") or row.get("link") or "").strip()
+        if not href:
+            continue
+        for key in (row.get("id"), row.get("alertId"), row.get("vegaAlertId")):
+            text = str(key or "").strip()
+            if text and text not in out:
+                out[text] = href
+    return out
+
+
+def _top_signals_html(
+    record: SingleJson,
+    *,
+    alert_records: list[SingleJson] | None = None,
+    limit: int = 10,
+) -> str:
     stubs = [dict(item) for item in incident_alert_stubs(record) if isinstance(item, dict)]
     ranked = rank_signals(stubs, limit) if stubs else []
-    rows: list[str] = []
+    if not ranked:
+        return _NA
+    href_by_id = _alert_href_by_id(alert_records)
+    parts = ["<ul>"]
     for item in ranked:
         alert_id = str(item.get("alertId") or item.get("id") or "").strip()
         name = record_name(item)
-        rows.append(f"{alert_id} — {name}" if alert_id else name)
-    return rows
+        label = f"{alert_id} — {name}" if alert_id else name
+        href = href_by_id.get(alert_id, "")
+        li = html.escape(label)
+        if href:
+            safe_href = html.escape(href, quote=True)
+            li = f"{li}<br/><a href='{safe_href}' target='_blank'>{html.escape(href)}</a>"
+        parts.append(f"<li>{li}</li>")
+    parts.append("</ul>")
+    return "".join(parts)
 
 
 def build_incident_insight(
@@ -51,6 +175,7 @@ def build_incident_insight(
     *,
     signals_in_case: int,
     total_signals: int | None = None,
+    alert_records: list[SingleJson] | None = None,
 ) -> str:
     """HTML key/value insight for a Vega incident case (rendered on case wall)."""
     record = incident if isinstance(incident, dict) else {}
@@ -67,33 +192,23 @@ def build_incident_insight(
     link = str(record.get("link") or record.get("href") or "").strip()
     # shortcut: Vega API exposes one verdict; map it as AI Verdict until analyst verdict exists
     ai_verdict = _ai_verdict_text(record)
-    rows: list[tuple[str, Any]] = [
-        ("Vega Incident ID", incident_id),
-        ("Vega Incident Link", link),
-        ("Vega Verdict", ai_verdict),
-        ("Vega Incident Severity", record.get("severity")),
-        ("Vega Investigation Status", record.get("investigationStatus")),
-        ("Vega User Status", record.get("userStatus")),
-        ("Vega Signals", f"{total} total, {in_case} in case"),
-        ("Incident Summary", record.get("incidentSummary")),
-        ("Incident Findings", record.get("incidentFindings")),
-        ("Recommended Actions", record.get("recommendedActions")),
-        ("Top Signals", _top_signals(record)),
-        ("Typed Assets", record.get("typedAssets")),
-        ("Typed Observables", record.get("typedObservables")),
-        ("Comments", record.get("comments")),
-        ("Labels", record.get("labels")),
-    ]
 
-    body_parts: list[str] = []
-    for key, value in rows:
-        if value in (None, "", [], {}):
-            continue
-        body_parts.append(f"<strong>{html.escape(key)}: </strong>{_insight_value(value)}<br/>")
+    body_parts: list[str] = [
+        f"<strong>Vega Incident ID: </strong>{_display_or_na(incident_id)}<br/>",
+        f"<strong>Vega Verdict: </strong>{_display_or_na(ai_verdict)}<br/>",
+        f"<strong>Vega Investigation Status: </strong>{_display_or_na(record.get('investigationStatus'))}<br/>",
+        f"<strong>Vega User Status: </strong>{_display_or_na(record.get('userStatus'))}<br/>",
+        f"<strong>Vega Signals: </strong>{html.escape(f'{total} total, {in_case} in case')}<br/>",
+        f"<strong>Incident Findings: </strong>{_findings_html(record.get('incidentFindings'))}<br/>",
+        f"<strong>Recommended Actions: </strong>{_recommended_actions_html(record.get('recommendedActions'))}<br/>",
+        f"<strong>Top Signals: </strong>{_top_signals_html(record, alert_records=alert_records)}<br/>",
+        f"<strong>Typed Assets: </strong>{_type_value_table_html(record.get('typedAssets'))}<br/>",
+        f"<strong>Typed Observables: </strong>{_type_value_table_html(record.get('typedObservables'))}<br/>",
+    ]
     if link:
         safe_link = html.escape(link, quote=True)
         body_parts.append(f"<p>Open in Vega: <a href='{safe_link}' target='_blank'>{html.escape(link)}</a></p>")
-    return f"<p>{''.join(body_parts)}</p>"
+    return f"<div>{''.join(body_parts)}</div>"
 
 
 def extract_incident_id_from_ticket(ticket_id: str) -> str:

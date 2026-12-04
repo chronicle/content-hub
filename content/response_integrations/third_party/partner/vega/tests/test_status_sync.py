@@ -16,6 +16,7 @@ from core.status_sync import (
     normalize_vega_user_status,
     parse_vega_close_reason_mapping,
     secops_status_to_vega_user_status,
+    should_suppress_vega_to_secops_close,
     status_sync_direction,
     vega_user_status_means_closed,
     vega_user_status_means_open,
@@ -58,6 +59,11 @@ def test_status_sync_skips_lookback_and_checkbox_off() -> None:
         )
         is None
     )
+
+
+def test_suppress_vega_to_secops_close_echo() -> None:
+    assert should_suppress_vega_to_secops_close(closed_from_secops=True) is True
+    assert should_suppress_vega_to_secops_close(closed_from_secops=False) is False
 
 
 def test_map_secops_close_reason_to_vega() -> None:

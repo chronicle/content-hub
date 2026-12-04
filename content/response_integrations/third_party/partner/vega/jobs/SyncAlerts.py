@@ -60,6 +60,7 @@ from ..core.status_sync import (
     normalize_vega_user_status,
     parse_vega_close_reason_mapping,
     secops_status_to_vega_user_status,
+    should_suppress_vega_to_secops_close,
     status_sync_direction,
     vega_user_status_means_closed,
     vega_user_status_means_open,
@@ -630,7 +631,7 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
         except (TypeError, ValueError):
             total_signals = signals_in_case
         self._sync_case_description(job_case, incident)
-        self._sync_case_insight(job_case, incident, signals_in_case, total_signals)
+        self._sync_case_insight(job_case, incident, signals_in_case, total_signals, alert_records)
         self._sync_vega_label_tags(job_case, incident, alert_records)
 
     def _case_tag_names(self, job_case: JobCase) -> list[str]:
@@ -763,11 +764,13 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
         incident: SingleJson,
         signals_in_case: int,
         total_signals: int,
+        alert_records: list[SingleJson] | None = None,
     ) -> None:
         insight = build_incident_insight(
             incident,
             signals_in_case=signals_in_case,
             total_signals=total_signals,
+            alert_records=alert_records,
         )
         case_id = int(job_case.case_detail.id_)
         alerts = list(job_case.case_detail.alerts or [])
@@ -1062,6 +1065,12 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
         except Exception as exc:
             self.logger.warn(f"Unable to mark case {case_id} {label} as seeded: {exc}")
 
+    def _clear_case_context_flag(self, case_id: int | str, key: str, *, label: str) -> None:
+        try:
+            self._set_case_context_property(str(case_id), key, "0")
+        except Exception as exc:
+            self.logger.warn(f"Unable to clear case {case_id} {label} flag: {exc}")
+
     def _is_case_priority_seeded(self, case_id: int | str) -> bool:
         return self._is_case_context_flag(case_id, constants.CASE_PRIORITY_SEEDED_CONTEXT_KEY)
 
@@ -1073,6 +1082,23 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
 
     def _mark_case_assignee_seeded(self, case_id: int | str) -> None:
         self._mark_case_context_flag(case_id, constants.CASE_ASSIGNEE_SEEDED_CONTEXT_KEY, label="assignee")
+
+    def _is_case_status_closed_from_secops(self, case_id: int | str) -> bool:
+        return self._is_case_context_flag(case_id, constants.CASE_STATUS_CLOSED_FROM_SECOPS_CONTEXT_KEY)
+
+    def _mark_case_status_closed_from_secops(self, case_id: int | str) -> None:
+        self._mark_case_context_flag(
+            case_id,
+            constants.CASE_STATUS_CLOSED_FROM_SECOPS_CONTEXT_KEY,
+            label="status closed-from-SecOps",
+        )
+
+    def _clear_case_status_closed_from_secops(self, case_id: int | str) -> None:
+        self._clear_case_context_flag(
+            case_id,
+            constants.CASE_STATUS_CLOSED_FROM_SECOPS_CONTEXT_KEY,
+            label="status closed-from-SecOps",
+        )
 
     def _reopen_case_in_secops(self, case_id: int | str) -> None:
         # Legacy bulk reopen requires casesIds + reopenComment (bare [id] → 400).
@@ -1173,6 +1199,14 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
         if direction == constants.SEVERITY_SYNC_TO_SECOPS:
             try:
                 if vega_closed and not secops_closed:
+                    if should_suppress_vega_to_secops_close(
+                        closed_from_secops=self._is_case_status_closed_from_secops(case_id)
+                    ):
+                        self.logger.info(
+                            f"Skipping Vega→SecOps close for case {case_id}: "
+                            "SecOps already pushed this resolve to Vega."
+                        )
+                        return
                     reason, _root = self._close_case_from_vega(job_case, incident)
                     self.logger.info(
                         f"Closed SecOps case {case_id} from Vega incident {incident_id} "
@@ -1180,6 +1214,7 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
                     )
                 elif not vega_closed and secops_closed:
                     self._reopen_case_in_secops(case_id)
+                    self._clear_case_status_closed_from_secops(case_id)
                     self.logger.info(
                         f"Reopened SecOps case {case_id} from Vega incident "
                         f"{incident_id} userStatus {user_status}."
@@ -1215,6 +1250,10 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
                 payload["comment"] = constants.STATUS_REOPEN_COMMENT_SECOPS
             try:
                 self.manager.update_incidents(payload)
+                if secops_closed:
+                    self._mark_case_status_closed_from_secops(case_id)
+                else:
+                    self._clear_case_status_closed_from_secops(case_id)
                 verdict_note = ""
                 if isinstance(payload.get("verdict"), dict):
                     verdict_note = f" verdict={payload['verdict'].get('value')}"

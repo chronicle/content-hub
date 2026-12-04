@@ -106,6 +106,7 @@ def test_graphql_queries_request_label_name_and_color_only() -> None:
     assert "alerts { alertId name createdAt }" in GET_INCIDENTS_QUERY
     assert "alerts { alertId vegaAlertId" not in GET_INCIDENTS_QUERY
     assert "alerts { alertId name createdAt labels" not in GET_INCIDENTS_QUERY
+    assert "alerts { alertId name createdAt href" not in GET_INCIDENTS_QUERY
     for query in (UPDATE_INCIDENTS_MUTATION, UPDATE_INCIDENTS_STATUS_MUTATION):
         assert "userStatus" in query
         assert "investigationStatus" in query

@@ -63,6 +63,8 @@ VEGA_AI_VERDICT_TAG_PREFIX = "Vega AI: "
 CASE_PRIORITY_SEEDED_CONTEXT_KEY = "vega_case_priority_seeded"
 CASE_ASSIGNEE_SEEDED_CONTEXT_KEY = "vega_case_assignee_seeded"
 CASE_COMMENTS_SEEDED_CONTEXT_KEY = "vega_case_comments_seeded"
+# Set when Sync Alerts pushes SecOps close → Vega RESOLVED; blocks echo close back.
+CASE_STATUS_CLOSED_FROM_SECOPS_CONTEXT_KEY = "vega_case_status_closed_from_secops"
 CASES_SYNC_LIMIT = 50
 # Soft cap for Sync Alerts time-window getIncidents(updatedFrom) discovery.
 VEGA_SYNC_RECENT_MAX = 1000
@@ -258,9 +260,9 @@ query GetAlerts(
 """.strip()
 
 # Incident list used by the Yes path. Nested `alerts` is IncidentAlertSummary
-# (alertId, name, createdAt only). Do not add `vegaAlertId` or `labels` there:
-# Vega rejects those fields and getIncidents returns no incidents at all.
-# Related-alert vegaAlertId and labels come from getAlerts, not this nested
+# (alertId, name, createdAt only). Do not add `vegaAlertId`, `labels`, or `href`
+# there: Vega rejects those fields and getIncidents returns no incidents at all.
+# Related-alert href / vegaAlertId / labels come from getAlerts, not this nested
 # selection.
 GET_INCIDENTS_QUERY = """
 query GetIncidents(

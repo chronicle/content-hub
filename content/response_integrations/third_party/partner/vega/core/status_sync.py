@@ -194,3 +194,8 @@ def status_sync_direction(
     if vega_fresh:
         return SEVERITY_SYNC_TO_SECOPS
     return None
+
+
+def should_suppress_vega_to_secops_close(*, closed_from_secops: bool) -> bool:
+    """Skip Vega→SecOps close when this resolve was pushed from SecOps."""
+    return bool(closed_from_secops)
