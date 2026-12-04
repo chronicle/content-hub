@@ -13,9 +13,18 @@
 # limitations under the License.
 
 from __future__ import annotations
-from .datamodels import User, Group, Host, Manager
+
+from typing import Any
+
+from .constants import (
+    GRAPH_GROUP_ODATA_TYPE,
+    GROUP_MEMBERS_FILTER_USER_DISPLAY_NAME,
+    GROUP_MEMBERS_FILTER_USER_MAIL_NAME,
+    GROUP_MEMBERS_FILTER_USER_PRINCIPAL_NAME,
+)
+from .datamodels import Group, Host, Manager, User
 from .exceptions import AzureADError
-from .constants import GROUP_MEMBERS_FILTER_USER_DISPLAY_NAME, GROUP_MEMBERS_FILTER_USER_MAIL_NAME, GROUP_MEMBERS_FILTER_USER_PRINCIPAL_NAME
+from .utils import filter_items
 
 
 class AzureADParser:
@@ -172,6 +181,44 @@ class AzureADParser:
             else:
                 list_of_groups.append(self.build_siemplify_group_object(group))
         return list_of_groups
+
+    def build_user_groups_membership_list(
+        self,
+        raw_data: dict[str, Any],
+        filter_value: str | None = None,
+        filter_logic: str | None = None,
+        filter_key: str | None = None,
+        only_security_enabled_groups: bool = False,
+    ) -> list[Group]:
+        """Build a filtered list of Group objects from a user's transitiveMemberOf page.
+
+        Args:
+            raw_data: Raw Graph API response dictionary containing a ``value`` list.
+            filter_value: Optional filter value applied against ``filter_key``.
+            filter_logic: Optional filter logic (``Equal`` or ``Contains``).
+            filter_key: Optional Group attribute name (``name`` or ``description``).
+            only_security_enabled_groups: If True, keep only groups with
+                ``securityEnabled`` set to True.
+
+        Returns:
+            list[Group]: Filtered Group objects for the page.
+        """
+        raw_items = raw_data.get("value") or []
+        groups = []
+        for item in raw_items:
+            odata_type = item.get("@odata.type")
+            if odata_type and odata_type != GRAPH_GROUP_ODATA_TYPE:
+                continue
+            if only_security_enabled_groups and not item.get("securityEnabled"):
+                continue
+            groups.append(self.build_siemplify_group_object(item))
+
+        return filter_items(
+            groups,
+            filter_key=filter_key,
+            filter_value=filter_value,
+            filter_logic=filter_logic,
+        )
 
     @staticmethod
     def check_is_user_member_of(raw_data):
