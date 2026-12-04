@@ -42,7 +42,7 @@ def get_max_hours_backwards_as_date(hours_backwards: int) -> str:
     return hours_backwards_time.strftime("%Y-%m-%d %H:%M:%S")
 
 
-def _is_ascii_hex_of_length(value: str, length: int) -> bool:
+def _is_ascii_hex_of_length(value: str | None, length: int) -> bool:
     """Check whether a value is an ASCII hexadecimal string of an exact length.
 
     Args:
@@ -54,10 +54,10 @@ def _is_ascii_hex_of_length(value: str, length: int) -> bool:
         hexadecimal characters, otherwise False.
 
     """
-    return bool(value) and len(value) == length and _ASCII_HEX_PATTERN.fullmatch(value) is not None
+    return value is not None and len(value) == length and _ASCII_HEX_PATTERN.fullmatch(value) is not None
 
 
-def is_valid_sh1(file_hash: str) -> bool:
+def is_valid_sh1(file_hash: str | None) -> bool:
     """
     Check if the given string is valid SH1 file hash
     :param file_hash: {str} String to check
@@ -66,7 +66,7 @@ def is_valid_sh1(file_hash: str) -> bool:
     return _is_ascii_hex_of_length(file_hash, SHA1_LENGTH)
 
 
-def is_valid_md5(file_hash: str) -> bool:
+def is_valid_md5(file_hash: str | None) -> bool:
     """
     Check if the given string is valid MD5 file hash
     :param file_hash: {str} String to check
