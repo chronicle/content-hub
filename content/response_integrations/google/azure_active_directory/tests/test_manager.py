@@ -13,17 +13,16 @@
 # limitations under the License.
 
 from __future__ import annotations
-from unittest.mock import Mock, MagicMock
-from urllib.parse import urljoin, quote
+
+from unittest.mock import MagicMock, Mock
+from urllib.parse import quote, urljoin
 
 import pytest
 import requests
-from azure_active_directory.core import datamodels
 from pytest_mock import MockerFixture
-
 from requests.exceptions import HTTPError
-from azure_active_directory.core.utils import is_valid_email
-from azure_active_directory.core.exceptions import AzureADNotFoundError, AzureADError
+
+from azure_active_directory.core import datamodels
 from azure_active_directory.core.AzureADManager import AzureADManager
 from azure_active_directory.core.constants import (
     CONSISTENCY_LEVEL_HEADER,
@@ -33,8 +32,9 @@ from azure_active_directory.core.constants import (
     MAX_PAGE_SIZE,
     USER_GROUPS_SUMMARY_SELECT_FIELDS,
 )
+from azure_active_directory.core.exceptions import AzureADError, AzureADNotFoundError
+from azure_active_directory.core.utils import is_valid_email
 from azure_active_directory.tests.conftest import CONFIG
-
 
 CUSTOM_LOGIN_ROOT: str = CONFIG["Login API Root"].rstrip("/") + "/"
 CUSTOM_API_ROOT: str = CONFIG["API Root"].rstrip("/") + "/"

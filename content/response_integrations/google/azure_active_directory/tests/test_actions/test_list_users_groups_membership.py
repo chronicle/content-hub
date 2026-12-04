@@ -13,20 +13,19 @@
 # limitations under the License.
 
 from __future__ import annotations
+
 from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
-from soar_sdk.SiemplifyDataModel import EntityTypes
 from soar_sdk.ScriptResult import (
     EXECUTION_STATE_COMPLETED,
     EXECUTION_STATE_FAILED,
     EXECUTION_STATE_TIMEDOUT,
 )
+from soar_sdk.SiemplifyDataModel import EntityTypes
 
-from azure_active_directory.actions.ListUsersGroupsMembership import (
-    main,
-)
+from azure_active_directory.actions.ListUsersGroupsMembership import main
 from azure_active_directory.tests.conftest import (
     LegacyActionOutput,
     LegacyJsonResults,

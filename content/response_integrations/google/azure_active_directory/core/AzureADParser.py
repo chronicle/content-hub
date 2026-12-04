@@ -16,14 +16,14 @@ from __future__ import annotations
 
 from typing import Any
 
-from .datamodels import User, Group, Host, Manager
-from .exceptions import AzureADError
 from .constants import (
     GRAPH_GROUP_ODATA_TYPE,
     GROUP_MEMBERS_FILTER_USER_DISPLAY_NAME,
     GROUP_MEMBERS_FILTER_USER_MAIL_NAME,
     GROUP_MEMBERS_FILTER_USER_PRINCIPAL_NAME,
 )
+from .datamodels import Group, Host, Manager, User
+from .exceptions import AzureADError
 from .utils import filter_items
 
 

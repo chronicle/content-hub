@@ -13,14 +13,15 @@
 # limitations under the License.
 
 from __future__ import annotations
-from typing import Union
-import requests
-from urllib.parse import urljoin
+
 from copy import deepcopy
+from typing import Union
+from urllib.parse import urljoin
+
+import requests
+
 from . import datamodels
 from .AzureADParser import AzureADParser
-from .exceptions import AzureADError, AzureADNotFoundError, AzurePasswordComplexityError
-from .utils import sanitize_odata_filter_value
 from .constants import (
     ALL_FIELDS_IDENTIFIER,
     CONSISTENCY_LEVEL_HEADER,
@@ -37,7 +38,8 @@ from .constants import (
     SELECT_ONE_FILTER_KEY,
     USER_GROUPS_SUMMARY_SELECT_FIELDS,
 )
-
+from .exceptions import AzureADError, AzureADNotFoundError, AzurePasswordComplexityError
+from .utils import sanitize_odata_filter_value
 
 DEFAULT_ORDER_BY = "ASC"
 DEFAULT_ORDER_BY_FIELD = "displayName"

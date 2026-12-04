@@ -13,25 +13,36 @@
 # limitations under the License.
 
 from __future__ import annotations
+
+from soar_sdk.ScriptResult import (
+    EXECUTION_STATE_COMPLETED,
+    EXECUTION_STATE_FAILED,
+    EXECUTION_STATE_TIMEDOUT,
+)
 from soar_sdk.SiemplifyAction import SiemplifyAction
+from soar_sdk.SiemplifyDataModel import EntityTypes
 from soar_sdk.SiemplifyUtils import (
     convert_dict_to_json_result_dict,
     convert_unixtime_to_datetime,
     output_handler,
     unix_now,
 )
-from ..core.AzureADManager import AzureADManager
-from soar_sdk.ScriptResult import (
-    EXECUTION_STATE_COMPLETED,
-    EXECUTION_STATE_FAILED,
-    EXECUTION_STATE_TIMEDOUT,
-)
-from TIPCommon.extraction import extract_configuration_param, extract_action_param
+from TIPCommon.extraction import extract_action_param, extract_configuration_param
 from TIPCommon.transformation import construct_csv
-from ..core.constants import FILTER_LOGIC_CONTAINS, FILTER_LOGIC_EQUALS, SELECT_ONE_FILTER_KEY, INTEGRATION_NAME, INTEGRATION_DISPLAY_NAME, LIST_USERS_GROUPS_MEMBERSHIPS_SCRIPT_NAME, GROUP_FILTER_KEYS_MAPPING, DEFAULT_API_ROOT, DEFAULT_LOGIN_API_ROOT
-from ..core.utils import convert_comma_separated_to_list
-from soar_sdk.SiemplifyDataModel import EntityTypes
 
+from ..core.AzureADManager import AzureADManager
+from ..core.constants import (
+    DEFAULT_API_ROOT,
+    DEFAULT_LOGIN_API_ROOT,
+    FILTER_LOGIC_CONTAINS,
+    FILTER_LOGIC_EQUALS,
+    GROUP_FILTER_KEYS_MAPPING,
+    INTEGRATION_DISPLAY_NAME,
+    INTEGRATION_NAME,
+    LIST_USERS_GROUPS_MEMBERSHIPS_SCRIPT_NAME,
+    SELECT_ONE_FILTER_KEY,
+)
+from ..core.utils import convert_comma_separated_to_list
 
 SUPPORTED_ENTITY_TYPES = [EntityTypes.USER]
 
