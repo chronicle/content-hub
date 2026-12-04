@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import io
 import os
@@ -72,6 +73,102 @@ COMMON_PATHS: list[str] = [
     "/sbin",
     "/opt/bin",
 ]
+
+
+def get_7z_cli_binary() -> str:
+    """Find the path to the 7z, 7za or 7zr CLI binary.
+
+    Returns:
+        The path/name of the available binary.
+
+    Raises:
+        RuntimeError: If no binary is found.
+    """
+    with contextlib.suppress(OSError, RuntimeError):
+        py7zz_bin: str | None = find_7z_binary()
+        if py7zz_bin and os.path.isfile(py7zz_bin) and os.access(py7zz_bin, os.X_OK):
+            return py7zz_bin
+
+    for bin_name in BINARY_NAMES:
+        path: str | None = shutil.which(bin_name)
+        if path:
+            return path
+
+        for folder in COMMON_PATHS:
+            full_path: str = os.path.join(folder, bin_name)
+            if os.path.isfile(full_path) and os.access(full_path, os.X_OK):
+                return full_path
+
+    raise RuntimeError("No 7z, 7za or 7zr binary found, and py7zr could not extract the archive.")
+
+
+def build_7z_cmd(
+    cli_binary: str,
+    temp_archive: str,
+    extracted_dir: str,
+    passwd: str | None,
+) -> list[str]:
+    """Construct the 7z CLI extraction command.
+
+    Args:
+        cli_binary: The name of the binary.
+        temp_archive: Path to temporary archive file.
+        extracted_dir: Path to directory to extract to.
+        passwd: Password candidate.
+
+    Returns:
+        Constructed command list.
+    """
+    cmd: list[str] = [
+        cli_binary,
+        "x",
+        temp_archive,
+        f"-o{extracted_dir}",
+        "-y",
+    ]
+    if passwd:
+        cmd.append(f"-p{passwd}")
+    else:
+        cmd.append("-p-")
+
+    return cmd
+
+
+def extract_zip_with_7z(
+    archive_path: str,
+    output_dir: str,
+    password: str | None = None,
+) -> None:
+    """Extract a ZIP archive file to a directory using the 7z CLI binary.
+
+    Args:
+        archive_path: Path to the ZIP archive file.
+        output_dir: Directory to extract to.
+        password: Password of the archive, if it is encrypted.
+
+    Raises:
+        RuntimeError: If no CLI binary is found or extraction fails.
+    """
+    # 7z replaces "*" in the output directory with the archive name, so
+    # the output directory is passed as the working directory.
+    cmd: list[str] = build_7z_cmd(
+        get_7z_cli_binary(),
+        os.path.abspath(archive_path),
+        ".",
+        password,
+    )
+    # Read the file as a ZIP archive only, and do not treat "*" and "?" in
+    # the archive path as wildcards.
+    cmd += ["-tzip", "-spd"]
+    res: subprocess.CompletedProcess[bytes] = subprocess.run(
+        cmd,
+        cwd=output_dir,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    if res.returncode != 0:
+        raise RuntimeError("Failed to extract ZIP archive with 7z. Wrong password or unsupported archive.")
 
 
 class AttachmentsManager:
@@ -657,8 +754,7 @@ class AttachmentsManager:
             "archive."
         )
 
-    @staticmethod
-    def _get_7z_cli_binary() -> str:
+    def _get_7z_cli_binary(self) -> str:
         """Find the path to the 7z, 7za or 7zr CLI binary.
 
         Returns:
@@ -667,27 +763,7 @@ class AttachmentsManager:
         Raises:
             RuntimeError: If no binary is found.
         """
-        try:
-            py7zz_bin: str | None = find_7z_binary()
-            if py7zz_bin and os.path.isfile(py7zz_bin) and os.access(py7zz_bin, os.X_OK):
-                return py7zz_bin
-        except Exception:
-            pass
-
-        for bin_name in BINARY_NAMES:
-            path: str | None = shutil.which(bin_name)
-            if path:
-                return path
-
-            for folder in COMMON_PATHS:
-                full_path: str = os.path.join(folder, bin_name)
-                if os.path.isfile(full_path) and os.access(full_path, os.X_OK):
-                    return full_path
-
-        raise RuntimeError(
-            "No 7z, 7za or 7zr binary found, and py7zr could not extract "
-            "the archive."
-        )
+        return get_7z_cli_binary()
 
     def _try_cli_extract(
         self,
@@ -729,8 +805,8 @@ class AttachmentsManager:
 
             return self._read_cli_extracted_files(str(extracted_dir), zip_filename)
 
-    @staticmethod
     def _build_7z_cmd(
+        self,
         cli_binary: str,
         temp_archive: str,
         extracted_dir: str,
@@ -747,57 +823,7 @@ class AttachmentsManager:
         Returns:
             Constructed command list.
         """
-        cmd: list[str] = [
-            cli_binary,
-            "x",
-            temp_archive,
-            f"-o{extracted_dir}",
-            "-y",
-        ]
-        if passwd:
-            cmd.append(f"-p{passwd}")
-        else:
-            cmd.append("-p-")
-        return cmd
-
-    @staticmethod
-    def extract_zip_with_7z(
-        archive_path: str,
-        output_dir: str,
-        password: str | None = None,
-    ) -> None:
-        """Extract a ZIP archive file to a directory using the 7z CLI binary.
-
-        Args:
-            archive_path: Path to the ZIP archive file.
-            output_dir: Directory to extract to.
-            password: Password of the archive, if it is encrypted.
-
-        Raises:
-            RuntimeError: If no CLI binary is found or extraction fails.
-        """
-        # 7z replaces "*" in the output directory with the archive name, so
-        # the output directory is passed as the working directory.
-        cmd: list[str] = AttachmentsManager._build_7z_cmd(
-            AttachmentsManager._get_7z_cli_binary(),
-            os.path.abspath(archive_path),
-            ".",
-            password,
-        )
-        # Read the file as a ZIP archive only, and do not treat "*" and "?" in
-        # the archive path as wildcards.
-        cmd += ["-tzip", "-spd"]
-        res: subprocess.CompletedProcess[bytes] = subprocess.run(
-            cmd,
-            cwd=output_dir,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        if res.returncode != 0:
-            raise RuntimeError(
-                "Failed to extract ZIP archive with 7z. Wrong password or "
-                "unsupported archive."
-            )
+        return build_7z_cmd(cli_binary, temp_archive, extracted_dir, passwd)
 
     def _read_cli_extracted_files(
         self,

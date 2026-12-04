@@ -20,6 +20,7 @@ import os
 import pathlib
 import subprocess
 import tarfile
+import tempfile
 import zipfile
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
@@ -28,12 +29,11 @@ from unittest.mock import MagicMock, PropertyMock
 import pytest
 from integration_testing.common import use_live_api
 from integration_testing.platform.input_context import get_mock_input_context
-from py7zz.core import find_7z_binary
 from SiemplifyBase import SiemplifyBase
 from soar_sdk.SiemplifyAction import SiemplifyAction
 from TIPCommon.base.utils import CreateSession
 
-from file_utilities.core.AttachmentsManager import ExecutionScope
+from file_utilities.core.AttachmentsManager import ExecutionScope, get_7z_cli_binary
 from file_utilities.tests.common import MOCK_CASE_IDENTIFIER
 from file_utilities.tests.core.product import FileUtilitiesProduct
 from file_utilities.tests.core.session import FileUtilitiesMockSession
@@ -217,27 +217,29 @@ def encrypted_zip_factory() -> Callable[..., pathlib.Path]:
         encryption: str = "AES256",
         compression: str = "Deflate",
     ) -> pathlib.Path:
-        source_dir = archive_path.with_suffix(".src")
-        for name, content in members.items():
-            member_path = source_dir / name
-            member_path.parent.mkdir(parents=True, exist_ok=True)
-            member_path.write_bytes(content)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            source_dir = pathlib.Path(temp_dir)
+            for name, content in members.items():
+                member_path = source_dir / name
+                member_path.parent.mkdir(parents=True, exist_ok=True)
+                member_path.write_bytes(content)
 
-        subprocess.run(
-            [
-                find_7z_binary(),
-                "a",
-                "-tzip",
-                f"-mem={encryption}",
-                f"-mm={compression}",
-                f"-p{password}",
-                str(archive_path),
-                ".",
-            ],
-            cwd=source_dir,
-            check=True,
-            capture_output=True,
-        )
+            subprocess.run(
+                [
+                    get_7z_cli_binary(),
+                    "a",
+                    "-tzip",
+                    f"-mem={encryption}",
+                    f"-mm={compression}",
+                    f"-p{password}",
+                    str(archive_path),
+                    ".",
+                ],
+                cwd=source_dir,
+                check=True,
+                capture_output=True,
+            )
+
         return archive_path
 
     return _create_zip
