@@ -259,11 +259,15 @@ def _compute_deadline(python_timeout: Any) -> float:
 def _run_test_connection(siemplify: SiemplifyConnectorExecution, params: dict[str, Any]) -> tuple[list[Any], str]:
     """Ping Vega, preview matching records, and return sample AlertInfo packages."""
     _validate_params(params)
-    _manager, pipeline, max_events = _build_manager_and_pipeline(siemplify, params)
+    _manager, pipeline, _max_events = _build_manager_and_pipeline(siemplify, params)
     _manager.test_connection()
     preview = pipeline.preview()
-    alerts = create_alerts(preview.get("records") or [], siemplify, None, max_events_in_alert=max_events)
-    summary = format_test_connection_summary(incident_count=preview.get("incident_count") or 0)
+    # Test UI: keep packages light so up to TEST_RUN_MAX_FETCH samples return.
+    alerts = create_alerts(preview.get("records") or [], siemplify, None, max_events_in_alert=0)
+    summary = format_test_connection_summary(
+        incident_count=preview.get("incident_count") or 0,
+        sample_count=len(alerts),
+    )
     return alerts, summary
 
 

@@ -217,7 +217,7 @@ def incident_grouping_id(incident_id: str, related: bool = False, batch: int | N
 
 def signal_ticket_id(incident_id: str, alert_id: str) -> str:
     """display_id / ticket_id for a signal in an incident case."""
-    return f"{VENDOR_NAME}:incident:{incident_id}:signal:{alert_id}:test 001"
+    return f"{VENDOR_NAME}:incident:{incident_id}:signal:{alert_id}:test 009"
 
 
 def signal_rule_generator(rank: int, signal_name: str) -> str:
@@ -268,7 +268,12 @@ def _enum_token(value: Any) -> str:
 
 
 def signal_matches_alert_filters(record: SingleJson, filters: dict | None) -> bool:
-    """True when the signal passes connector alert filters (None dimension = all)."""
+    """True when the signal passes connector alert filters (None dimension = all).
+
+    Blank status/verdict/severity (nested incident stubs) are not hard-dropped:
+    default Alert Verdicts omit BENIGN, so empty stub fields used to wipe test
+    samples even when getAlerts metadata was never merged.
+    """
     if not isinstance(record, dict):
         return False
     if not filters:
@@ -281,8 +286,11 @@ def signal_matches_alert_filters(record: SingleJson, filters: dict | None) -> bo
         allowed = filters.get(filter_key)
         if allowed is None:
             continue
+        raw = record.get(field)
+        if raw in (None, ""):
+            continue
         allowed_set = {_enum_token(item) for item in allowed}
-        if _enum_token(record.get(field)) not in allowed_set:
+        if _enum_token(raw) not in allowed_set:
             return False
     return True
 

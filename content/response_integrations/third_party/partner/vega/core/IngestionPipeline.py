@@ -38,6 +38,7 @@ from .mapping import (
     incident_alert_stubs,
     incident_case_title,
     incident_grouping_id,
+    index_alert_records,
     is_graphql_alert_id,
     rank_signals,
     record_alert_ids,
@@ -641,7 +642,12 @@ class IngestionPipeline(CaseEmissionMixin, RelatedBackfillMixin):
             if not identifier:
                 continue
             incident = self._attach_vega_alerts(incident, window)
-            related = self._resolve_related_alerts(incident, {})
+            # Reuse getAlerts rows already loaded into vega_alerts (empty {}
+            # left only stubs, which default verdict filters wiped to 0 samples).
+            related_index = index_alert_records(
+                [item for item in (incident.get("vega_alerts") or []) if isinstance(item, dict)]
+            )
+            related = self._resolve_related_alerts(incident, related_index)
             selected = rank_signals(related, self.max_alerts_in_case, filters=self.alert_filters)
             total = max(int(incident.get("alertsCount") or 0), len(related))
             for rank, alert in enumerate(selected, start=1):

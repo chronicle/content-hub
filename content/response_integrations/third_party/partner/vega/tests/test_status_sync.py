@@ -4,12 +4,17 @@ from core.constants import (
     COMMENT_PREFIX_SECOPS,
     SEVERITY_SYNC_TO_SECOPS,
     SEVERITY_SYNC_TO_VEGA,
+    STATUS_CLOSE_ROOT_CAUSE,
+    STATUS_CLOSE_ROOT_CAUSE_INCONCLUSIVE,
+    STATUS_CLOSE_ROOT_CAUSE_UNKNOWN,
     SYNC_RESOLVED_STATUS,
 )
 from core.status_sync import (
     format_secops_closure_for_vega,
     map_secops_close_reason_to_vega,
+    map_vega_verdict_to_secops_close,
     normalize_vega_user_status,
+    parse_vega_close_reason_mapping,
     secops_status_to_vega_user_status,
     status_sync_direction,
     vega_user_status_means_closed,
@@ -64,6 +69,10 @@ def test_map_secops_close_reason_to_vega() -> None:
         "BENIGN",
         "False positive, benign",
     )
+    assert map_secops_close_reason_to_vega("NotMalicious") == (
+        "BENIGN",
+        "False positive, benign",
+    )
     assert map_secops_close_reason_to_vega("Maintenance") == (
         "BENIGN",
         "False positive, benign",
@@ -74,6 +83,57 @@ def test_map_secops_close_reason_to_vega() -> None:
     )
     assert map_secops_close_reason_to_vega("Other") is None
     assert map_secops_close_reason_to_vega("") is None
+
+
+def test_map_vega_verdict_to_secops_close_defaults() -> None:
+    assert map_vega_verdict_to_secops_close("MALICIOUS") == (
+        "Malicious",
+        STATUS_CLOSE_ROOT_CAUSE_UNKNOWN,
+    )
+    assert map_vega_verdict_to_secops_close("BENIGN") == (
+        "NotMalicious",
+        STATUS_CLOSE_ROOT_CAUSE_UNKNOWN,
+    )
+    assert map_vega_verdict_to_secops_close("SUSPICIOUS") == (
+        "Inconclusive",
+        STATUS_CLOSE_ROOT_CAUSE_INCONCLUSIVE,
+    )
+    assert map_vega_verdict_to_secops_close("") == (
+        "Inconclusive",
+        STATUS_CLOSE_ROOT_CAUSE_INCONCLUSIVE,
+    )
+    # Spaced label from job JSON still closes as NotMalicious + Unknown.
+    assert map_vega_verdict_to_secops_close(
+        "BENIGN",
+        {"BENIGN": "Not Malicious", "*": "Inconclusive"},
+    ) == ("NotMalicious", STATUS_CLOSE_ROOT_CAUSE_UNKNOWN)
+    assert map_vega_verdict_to_secops_close("bogus", {"BOGUS": "Nope", "*": "Malicious"}) == (
+        "Inconclusive",
+        STATUS_CLOSE_ROOT_CAUSE_INCONCLUSIVE,
+    )
+
+
+def test_parse_vega_close_reason_mapping() -> None:
+    ok, err = parse_vega_close_reason_mapping(
+        '{"MALICIOUS":"Malicious","BENIGN":"NotMalicious","*":"Inconclusive"}'
+    )
+    assert err is None
+    assert ok["MALICIOUS"] == "Malicious"
+    assert ok["*"] == "Inconclusive"
+
+    fallback, bad = parse_vega_close_reason_mapping("{not json")
+    assert bad is not None
+    assert fallback["BENIGN"] == "NotMalicious"
+    assert fallback["*"] == "Inconclusive"
+
+    custom, custom_err = parse_vega_close_reason_mapping('{"SUSPICIOUS":"Maintenance"}')
+    assert custom_err is None
+    assert custom["SUSPICIOUS"] == "Maintenance"
+    assert custom["*"] == "Inconclusive"
+    assert map_vega_verdict_to_secops_close("SUSPICIOUS", custom) == (
+        "Maintenance",
+        STATUS_CLOSE_ROOT_CAUSE,
+    )
 
 
 def test_format_secops_closure_for_vega() -> None:

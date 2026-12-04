@@ -246,6 +246,17 @@ def test_preview_returns_signal_samples() -> None:
     assert all(kind == ENTITY_TYPE_ALERT for kind, _ in preview["records"])
 
 
+def test_preview_samples_survive_default_verdict_filter() -> None:
+    """YAML Alert Verdicts omit BENIGN; blank stub/full verdict must not wipe samples."""
+    manager = _sample_manager()
+    preview = _pipeline(
+        manager,
+        alert_verdicts="MALICIOUS,SUSPICIOUS,INCONCLUSIVE,NA",
+    ).preview(sample_limit=5)
+    assert len(preview["records"]) == 3
+    assert all(kind == ENTITY_TYPE_ALERT for kind, _ in preview["records"])
+
+
 def test_checkpoint_skips_already_packaged_incident() -> None:
     manager = _sample_manager()
     pipeline = _pipeline(manager)

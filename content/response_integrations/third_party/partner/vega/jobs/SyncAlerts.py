@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any
 
+from SiemplifyUtils import unix_now
 from TIPCommon.base.job.base_sync_job import BaseSyncJob
 from TIPCommon.base.job.job_case import JobCase
 from TIPCommon.rest.soar_api import (
@@ -55,7 +56,9 @@ from ..core.severity_sync import (
 from ..core.status_sync import (
     format_secops_closure_for_vega,
     map_secops_close_reason_to_vega,
+    map_vega_verdict_to_secops_close,
     normalize_vega_user_status,
+    parse_vega_close_reason_mapping,
     secops_status_to_vega_user_status,
     status_sync_direction,
     vega_user_status_means_closed,
@@ -135,6 +138,7 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
         self._vega_incident_by_id: dict[str, SingleJson] = {}
         self._vega_alert_by_id: dict[str, SingleJson] = {}
         self._case_vega_cache: dict[str, SingleJson] = {}
+        self._vega_close_reason_mapping: dict[str, str] | None = None
 
     def _init_api_clients(self) -> None:
         self.manager = VegaManager(
@@ -146,6 +150,25 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
             ),
             logger_instance=self.logger,
         )
+
+    def get_last_run_time(self) -> int:
+        """Resolve the sync window start from Max Hours Backwards.
+
+        tipcommon uses ``max(now - hours, watermark)``. With hours=0 that becomes
+        ``now``, so cases created between runs are skipped. Treat 0 as
+        incremental-from-watermark (first run seeds at now).
+        """
+        try:
+            hours = int(getattr(self.params, "max_hours_backwards", 0) or 0)
+        except (TypeError, ValueError):
+            hours = 0
+        if hours > 0:
+            return super().get_last_run_time()
+
+        last_ms = int(self._fetch_timestamp_by_unique_id(datetime_format=False) or 0)
+        result = last_ms if last_ms > 0 else int(unix_now())
+        self.logger.info(f"Last success time (Max Hours Backwards=0). Unix:{result}")
+        return result
 
     def _max_alerts_in_case(self) -> int:
         raw = getattr(self.params, "max_alerts_in_case", None)
@@ -1052,29 +1075,49 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
         self._mark_case_context_flag(case_id, constants.CASE_ASSIGNEE_SEEDED_CONTEXT_KEY, label="assignee")
 
     def _reopen_case_in_secops(self, case_id: int | str) -> None:
+        # Legacy bulk reopen requires casesIds + reopenComment (bare [id] → 400).
         url = f"{self.soar_job.API_ROOT}/external/v1/cases/ExecuteBulkReopenCase"
-        response = self.soar_job.session.post(url, json=[int(case_id)])
+        response = self.soar_job.session.post(
+            url,
+            json={
+                "casesIds": [int(case_id)],
+                "reopenComment": constants.STATUS_REOPEN_COMMENT_VEGA,
+            },
+        )
         response.raise_for_status()
-        try:
-            self.soar_job.add_comment(
-                case_id=int(case_id),
-                comment=constants.STATUS_REOPEN_COMMENT_VEGA,
-                alert_identifier=None,
-            )
-        except Exception as exc:
-            self.logger.warn(f"Reopened case {case_id} but could not add reopen comment: {exc}")
 
-    def _close_case_from_vega(self, job_case: JobCase) -> None:
+    def _get_vega_close_reason_mapping(self) -> dict[str, str]:
+        if self._vega_close_reason_mapping is not None:
+            return self._vega_close_reason_mapping
+        raw = getattr(self.params, constants.VEGA_CLOSE_REASON_MAPPING_PARAM_ATTR, None)
+        if raw is None:
+            raw = constants.DEFAULT_VEGA_CLOSE_REASON_MAPPING_JSON
+        mapping, err = parse_vega_close_reason_mapping(raw if isinstance(raw, str) else str(raw or ""))
+        if err:
+            self.logger.warn(f"Vega Close Reason Mapping {err}; using defaults.")
+        self._vega_close_reason_mapping = mapping
+        return mapping
+
+    def _close_case_from_vega(
+        self, job_case: JobCase, incident: SingleJson | None = None
+    ) -> tuple[str, str]:
+        """Close SecOps case from Vega; return ``(reason, root_cause)`` used."""
         case_id = job_case.case_detail.id_
         alerts = list(job_case.case_detail.alerts or [])
         alert_identifier = str(getattr(alerts[0], "identifier", None) or "") if alerts else None
+        verdict = str((incident or {}).get("verdict") or "").strip()
+        reason, root_cause = map_vega_verdict_to_secops_close(
+            verdict,
+            self._get_vega_close_reason_mapping(),
+        )
         self.soar_job.close_case(
-            root_cause=constants.STATUS_CLOSE_ROOT_CAUSE,
+            root_cause=root_cause,
             comment=constants.STATUS_CLOSE_COMMENT,
-            reason=constants.STATUS_CLOSE_REASON,
+            reason=reason,
             case_id=case_id,
             alert_identifier=alert_identifier,
         )
+        return reason, root_cause
 
     def _secops_closure_fields(self, job_case: JobCase) -> tuple[str, str, str]:
         """Return (reason, root_cause, close_comment) for a closed SecOps case."""
@@ -1117,7 +1160,7 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
         secops_closed = bool(job_case.case_detail.is_closed)
         case_id = int(job_case.case_detail.id_)
         direction = status_sync_direction(
-            bidirectional=True,
+            bidirectional=self._is_status_sync_enabled(),
             vega_closed=vega_closed,
             secops_closed=secops_closed,
             vega_updated_ms=record_updated_ms(incident),
@@ -1130,10 +1173,10 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
         if direction == constants.SEVERITY_SYNC_TO_SECOPS:
             try:
                 if vega_closed and not secops_closed:
-                    self._close_case_from_vega(job_case)
+                    reason, _root = self._close_case_from_vega(job_case, incident)
                     self.logger.info(
                         f"Closed SecOps case {case_id} from Vega incident {incident_id} "
-                        f"with comment {constants.STATUS_CLOSE_COMMENT!r}."
+                        f"reason={reason!r} comment={constants.STATUS_CLOSE_COMMENT!r}."
                     )
                 elif not vega_closed and secops_closed:
                     self._reopen_case_in_secops(case_id)

@@ -381,14 +381,25 @@ def format_connector_field_errors(errors: list[str]) -> str:
     return f"Cannot run the Vega Alerts and Incidents Connector because some fields are invalid:\n{bullets}"
 
 
-def format_test_connection_summary(incident_count: int) -> str:
-    """Clean test-connection output: success + matching incident count only."""
-    return "\n".join([
+def format_test_connection_summary(incident_count: int, sample_count: int = 0) -> str:
+    """Clean test-connection output: success, incident count, sample hint."""
+    lines = [
         "Successfully connected to Vega.",
         "",
         "What this connector currently sees:",
         f"- Vega incidents: {incident_count}",
-    ])
+    ]
+    if sample_count:
+        lines.extend([
+            "",
+            f"Showing {sample_count} sample alert(s) below. Nothing was ingested.",
+        ])
+    elif incident_count:
+        lines.extend([
+            "",
+            "No sample alerts to show (related signals missing or filtered out).",
+        ])
+    return "\n".join(lines)
 
 
 @dataclass(frozen=True)

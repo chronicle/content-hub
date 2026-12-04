@@ -28,7 +28,9 @@ parameters:
 -   name: Max Hours Backwards
     default_value: 24
     type: integer
-    description: Hours of case activity to consider on the first run. Default is 24.
+    description: 'Hours of case activity to consider on the first run. Use 0 to
+        sync only from the last job watermark (cases created/updated since the
+        previous run; first run seeds at now). Default is 24.'
     is_mandatory: true
 -   name: Max Alerts in Case
     default_value: '30'
@@ -71,9 +73,21 @@ parameters:
         (RESOLVED↔closed; OPEN/IN REVIEW/ON HOLD↔open) using newer-wins. SecOps
         close pushes reason/root cause/close comment to Vega, maps close reason to
         Vega verdict + verdictReasoning, then sets RESOLVED;
-        Vega RESOLVED closes the case with comment "Resolved in Vega"; either
-        side reopen updates the other. Only after the job watermark (first run:
-        Max Hours Backwards). Alert statuses are not synced.'
+        Vega RESOLVED closes the case using Vega Close Reason Mapping (verdict →
+        SecOps reason) with comment "Resolved in Vega"; either side reopen updates
+        the other. Only after the job watermark (first run: Max Hours Backwards).
+        Alert statuses are not synced.'
+    is_mandatory: false
+-   name: Vega Close Reason Mapping
+    default_value: '{"MALICIOUS":"Malicious","BENIGN":"NotMalicious","*":"Inconclusive"}'
+    type: string
+    description: 'JSON map of Vega incident verdict to SecOps close reason when
+        Status (Bidirectional) closes a case from Vega. "*" is the fallback.
+        Allowed reasons: Malicious, NotMalicious, Maintenance, Inconclusive
+        (Not Malicious is accepted and normalized to NotMalicious). Invalid JSON
+        uses the default map; unknown reasons become Inconclusive. Close comment
+        is "Resolved in Vega". Root causes: Malicious/NotMalicious → Unknown,
+        Maintenance → Other, Inconclusive → No clear conclusion.'
     is_mandatory: false
 description: 'First merges open Vega-tagged cases in the job time range that share
     the same incident id (when under Max Alerts in Case, no merge comment/tag). Then

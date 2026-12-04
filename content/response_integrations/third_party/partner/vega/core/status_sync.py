@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import json
+
 from .comment_sync import with_comment_prefix
 from .constants import (
     COMMENT_PREFIX_SECOPS,
     SEVERITY_SYNC_TO_SECOPS,
     SEVERITY_SYNC_TO_VEGA,
+    STATUS_CLOSE_ROOT_CAUSE,
+    STATUS_CLOSE_ROOT_CAUSE_INCONCLUSIVE,
+    STATUS_CLOSE_ROOT_CAUSE_UNKNOWN,
     SYNC_RESOLVED_STATUS,
 )
 
@@ -17,8 +22,33 @@ _VEGA_OPEN_USER_STATUSES = frozenset({"OPEN", "IN REVIEW", "ON HOLD"})
 _SECOPS_CLOSE_REASON_TO_VEGA: dict[str, tuple[str, str]] = {
     "MALICIOUS": ("MALICIOUS", "True positive, remediated"),
     "NOT MALICIOUS": ("BENIGN", "False positive, benign"),
+    "NOTMALICIOUS": ("BENIGN", "False positive, benign"),
     "MAINTENANCE": ("BENIGN", "False positive, benign"),
     "INCONCLUSIVE": ("INCONCLUSIVE", "Insufficient data"),
+}
+
+# Vega verdict → SecOps close reason (editable via Sync Alerts job JSON param).
+# API close_case expects NotMalicious (no space), not "Not Malicious".
+_DEFAULT_VEGA_VERDICT_TO_SECOPS: dict[str, str] = {
+    "MALICIOUS": "Malicious",
+    "BENIGN": "NotMalicious",
+    "*": "Inconclusive",
+}
+
+# Canonical values accepted by soar close_case / sync_product_status_to_case.
+_SECOPS_CLOSE_REASON_CANON: dict[str, str] = {
+    "MALICIOUS": "Malicious",
+    "NOT MALICIOUS": "NotMalicious",
+    "NOTMALICIOUS": "NotMalicious",
+    "MAINTENANCE": "Maintenance",
+    "INCONCLUSIVE": "Inconclusive",
+}
+
+_SECOPS_ROOT_CAUSE_BY_REASON: dict[str, str] = {
+    "Malicious": STATUS_CLOSE_ROOT_CAUSE_UNKNOWN,
+    "NotMalicious": STATUS_CLOSE_ROOT_CAUSE_UNKNOWN,
+    "Maintenance": STATUS_CLOSE_ROOT_CAUSE,
+    "Inconclusive": STATUS_CLOSE_ROOT_CAUSE_INCONCLUSIVE,
 }
 
 
@@ -28,6 +58,69 @@ def normalize_vega_user_status(value: str | None) -> str:
 
 def normalize_secops_close_reason(value: str | None) -> str:
     return " ".join(str(value or "").strip().upper().replace("_", " ").split())
+
+
+def normalize_vega_verdict(value: str | None) -> str:
+    return " ".join(str(value or "").strip().upper().replace("_", " ").split())
+
+
+def canonicalize_secops_close_reason(value: str | None) -> str | None:
+    """Return a platform close-reason label, or None if unknown."""
+    key = normalize_secops_close_reason(value)
+    if not key:
+        return None
+    return _SECOPS_CLOSE_REASON_CANON.get(key)
+
+
+def default_vega_close_reason_mapping() -> dict[str, str]:
+    return dict(_DEFAULT_VEGA_VERDICT_TO_SECOPS)
+
+
+def parse_vega_close_reason_mapping(raw: str | None) -> tuple[dict[str, str], str | None]:
+    """Parse job JSON into verdict→reason map. On error, return defaults + message."""
+    defaults = default_vega_close_reason_mapping()
+    text = str(raw or "").strip()
+    if not text:
+        return defaults, None
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        return defaults, f"invalid JSON ({exc})"
+    if not isinstance(data, dict):
+        return defaults, "must be a JSON object"
+    parsed: dict[str, str] = {}
+    for key, value in data.items():
+        verdict_key = "*" if str(key).strip() == "*" else normalize_vega_verdict(str(key))
+        reason = str(value or "").strip()
+        if not verdict_key or not reason:
+            continue
+        parsed[verdict_key] = reason
+    if not parsed:
+        return defaults, "empty mapping"
+    parsed.setdefault("*", defaults["*"])
+    return parsed, None
+
+
+def secops_root_cause_for_reason(reason: str) -> str:
+    """Root cause must match the close reason or SecOps rejects the close."""
+    canon = canonicalize_secops_close_reason(reason) or "Inconclusive"
+    return _SECOPS_ROOT_CAUSE_BY_REASON.get(canon, STATUS_CLOSE_ROOT_CAUSE_INCONCLUSIVE)
+
+
+def map_vega_verdict_to_secops_close(
+    verdict: str | None,
+    mapping: dict[str, str] | None = None,
+) -> tuple[str, str]:
+    """Return ``(secops_reason, root_cause)`` for closing from a Vega verdict."""
+    table = mapping if mapping is not None else default_vega_close_reason_mapping()
+    key = normalize_vega_verdict(verdict)
+    raw_reason = ""
+    if key:
+        raw_reason = str(table.get(key) or "").strip()
+    if not raw_reason:
+        raw_reason = str(table.get("*") or "").strip() or "Inconclusive"
+    reason = canonicalize_secops_close_reason(raw_reason) or "Inconclusive"
+    return reason, secops_root_cause_for_reason(reason)
 
 
 def map_secops_close_reason_to_vega(reason: str | None) -> tuple[str, str] | None:

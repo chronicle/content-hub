@@ -151,10 +151,17 @@ SEVERITY_BIDIRECTIONAL_PARAM_ATTR = "severity(_bidirectional)"
 ASSIGNEE_BIDIRECTIONAL_PARAM_ATTR = "assignee(_bidirectional)"
 COMMENTS_BIDIRECTIONAL_PARAM_ATTR = "comments(_bidirectional)"
 STATUS_BIDIRECTIONAL_PARAM_ATTR = "status(_bidirectional)"
+# Job UI "Vega Close Reason Mapping" → camel_to_snake_case.
+VEGA_CLOSE_REASON_MAPPING_PARAM_ATTR = "vega_close_reason_mapping"
+DEFAULT_VEGA_CLOSE_REASON_MAPPING_JSON = (
+    '{"MALICIOUS":"Malicious","BENIGN":"NotMalicious","*":"Inconclusive"}'
+)
 COMMENT_PREFIX_VEGA = "[Vega]"
 COMMENT_PREFIX_SECOPS = "[SecOps]"
 STATUS_CLOSE_ROOT_CAUSE = "Other"
-STATUS_CLOSE_REASON = "Closed by Vega Sync"
+STATUS_CLOSE_ROOT_CAUSE_UNKNOWN = "Unknown"
+STATUS_CLOSE_ROOT_CAUSE_INCONCLUSIVE = "No clear conclusion"
+STATUS_CLOSE_REASON = "Closed by Vega Sync"  # legacy; Vega→SecOps now uses verdict map
 STATUS_CLOSE_COMMENT = "Resolved in Vega"
 STATUS_REOPEN_COMMENT_SECOPS = "[SecOps] Case reopened."
 STATUS_REOPEN_COMMENT_VEGA = "[Vega] Incident reopened."

@@ -126,6 +126,35 @@ def test_rank_signals_hard_drops_non_matching_alert_filters() -> None:
     assert [item["id"] for item in ranked] == ["keep-critical", "keep-high"]
 
 
+def test_rank_signals_keeps_blank_verdict_when_filter_omits_benign() -> None:
+    ranked = rank_signals(
+        [
+            {
+                "id": "stub",
+                "severity": "HIGH",
+                "status": "",
+                "createdAt": "2026-03-01T00:00:00Z",
+                "escalation": {"status": "ESCALATED"},
+            },
+            {
+                "id": "benign",
+                "severity": "CRITICAL",
+                "status": "OPEN",
+                "verdict": "BENIGN",
+                "createdAt": "2026-04-01T00:00:00Z",
+                "escalation": {"status": "ESCALATED"},
+            },
+        ],
+        10,
+        filters={
+            "severities": None,
+            "statuses": None,
+            "verdicts": ["MALICIOUS", "SUSPICIOUS", "INCONCLUSIVE", "NA"],
+        },
+    )
+    assert [item["id"] for item in ranked] == ["stub"]
+
+
 def test_packager_only_attaches_vega_alert_events() -> None:
     related = set_soar_meta(
         {
