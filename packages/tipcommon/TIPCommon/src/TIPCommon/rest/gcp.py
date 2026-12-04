@@ -139,7 +139,7 @@ def extract_project_id_from_sa_email(service_account_email: str) -> str:
 
     """
     try:
-        res = re.findall(r"@([\w0-9\-_]+).", service_account_email)
+        res = re.findall(r"@([a-zA-Z0-9_-]+)\.", service_account_email)
         return res[0]
     except (TypeError, IndexError) as e:
         msg = f"Project name could not be found in Service Account email: {service_account_email!s}"
