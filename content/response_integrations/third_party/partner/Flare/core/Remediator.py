@@ -355,19 +355,19 @@ def extract_flare_uids_from_obj(obj: Any, found: Optional[set] = None) -> set:
                     _extract_uids_from_event(event, found)
             elif isinstance(alert, dict):
                 # Alert with no nested events: allow explicit uid fields only.
-                for key in (
-                    "product_log_id",
+                    for key in (
+                        "product_log_id",
                     "productLogId",
-                    "flare_uid",
+                        "flare_uid",
                     "flareUid",
-                    "event_class_id",
-                    "EventClassId",
+                        "event_class_id",
+                        "EventClassId",
                     "eventClassId",
-                ):
-                    if key in alert:
-                        _add_uid_string(alert.get(key), found)
-                # Do NOT use alert.extensions.flare_uids — older merged
-                # cases can carry oversized CSV lists from prior runs.
+                    ):
+                        if key in alert:
+                            _add_uid_string(alert.get(key), found)
+                    # Do NOT use alert.extensions.flare_uids — older merged
+                    # cases can carry oversized CSV lists from prior runs.
 
         # If cyber_alerts events were thin, also try alerts_full_details.
         if not found and isinstance(obj, dict):

@@ -109,9 +109,14 @@ REMEDIATION_CLOSE_LOOKBACK_SECONDS = 300
 MAX_BACKFILL_RANGE_DAYS = 180
 MAX_FLARE_PAGE_SIZE = 10
 # Package / integration release version (keep defs in sync).
-INTEGRATION_VERSION = 2.13
+INTEGRATION_VERSION = 2.15
 # Sent on every Flare HTTP request (session default headers).
 USER_AGENT = f"Flare-Google-SecOps-SOAR/{INTEGRATION_VERSION}"
+
+# Jobs
+UPDATE_CASE_DESCRIPTION_SCRIPT_NAME = f"{INTEGRATION_NAME} - Update Case Description"
+UPDATE_CASE_DESCRIPTION_IDENTIFIER = "Flare_UpdateCaseDescription"
+CASES_SYNC_LIMIT = 50
 SEVERITY_OPTIONS = ("info", "low", "medium", "high", "critical")
 # Alert rule risks[] on GET /firework/v4/alerts/ (1 = info … 5 = critical).
 RISK_ID_TO_SEVERITY = {
