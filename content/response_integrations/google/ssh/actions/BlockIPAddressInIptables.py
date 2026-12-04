@@ -18,21 +18,13 @@ from soar_sdk.ScriptResult import EXECUTION_STATE_FAILED
 from soar_sdk.SiemplifyAction import *
 from soar_sdk.SiemplifyUtils import output_handler
 
-from ..core.SshManager import SshManager, SshManagerError
+from ..core.SshManager import SshManagerError, create_ssh_manager
 
 
 @output_handler
 def main():
     siemplify = SiemplifyAction()
-    server = siemplify.parameters.get("Remote Server")
-    username = siemplify.parameters.get("Remote Username")
-    password = siemplify.parameters.get("Remote Password")
-    port = (
-        int(siemplify.parameters.get("Remote Port"))
-        if siemplify.parameters.get("Remote Port")
-        else 22
-    )
-    ssh_wrapper = SshManager(server, username, password, port)
+    ssh_wrapper = create_ssh_manager(siemplify)
 
     try:
         output_message, status_code = ssh_wrapper.block_ip_in_iptables(

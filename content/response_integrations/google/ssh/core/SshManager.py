@@ -28,9 +28,15 @@ from __future__ import annotations
 import base64
 import re
 import shlex
+from typing import TYPE_CHECKING
 
 import paramiko
-from paramiko import client, Transport
+from paramiko import client
+from paramiko.hostkeys import HostKeyEntry, InvalidHostKey
+from TIPCommon.extraction import extract_action_param, extract_configuration_param
+
+if TYPE_CHECKING:
+    from soar_sdk.SiemplifyAction import SiemplifyAction
 
 # =====================================
 #             CONSTANTS               #
@@ -71,6 +77,10 @@ CON_LIST_CONNECTIONS = "netstat -tnpa"
 # would accept is rejected here. Shell metacharacters are neutralised by
 # shlex.quote(), not by this pattern.
 IPTABLES_ARGUMENT_PATTERN = re.compile(r"^[^\s!-]\S*$")
+# Matches '<hosts> <key_type> <key_data_without_comma>, <remaining_entries>'
+# so commas inside '<hosts>' (OpenSSH host aliases) are preserved while
+# commas separating full known_hosts entries are split.
+KNOWN_HOSTS_COMMA_ENTRY_PATTERN = re.compile(r"^(\S+\s+\S+\s+[^,]+?),(.*)$")
 
 
 # =====================================
@@ -173,25 +183,96 @@ def shell_escape_arguments(value: str | None) -> str:
         raise SshManagerError(f"Invalid value '{value}': {err}.") from err
 
 
+def _split_known_hosts_entries(known_hosts_text: str) -> list[tuple[int, str]]:
+    """Split known_hosts text by newlines or entry-separating commas."""
+    chunks: list[tuple[int, str]] = []
+    for lineno, raw_line in enumerate(known_hosts_text.splitlines(), start=1):
+        remaining = raw_line.strip()
+        if not remaining or remaining.startswith("#"):
+            continue
+        while remaining:
+            match = KNOWN_HOSTS_COMMA_ENTRY_PATTERN.match(remaining)
+            if match:
+                entry_text = match.group(1).strip()
+                if entry_text:
+                    chunks.append((lineno, entry_text))
+                remaining = match.group(2).strip()
+            else:
+                chunks.append((lineno, remaining))
+                break
+    return chunks
+
+
+def parse_known_hosts(known_hosts_text: str) -> list[HostKeyEntry]:
+    """Parse OpenSSH known_hosts entries into Paramiko HostKeyEntry objects."""
+    entries: list[HostKeyEntry] = []
+    for lineno, line in _split_known_hosts_entries(known_hosts_text):
+        try:
+            entry = HostKeyEntry.from_line(line, lineno)
+        except (paramiko.SSHException, InvalidHostKey, ValueError) as err:
+            raise SshManagerError(
+                f"Invalid Known Hosts entry at line {lineno}: {err}"
+            ) from err
+        if entry is None:
+            raise SshManagerError(
+                f"Invalid Known Hosts entry at line {lineno}: unable to parse host key."
+            )
+        entries.append(entry)
+    return entries
+
+
 class SshManager:
     """
     Responsible for all SSH operations functionality
     """
 
-    def __init__(self, server, username, password, port=22):
+    def __init__(
+        self,
+        server: str,
+        username: str,
+        password: str,
+        port: int = 22,
+        known_hosts: str | None = None,
+    ) -> None:
         self.server = server
         self.port = port
         self.username = username
         self.password = password
+        self.known_hosts = (
+            known_hosts.strip()
+            if isinstance(known_hosts, str) and known_hosts.strip()
+            else None
+        )
         self.client = client.SSHClient()
+
+    def _configure_host_key_policy(self) -> None:
+        """Configure SSH host key verification policy before connecting.
+
+        Loads entries from integration-level known_hosts and enforces
+        RejectPolicy when configured; preserves backward-compatible
+        AutoAddPolicy fallback when omitted.
+        """
+        host_keys = self.client.get_host_keys()
+        host_keys.clear()
+
+        if self.known_hosts:
+            entries = parse_known_hosts(self.known_hosts)
+            if entries:
+                for entry in entries:
+                    for hostname in entry.hostnames:
+                        host_keys.add(hostname, entry.key.get_name(), entry.key)
+                self.client.set_missing_host_key_policy(client.RejectPolicy())
+                return
+
+        # Backward-compatible fallback when no known_hosts entries are configured.
+        self.client.set_missing_host_key_policy(client.AutoAddPolicy())
 
     def _create_ssh_client(self):
         """
         Create SSH session to remote server
         :return: {object} paramiko SSHClient
         """
-        # The following line is required if you want the script to be able to access a server that's not yet in the known_hosts file
-        self.client.set_missing_host_key_policy(client.AutoAddPolicy())
+        self._configure_host_key_policy()
         self.client.connect(
             self.server,
             port=self.port,
@@ -202,13 +283,11 @@ class SshManager:
 
     def _create_sftp_client(self):
         """
-        Create SFTP ssesion to remote server
+        Create SFTP session to remote server using the configured host key policy.
         :return: {object} sftp client object (paramiko data model)
         """
-        sftp_connect = Transport(self.server, self.port)
-        sftp_connect.connect(username=self.username, password=self.password)
-        sftp_client = paramiko.SFTPClient.from_transport(sftp_connect)
-        return sftp_client
+        self._create_ssh_client()
+        return self.client.open_sftp()
 
     def _run_command(self, command):
         """
@@ -238,10 +317,13 @@ class SshManager:
         """
         file_list = []
         sftp_client = self._create_sftp_client()
-        remote_files = sftp_client.listdir(remote_folder_path)
-        for file in remote_files:
-            file_list.append(file)
-        sftp_client.close()
+        try:
+            remote_files = sftp_client.listdir(remote_folder_path)
+            for file in remote_files:
+                file_list.append(file)
+        finally:
+            sftp_client.close()
+            self.client.close()
         return file_list
 
     def get_file(self, file_path):
@@ -251,9 +333,12 @@ class SshManager:
         :return: {string} file content (in base64)
         """
         sftp_client = self._create_sftp_client()
-        remote_file = sftp_client.open(file_path, mode="rb")
-        base64_file = base64.encodebytes(remote_file.read())
-        sftp_client.close()
+        try:
+            with sftp_client.open(file_path, mode="rb") as remote_file:
+                base64_file = base64.encodebytes(remote_file.read())
+        finally:
+            sftp_client.close()
+            self.client.close()
         return base64_file
 
     def list_process(self):
@@ -527,10 +612,13 @@ class SshManager:
         :return: {boolean}
         """
         sftp_client = self._create_sftp_client()
-        file = base64.b64decode(file_blob)
-        remote_file = sftp_client.file(destination_file_path, "w+")
-        remote_file.write(file)
-        sftp_client.close()
+        try:
+            file = base64.b64decode(file_blob)
+            with sftp_client.file(destination_file_path, "w+") as remote_file:
+                remote_file.write(file)
+        finally:
+            sftp_client.close()
+            self.client.close()
         return True
 
     def execute_program(self, file_path):
@@ -554,3 +642,32 @@ class SshManager:
         status_code, output, error = self._run_command(command)
         self.client.close()
         return status_code, output, error
+
+
+def create_ssh_manager(siemplify: SiemplifyAction) -> SshManager:
+    """Build an SshManager from action parameters and integration configuration."""
+    server = extract_action_param(
+        siemplify, param_name="Remote Server", is_mandatory=True
+    )
+    username = extract_action_param(
+        siemplify, param_name="Remote Username", is_mandatory=True
+    )
+    password = extract_action_param(
+        siemplify,
+        param_name="Remote Password",
+        is_mandatory=True,
+        remove_whitespaces=False,
+    )
+    port = extract_action_param(
+        siemplify, param_name="Remote Port", input_type=int, default_value=22
+    )
+    known_hosts = extract_configuration_param(
+        siemplify, provider_name="SSH", param_name="Known Hosts", default_value=""
+    )
+    return SshManager(
+        server,
+        username,
+        password,
+        port,
+        known_hosts=known_hosts,
+    )

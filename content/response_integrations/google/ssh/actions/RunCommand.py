@@ -15,21 +15,13 @@
 from __future__ import annotations
 from soar_sdk.SiemplifyUtils import output_handler
 from soar_sdk.SiemplifyAction import SiemplifyAction
-from ..core.SshManager import SshManager
+from ..core.SshManager import create_ssh_manager
 
 
 @output_handler
 def main():
     siemplify = SiemplifyAction()
-    server = siemplify.parameters.get("Remote Server")
-    username = siemplify.parameters.get("Remote Username")
-    password = siemplify.parameters.get("Remote Password")
-    port = (
-        int(siemplify.parameters.get("Remote Port"))
-        if siemplify.parameters.get("Remote Port")
-        else 22
-    )
-    ssh_wrapper = SshManager(server, username, password, port)
+    ssh_wrapper = create_ssh_manager(siemplify)
 
     command = siemplify.parameters["Command"]
     status_code, output, error = ssh_wrapper.run_command(command)
