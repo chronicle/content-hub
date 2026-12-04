@@ -12,9 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import sys
-import soar_sdk
 import pytest
+import soar_sdk  # noqa: F401
 from TIPCommon.base.utils import CreateSession
 from integration_testing.common import use_live_api
 from integration_testing.request import MockRequest
@@ -28,11 +27,6 @@ from proof_point_tap.core.ProofPointTapManager import (
 )
 
 pytest_plugins = ("integration_testing.conftest",)
-
-sdk_dir = soar_sdk.__path__[0]
-
-if sdk_dir not in sys.path:
-    sys.path.insert(0, sdk_dir)
 
 @pytest.fixture(name="proof_point_tap")
 def proof_point_tap_product() -> ProofPointTAP:

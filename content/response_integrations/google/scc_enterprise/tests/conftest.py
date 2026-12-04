@@ -14,33 +14,16 @@
 
 from __future__ import annotations
 
-import pkgutil
-import sys
-import types
-
-import google.auth
-import google.oauth2.credentials
-import soar_sdk  # noqa: F401
-
-pytest_plugins = ("integration_testing.conftest",)
-
-# Polyfill/mock imghdr module for Python 3.13+ where it's removed but needed by jira-python client
-if "imghdr" not in sys.modules:
-    imghdr_mock = types.ModuleType("imghdr")
-    imghdr_mock.what = lambda file, h=None: None
-    sys.modules["imghdr"] = imghdr_mock
-
-# Polyfill pkgutil.ImpImporter for Python 3.13+ where it's removed but needed by setuptools/pkg_resources
-if not hasattr(pkgutil, "ImpImporter"):
-    class DummyImpImporter:
-        pass
-    pkgutil.ImpImporter = DummyImpImporter
-
 import pathlib
 import unittest.mock
 
+import google.auth
 import google.auth.transport.requests as google_requests
+import google.oauth2.credentials
 import pytest
+import soar_sdk  # noqa: F401
+
+pytest_plugins = ("integration_testing.conftest",)
 
 from TIPCommon.base.utils import CreateSession
 from TIPCommon.types import SingleJson

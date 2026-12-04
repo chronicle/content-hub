@@ -14,13 +14,12 @@
 
 from __future__ import annotations
 
-import sys
 import os
-import soar_sdk
 import json
 from collections import namedtuple
 from urllib.parse import urlencode
 import pytest
+import soar_sdk  # noqa: F401
 import integration_testing.common as integration_testing_common
 from open_search.core.os_client import OpenSearchManager
 from open_search.tests.core.product import OpenSearchProduct
@@ -28,11 +27,6 @@ from open_search.tests.core.session import OpenSearchSession
 from integration_testing.logger import Logger
 
 pytest_plugins = ("integration_testing.conftest",)
-
-sdk_dir = soar_sdk.__path__[0]
-
-if sdk_dir not in sys.path:
-    sys.path.insert(0, sdk_dir)
 
 CONNECTION_PERFORM_REQUEST_PATH = (
     "opensearchpy.connection.Urllib3HttpConnection.perform_request"
