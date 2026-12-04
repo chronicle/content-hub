@@ -92,7 +92,7 @@ def case_priority_sync_direction(
     vega_updated_ms: int,
     secops_updated_ms: int,
 ) -> str | None:
-    """Case priority direction: first touch always Vega → SecOps."""
+    """First touch always Vega → SecOps; later runs only when bidirectional is on."""
     left = str(vega_severity or "").strip().upper()
     right = str(secops_severity or "").strip().upper()
     if not left:
@@ -101,7 +101,9 @@ def case_priority_sync_direction(
         return None
     if not seeded:
         return SEVERITY_SYNC_TO_SECOPS
-    if bidirectional and right:
+    if not bidirectional:
+        return None
+    if right:
         return severity_sync_direction(
             vega_severity=left,
             secops_severity=right,

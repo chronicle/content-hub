@@ -67,12 +67,86 @@ from .utils import classify_credential_error, normalize_api_root, require_secret
 logger = logging.getLogger(__name__)
 
 
+_RATE_LIMIT_CODES = frozenset({"toomanyrequests", "requestratelimited"})
+
+
 def is_rate_limit_message(value: Any) -> bool:
     """True for Vega HTTP 429 text and GraphQL 'Rate limit exceeded' bodies."""
     text = str(value or "").strip().lower()
     if not text:
         return False
     return "rate limit" in text or "too many requests" in text
+
+
+def _rate_limit_code_token(value: Any) -> str:
+    return str(value or "").strip().lower().replace("-", "").replace("_", "")
+
+
+def is_rate_limit_error(error: Any) -> bool:
+    """True for Vega rate limits via stable codes or message text."""
+    if isinstance(error, dict):
+        extensions = error.get("extensions") if isinstance(error.get("extensions"), dict) else {}
+        for raw in (
+            error.get("code"),
+            error.get("error_code_name"),
+            extensions.get("code"),
+            extensions.get("error_code_name"),
+        ):
+            if _rate_limit_code_token(raw) in _RATE_LIMIT_CODES:
+                return True
+        return is_rate_limit_message(error.get("message") or error.get("code"))
+    return is_rate_limit_message(error)
+
+
+def parse_retry_after_seconds(value: Any) -> int | None:
+    """Parse a positive retry-after delay in seconds, or None if missing/invalid."""
+    try:
+        seconds = int(float(str(value).strip()))
+    except (TypeError, ValueError, AttributeError):
+        return None
+    return seconds if seconds > 0 else None
+
+
+def retry_after_from_error(error: Any) -> int | None:
+    """Read extensions.retryAfter (or close aliases) from a Vega error object."""
+    if not isinstance(error, dict):
+        return None
+    extensions = error.get("extensions") if isinstance(error.get("extensions"), dict) else {}
+    for value in (
+        extensions.get("retryAfter"),
+        extensions.get("retry_after"),
+        error.get("retryAfter"),
+        error.get("retry_after"),
+    ):
+        parsed = parse_retry_after_seconds(value)
+        if parsed is not None:
+            return parsed
+    return None
+
+
+def retry_after_from_response(response: Any) -> int | None:
+    """Read Retry-After from an HTTP 429 response header, then body fallbacks."""
+    headers = getattr(response, "headers", None) or {}
+    try:
+        header_value = headers.get("Retry-After") or headers.get("retry-after")
+    except Exception:
+        header_value = None
+    parsed = parse_retry_after_seconds(header_value)
+    if parsed is not None:
+        return parsed
+    try:
+        payload = response.json()
+    except Exception:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    error = payload.get("error")
+    if isinstance(error, dict):
+        return retry_after_from_error(error)
+    errors = payload.get("errors")
+    if isinstance(errors, list) and errors and isinstance(errors[0], dict):
+        return retry_after_from_error(errors[0])
+    return None
 
 
 def _requests() -> Any:
@@ -181,8 +255,8 @@ class VegaManager:
         except requests.ConnectionError as exc:
             raise VegaValidationException(MSG_INVALID_API_ROOT) from exc
 
-    def _wait_rate_limit(self, source: str) -> int:
-        wait = self.rate_limiter.on_429()
+    def _wait_rate_limit(self, source: str, wait_seconds: int | None = None) -> int:
+        wait = self.rate_limiter.on_429(wait_seconds)
         self._log("warn", "Vega %s rate limit; waiting %s seconds.", source, wait)
         return wait
 
@@ -199,7 +273,7 @@ class VegaManager:
             response = self._send(method, path, **kwargs)
             status = response.status_code
             if status == 429:
-                self._wait_rate_limit("HTTP 429")
+                self._wait_rate_limit("HTTP 429", retry_after_from_response(response))
                 continue
             if status >= 500:
                 if path == LOGIN_PATH:
@@ -269,13 +343,16 @@ class VegaManager:
             except Exception as parse_error:
                 raise VegaException("Vega GraphQL returned a non-JSON body.") from parse_error
             if payload.get("errors"):
-                message = payload["errors"][0].get("message") if payload["errors"] else ""
+                first = payload["errors"][0] if payload["errors"] else {}
+                if not isinstance(first, dict):
+                    first = {"message": first}
+                message = first.get("message")
                 classified = classify_credential_error(message)
                 if classified:
                     raise VegaUnauthorizedException(classified)
                 detail = str(message or "").strip() or "Vega request failed. Please try again."
-                if is_rate_limit_message(detail):
-                    self._wait_rate_limit("GraphQL")
+                if is_rate_limit_error(first):
+                    self._wait_rate_limit("GraphQL", retry_after_from_error(first))
                     continue
                 self._log("error", "Vega GraphQL error: %s", detail)
                 raise VegaException(detail)
@@ -307,15 +384,15 @@ class VegaManager:
             if not isinstance(envelope, dict):
                 envelope = {}
             error = envelope.get("error") or envelope.get("errors") or {}
-            message = None
+            first: Any = None
             if isinstance(error, dict) and (error.get("code") or error.get("message")):
-                message = error.get("message") or "Vega query failed."
+                first = error
             elif isinstance(error, list) and error:
-                first = error[0]
-                message = first.get("message") if isinstance(first, dict) else str(first)
-            if message:
-                if is_rate_limit_message(message):
-                    self._wait_rate_limit("GraphQL")
+                first = error[0] if isinstance(error[0], dict) else {"message": error[0]}
+            if first is not None:
+                message = first.get("message") or "Vega query failed."
+                if is_rate_limit_error(first):
+                    self._wait_rate_limit("GraphQL", retry_after_from_error(first))
                     continue
                 classified = classify_credential_error(message)
                 if classified:
@@ -377,17 +454,18 @@ class VegaManager:
             error = envelope.get("error") or envelope.get("errors") or {}
             if isinstance(error, dict) and (error.get("code") or error.get("message")):
                 message = error.get("message") or "Vega query failed."
-                if is_rate_limit_message(message):
-                    self._wait_rate_limit("GraphQL")
+                if is_rate_limit_error(error):
+                    self._wait_rate_limit("GraphQL", retry_after_from_error(error))
                     continue
                 classified = classify_credential_error(message)
                 if classified:
                     raise VegaUnauthorizedException(classified)
                 raise VegaException(message)
             if isinstance(error, list) and error:
-                message = error[0].get("message") if isinstance(error[0], dict) else str(error[0])
-                if is_rate_limit_message(message):
-                    self._wait_rate_limit("GraphQL")
+                first = error[0] if isinstance(error[0], dict) else {"message": error[0]}
+                message = first.get("message") if isinstance(first, dict) else str(first)
+                if is_rate_limit_error(first):
+                    self._wait_rate_limit("GraphQL", retry_after_from_error(first))
                     continue
                 classified = classify_credential_error(message)
                 if classified:
@@ -611,15 +689,18 @@ class VegaManager:
             envelope = {}
         return self._buckets_from_alerts_events(envelope, ids)
 
-    def _page_has_rate_limit(self, buckets: dict[str, SingleJson], alert_ids: list[str]) -> bool:
+    def _page_rate_limit(self, buckets: dict[str, SingleJson], alert_ids: list[str]) -> tuple[bool, int | None]:
+        limited = False
+        waits: list[int] = []
         for alert_id in alert_ids:
             error = (buckets.get(alert_id) or {}).get("error") or {}
-            if not isinstance(error, dict):
+            if not isinstance(error, dict) or not is_rate_limit_error(error):
                 continue
-            message = error.get("message") or error.get("code")
-            if is_rate_limit_message(message):
-                return True
-        return False
+            limited = True
+            wait = retry_after_from_error(error)
+            if wait is not None:
+                waits.append(wait)
+        return limited, (max(waits) if waits else None)
 
     def get_alert_events(self, alert_id: str, limit: int = ALERT_EVENTS_PAGE_SIZE, offset: int = 0) -> SingleJson:
         """Return one page of getAlertsEvents for a single alert id."""
@@ -664,9 +745,8 @@ class VegaManager:
                 envelope = {}
             error = envelope.get("error") or {}
             if isinstance(error, dict) and (error.get("code") or error.get("message")):
-                message = error.get("message") or error.get("code")
-                if is_rate_limit_message(message):
-                    self._wait_rate_limit("GraphQL")
+                if is_rate_limit_error(error):
+                    self._wait_rate_limit("GraphQL", retry_after_from_error(error))
                     continue
                 if collected:
                     self._log(
@@ -766,8 +846,9 @@ class VegaManager:
                         finished.update(page_ids)
                         continue
                     raise
-                if self._page_has_rate_limit(buckets, page_ids):
-                    self._wait_rate_limit("GraphQL")
+                limited, wait = self._page_rate_limit(buckets, page_ids)
+                if limited:
+                    self._wait_rate_limit("GraphQL", wait)
                     continue
                 for alert_id in page_ids:
                     bucket = buckets.get(alert_id) or {}

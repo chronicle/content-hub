@@ -938,21 +938,20 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
                 self.logger.warn(f"Unable to add SecOps comment on Vega incident {graphql_id}: {exc}")
 
     def sync_severity(self, job_case: JobCase) -> None:
-        """Populate case priority from Vega; optional bidirectional severity sync."""
+        """First-touch populate case priority from Vega; later runs only when Severity (Bidirectional) is on."""
         if not self.manager:
             return
         if job_case.case_detail.is_closed:
             self.logger.info(f"Skipping severity sync on closed case {job_case.case_detail.id_}.")
             return
         bidirectional = self._is_severity_sync_enabled()
-        # Case priority population always runs; bidirectional adds SecOps → Vega.
         if is_incident_case_for_priority(str(job_case.case_detail.name or "")):
             self._sync_case_incident_severity(job_case, bidirectional=bidirectional)
         if bidirectional:
             self._sync_alert_severities(job_case)
 
     def sync_assignee(self, job_case: JobCase) -> None:
-        """Populate case assignee from Vega; optional bidirectional assignee sync."""
+        """First-touch populate from Vega; later runs only when Assignee (Bidirectional) is on."""
         if not self.manager:
             return
         if job_case.case_detail.is_closed:
@@ -1382,7 +1381,7 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
         """Map Vega incident severity to case priority — never fan out to alerts.
 
         First touch per case always populates SecOps from Vega (never SecOps → Vega).
-        Later runs: population only, or newer-wins bidirectional when enabled.
+        Later runs: newer-wins bidirectional only when enabled; checkbox off stops after seed.
         """
         incident, incident_id = self._resolve_case_incident(job_case)
         if not incident:

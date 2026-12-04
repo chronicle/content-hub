@@ -164,6 +164,7 @@ def test_packager_only_attaches_vega_alert_events() -> None:
             "createdAt": "2026-04-05T01:18:35Z",
             "href": "https://vega.io/alerts/alert-1",
             "verdict": "MALICIOUS",
+            "status": "OPEN",
             "mitre": {"mitreTactics": ["TA0001"]},
             "relatedIncidents": [
                 {"incidentId": "inc-1", "name": "Current"},
@@ -198,6 +199,7 @@ def test_packager_only_attaches_vega_alert_events() -> None:
     assert signal.extensions.get("vega_signal_link") == "https://vega.io/alerts/alert-1"
     assert signal.extensions.get("source_system_url") == "https://vega.io/alerts/alert-1"
     assert signal.extensions.get("signal_verdict") == "MALICIOUS"
+    assert signal.extensions.get("signal_status") == "OPEN"
     assert signal.extensions.get("also_in") == "inc-2"
     assert signal.extensions.get("alert_type") == "Vega Alert"
     # Only Vega alert-events — no parent event for the Vega alert itself.

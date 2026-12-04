@@ -260,6 +260,7 @@ def create_alerts(
             "href": signal_href,
             "source_system_url": signal_href,
             "signal_verdict": str(record.get("verdict") or "").strip(),
+            "signal_status": str(record.get("status") or "").strip(),
             "mitre": _mitre_text(mitre),
             "also_in": _also_in_incidents(record if isinstance(record, dict) else {}, incident_id),
             "vega_incident_id": incident_id,

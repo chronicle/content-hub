@@ -84,6 +84,31 @@ def test_empty_vega_assignee_allows_secops_to_vega_when_bidirectional() -> None:
     )
 
 
+def test_seeded_assignee_stops_when_bidirectional_off() -> None:
+    assert (
+        assignee_sync_direction(
+            seeded=True,
+            bidirectional=False,
+            vega_email="a@vega.io",
+            secops_email="b@secops.io",
+            vega_updated_ms=999,
+            secops_updated_ms=1,
+        )
+        is None
+    )
+    assert (
+        assignee_sync_direction(
+            seeded=True,
+            bidirectional=False,
+            vega_email="a@vega.io",
+            secops_email="",
+            vega_updated_ms=1,
+            secops_updated_ms=1,
+        )
+        is None
+    )
+
+
 def test_comment_prefix_and_fingerprint() -> None:
     body = with_comment_prefix("hello", COMMENT_PREFIX_VEGA)
     assert body.startswith(COMMENT_PREFIX_VEGA)

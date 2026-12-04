@@ -96,3 +96,17 @@ def test_seeded_bidirectional_allows_secops_to_vega() -> None:
         )
         == SEVERITY_SYNC_TO_VEGA
     )
+
+
+def test_seeded_severity_stops_when_bidirectional_off() -> None:
+    assert (
+        case_priority_sync_direction(
+            seeded=True,
+            bidirectional=False,
+            vega_severity="LOW",
+            secops_severity="HIGH",
+            vega_updated_ms=999,
+            secops_updated_ms=100,
+        )
+        is None
+    )
