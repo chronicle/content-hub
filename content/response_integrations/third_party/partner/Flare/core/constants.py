@@ -116,6 +116,12 @@ USER_AGENT = f"Flare-Google-SecOps-SOAR/{INTEGRATION_VERSION}"
 # Jobs
 UPDATE_CASE_DESCRIPTION_SCRIPT_NAME = f"{INTEGRATION_NAME} - Update Case Description"
 UPDATE_CASE_DESCRIPTION_IDENTIFIER = "Flare_UpdateCaseDescription"
+TEST_UPDATE_CASE_DESCRIPTION_BY_FIELDS_SCRIPT_NAME = (
+    f"{INTEGRATION_NAME} - Test Update Case Description By Fields"
+)
+TEST_UPDATE_CASE_DESCRIPTION_BY_FIELDS_IDENTIFIER = (
+    "Flare_TestUpdateCaseDescriptionByFields"
+)
 CASES_SYNC_LIMIT = 50
 SEVERITY_OPTIONS = ("info", "low", "medium", "high", "critical")
 # Alert rule risks[] on GET /firework/v4/alerts/ (1 = info … 5 = critical).

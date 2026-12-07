@@ -7,16 +7,25 @@ from types import SimpleNamespace
 
 from ..core.AlertPackager import _title, build_event_dict
 from ..core.case_description import (
+    alert_card_product_values,
+    alert_rule_generators,
     build_case_description,
     build_grouped_description,
     build_ungrouped_description,
+    case_has_flare_rule_generator,
     flatten_event_card_fields,
+    has_known_non_flare_product,
     is_flare_case,
+    is_flare_case_by_fields,
+    is_flare_rule_generator,
     is_grouped_case,
+    matches_integration_name,
+    matches_vendor_product_fields,
     parse_details_event,
     product_ids_from_flare_case,
+    product_ids_from_flare_case_by_fields,
 )
-from ..core.constants import VENDOR_NAME
+from ..core.constants import INTEGRATION_NAME, PRODUCT_NAME, VENDOR_NAME
 from ..core.event_type_field_mapping import map_event_type_fields
 
 MOCKS = Path(__file__).parent / "mocks" / "packaging_events.json"
@@ -87,6 +96,140 @@ def test_is_flare_false_for_unrelated_case() -> None:
     )
     assert is_flare_case(case) is False
     assert product_ids_from_flare_case(case) == []
+
+
+def test_field_match_prefers_integration_name_on_products() -> None:
+    case = SimpleNamespace(
+        alerts=[
+            SimpleNamespace(
+                device_vendor=None,
+                device_product=None,
+                identifier="Flare:uid-1",
+                ticket_id="t1",
+            )
+        ],
+        tags=[],
+        products=[INTEGRATION_NAME],
+        source=None,
+        id_=10,
+    )
+    assert matches_integration_name(case) is True
+    assert is_flare_case_by_fields(case) is True
+    assert product_ids_from_flare_case_by_fields(case) == ["t1"]
+
+
+def test_field_match_falls_back_to_device_vendor_product() -> None:
+    # Packager sets device_vendor/device_product from VENDOR_NAME/PRODUCT_NAME.
+    # INTEGRATION_NAME is currently also "Flare", so product fields also satisfy
+    # the integration-name check — either step accepts the case.
+    case = SimpleNamespace(
+        alerts=[
+            SimpleNamespace(
+                device_vendor=VENDOR_NAME,
+                device_product=PRODUCT_NAME,
+                identifier="Flare:uid-2",
+                ticket_id="t2",
+            )
+        ],
+        tags=[],
+        products=[],
+        source=None,
+        id_=11,
+    )
+    assert matches_vendor_product_fields(case) is True
+    assert is_flare_case_by_fields(case) is True
+    assert product_ids_from_flare_case_by_fields(case) == ["t2"]
+
+
+def test_field_match_alert_product_from_event_fields() -> None:
+    """Playbook trigger [Alert.Product]=Flare comes from event field groups."""
+    alert = {
+        "identifier": "abc",
+        "ticketId": "t-product",
+        "deviceProduct": None,
+        "deviceVendor": None,
+        "securityEventCards": [
+            {
+                "fields": [
+                    {
+                        "groupName": "Default",
+                        "items": [
+                            {
+                                "originalName": "Product",
+                                "name": "Product",
+                                "value": "Flare",
+                            }
+                        ],
+                    }
+                ]
+            }
+        ],
+    }
+    case = {"id": 20, "alerts": [alert], "products": [], "tags": []}
+    assert is_flare_case_by_fields(case) is True
+    assert product_ids_from_flare_case_by_fields(case) == ["t-product"]
+
+
+def test_known_non_flare_product_skips_without_events() -> None:
+    case = SimpleNamespace(
+        alerts=[
+            SimpleNamespace(
+                device_vendor="Vega",
+                device_product="Vega",
+                identifier="v1",
+                ticket_id="tv",
+            )
+        ],
+        tags=[],
+        products=["Vega"],
+        id_=30,
+    )
+    assert alert_card_product_values(case) == ["Vega"]
+    assert has_known_non_flare_product(case) is True
+    assert is_flare_case_by_fields(case) is False
+
+
+def test_flare_rule_generator_prefix_match() -> None:
+    assert is_flare_rule_generator("Flare-Exposed service-1") is True
+    assert is_flare_rule_generator("Flare - No Title-2") is True
+    assert is_flare_rule_generator("Microsoft Defender") is False
+    assert is_flare_rule_generator("") is False
+
+    flare_case = SimpleNamespace(
+        alerts=[
+            SimpleNamespace(
+                rule_generator="Flare-leaked credential-1",
+                device_vendor=None,
+                device_product=None,
+            )
+        ],
+        id_=40,
+    )
+    other_case = SimpleNamespace(
+        alerts=[SimpleNamespace(rule_generator="Vega Sync", device_product="Vega")],
+        id_=41,
+    )
+    assert alert_rule_generators(flare_case) == ["Flare-leaked credential-1"]
+    assert case_has_flare_rule_generator(flare_case) is True
+    assert case_has_flare_rule_generator(other_case) is False
+
+
+def test_field_match_rejects_unrelated_without_tags() -> None:
+    case = SimpleNamespace(
+        alerts=[
+            SimpleNamespace(
+                device_vendor="Other",
+                device_product="Other",
+                identifier="x",
+                ticket_id="t3",
+            )
+        ],
+        tags=[],
+        products=["Splunk"],
+        id_=12,
+    )
+    assert is_flare_case_by_fields(case) is False
+    assert product_ids_from_flare_case_by_fields(case) == []
 
 
 def test_is_grouped_uses_alert_count() -> None:

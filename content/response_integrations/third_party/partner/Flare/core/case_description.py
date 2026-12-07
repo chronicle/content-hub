@@ -5,7 +5,7 @@ import json
 from typing import Any
 
 from .AlertPackager import _title
-from .constants import DEVICE_PRODUCT, PRODUCT_NAME, VENDOR_NAME
+from .constants import DEVICE_PRODUCT, INTEGRATION_NAME, PRODUCT_NAME, VENDOR_NAME
 from .event_type_field_mapping import map_event_type_fields
 
 _FLARE_MARKERS = frozenset(
@@ -13,8 +13,21 @@ _FLARE_MARKERS = frozenset(
         str(VENDOR_NAME).strip().lower(),
         str(DEVICE_PRODUCT).strip().lower(),
         str(PRODUCT_NAME).strip().lower(),
+        str(INTEGRATION_NAME).strip().lower(),
         "flare",
     }
+)
+
+# Packager sets device_vendor=VENDOR_NAME, device_product=PRODUCT_NAME.
+_VENDOR_PRODUCT_MARKERS = frozenset(
+    {
+        str(VENDOR_NAME).strip().lower(),
+        str(DEVICE_PRODUCT).strip().lower(),
+        str(PRODUCT_NAME).strip().lower(),
+    }
+)
+_INTEGRATION_MARKERS = frozenset(
+    {str(INTEGRATION_NAME).strip().lower()}
 )
 
 # Packaged event keys that are scaffolding, not MD Labels.
@@ -161,23 +174,349 @@ def parse_details_event(fields: dict[str, Any]) -> dict[str, Any] | None:
     return parsed if isinstance(parsed, dict) else None
 
 
-def _alert_vendor_product_match(alert: Any) -> bool:
+_PRODUCT_FIELD_KEYS = (
+    "device_product",
+    "deviceProduct",
+    "product",
+    "Product",
+    "device_vendor",
+    "deviceVendor",
+    "vendor",
+    "Vendor",
+)
+
+
+def _marker_hit(value: Any, markers: set[str]) -> bool:
+    text = _nonempty(value).lower()
+    if not text or not markers:
+        return False
+    return text in markers or any(m == text or m in text for m in markers)
+
+
+def _alert_as_dict(alert: Any) -> dict[str, Any]:
     if alert is None:
-        return False
+        return {}
     if isinstance(alert, dict):
-        for key in (
-            "device_vendor",
-            "device_product",
-            "deviceVendor",
-            "deviceProduct",
-            "vendor",
-            "product",
-        ):
-            if _matches_flare(alert.get(key)):
-                return True
+        return alert
+    if hasattr(alert, "to_json"):
+        try:
+            payload = alert.to_json()
+            if isinstance(payload, dict):
+                return payload
+        except Exception:
+            pass
+    attrs = getattr(alert, "__dict__", None)
+    return attrs if isinstance(attrs, dict) else {}
+
+
+def _iter_field_group_values(alert: Any) -> list[tuple[str, Any]]:
+    """Yield (name, value) from alert field groups / event cards (Alert.Product)."""
+    found: list[tuple[str, Any]] = []
+    payload = _alert_as_dict(alert)
+
+    def _consume_groups(groups: Any) -> None:
+        if not isinstance(groups, list):
+            return
+        for group in groups:
+            if not isinstance(group, dict):
+                # FieldsGroup object
+                items = getattr(group, "items", None) or []
+                for item in items:
+                    name = _nonempty(
+                        getattr(item, "original_name", None)
+                        or getattr(item, "name", None)
+                    )
+                    if name:
+                        found.append((name, getattr(item, "value", None)))
+                continue
+            items = group.get("items") or group.get("Items") or []
+            if not isinstance(items, list):
+                continue
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                name = _nonempty(
+                    item.get("originalName")
+                    or item.get("OriginalName")
+                    or item.get("name")
+                    or item.get("Name")
+                )
+                if name:
+                    found.append(
+                        (name, item.get("value") if "value" in item else item.get("Value"))
+                    )
+
+    # Alert-level field groups (TIPCommon AlertCard.fields_groups).
+    groups = getattr(alert, "fields_groups", None)
+    if groups:
+        _consume_groups(groups)
+    _consume_groups(payload.get("fieldsGroups") or payload.get("fields") or [])
+
+    # Nested security events (playbook [Alert.Product] often comes from here).
+    events = list(getattr(alert, "security_event_cards", None) or [])
+    if not events:
+        events = list(
+            payload.get("securityEventCards")
+            or payload.get("security_event_cards")
+            or payload.get("events")
+            or []
+        )
+    for event in events:
+        event_dict = _alert_as_dict(event)
+        for key in _PRODUCT_FIELD_KEYS:
+            if key in event_dict:
+                found.append((key, event_dict.get(key)))
+        _consume_groups(event_dict.get("fields") or event_dict.get("fieldsGroups") or [])
+        # Flattened event-card fields already converted elsewhere.
+        flat = flatten_event_card_fields(event)
+        for key in _PRODUCT_FIELD_KEYS:
+            if key in flat:
+                found.append((key, flat.get(key)))
+    return found
+
+
+def _alert_fields_match(alert: Any, markers: set[str], keys: tuple[str, ...] = _PRODUCT_FIELD_KEYS) -> bool:
+    if alert is None or not markers:
         return False
-    for attr in ("device_vendor", "device_product", "vendor", "product"):
-        if _matches_flare(getattr(alert, attr, None)):
+
+    payload = _alert_as_dict(alert)
+    for key in keys:
+        if _marker_hit(payload.get(key), markers):
+            return True
+        # Object attributes (AlertCard.device_product, etc.).
+        snake = key[0].lower() + "".join(
+            ("_" + c.lower() if c.isupper() else c) for c in key[1:]
+        ) if any(c.isupper() for c in key) else key
+        for attr in {key, snake, key.lower()}:
+            if hasattr(alert, attr) and _marker_hit(getattr(alert, attr, None), markers):
+                return True
+
+    # Playbook-style Alert.Product / Product from field groups + nested events.
+    product_names = {
+        "product",
+        "device_product",
+        "deviceproduct",
+        "device_vendor",
+        "devicevendor",
+        "vendor",
+    }
+    for name, value in _iter_field_group_values(alert):
+        if name.lower().replace(" ", "_") in product_names or name.lower() in product_names:
+            if _marker_hit(value, markers):
+                return True
+
+    # Packager rule_generator is "Flare-..." / "Flare - No Title".
+    for key in ("rule_generator", "ruleGenerator"):
+        if _marker_hit(payload.get(key), markers):
+            return True
+        if _marker_hit(getattr(alert, "rule_generator", None), markers):
+            return True
+
+    # display_id / identifier often "Flare:<uid>".
+    for key in ("identifier", "display_id", "displayId", "ticket_id", "ticketId"):
+        text = _nonempty(payload.get(key))
+        if not text and hasattr(alert, key):
+            text = _nonempty(getattr(alert, key, None))
+        if text and text.lower().startswith(tuple(m for m in markers if m)):
+            return True
+    return False
+
+
+def _alert_vendor_product_match(alert: Any) -> bool:
+    return _alert_fields_match(alert, set(_FLARE_MARKERS), _PRODUCT_FIELD_KEYS)
+
+
+def _case_alerts(case_obj: Any) -> list[Any]:
+    case_detail = getattr(case_obj, "case_detail", None) or case_obj
+    alerts = getattr(case_detail, "alerts", None) or []
+    if isinstance(case_detail, dict):
+        alerts = (
+            case_detail.get("alerts")
+            or case_detail.get("alertCards")
+            or case_detail.get("alert_cards")
+            or []
+        )
+    return list(alerts or [])
+
+
+def _case_detail(case_obj: Any) -> Any:
+    return getattr(case_obj, "case_detail", None) or case_obj
+
+
+def matches_integration_name(case_obj: Any, integration_name: str = INTEGRATION_NAME) -> bool:
+    """True when case/alerts look like they came from this SecOps integration name.
+
+    Checks case ``products`` / ``source`` and alert ``product`` / ``device_product``
+    for ``INTEGRATION_NAME`` (packager + platform product field).
+    """
+    markers = {str(integration_name).strip().lower()}
+    markers.discard("")
+    if not markers:
+        return False
+
+    def _hit(value: Any) -> bool:
+        text = _nonempty(value).lower()
+        return bool(text) and (text in markers or any(m in text for m in markers))
+
+    case_detail = _case_detail(case_obj)
+    # Case-level products / source from overview cards.
+    for attr in ("products", "source", "product"):
+        raw = case_detail.get(attr) if isinstance(case_detail, dict) else getattr(case_detail, attr, None)
+        if attr == "products":
+            if any(_hit(t) for t in _tag_names(raw)):
+                return True
+        elif _hit(raw):
+            return True
+
+    if _alert_fields_match(case_detail, markers, _PRODUCT_FIELD_KEYS):
+        return True
+    for alert in _case_alerts(case_obj):
+        # Includes Alert.Product from event/field groups (playbook trigger field).
+        if _alert_fields_match(alert, markers, _PRODUCT_FIELD_KEYS):
+            return True
+    return False
+
+
+def matches_vendor_product_fields(case_obj: Any) -> bool:
+    """True when product/vendor fields match packager constants (Alert.Product)."""
+    markers = set(_VENDOR_PRODUCT_MARKERS)
+    markers.discard("")
+    case_detail = _case_detail(case_obj)
+    if _alert_fields_match(case_detail, markers, _PRODUCT_FIELD_KEYS):
+        return True
+    return any(
+        _alert_fields_match(alert, markers, _PRODUCT_FIELD_KEYS)
+        for alert in _case_alerts(case_obj)
+    )
+
+
+def alert_card_product_values(case_obj: Any) -> list[str]:
+    """Product/vendor strings already on overview alert cards (no event fetch)."""
+    values: list[str] = []
+    for alert in _case_alerts(case_obj):
+        payload = _alert_as_dict(alert)
+        for key in (
+            "device_product",
+            "deviceProduct",
+            "product",
+            "Product",
+            "device_vendor",
+            "deviceVendor",
+            "vendor",
+            "Vendor",
+        ):
+            text = _nonempty(payload.get(key))
+            if not text and hasattr(alert, key):
+                text = _nonempty(getattr(alert, key, None))
+            if not text and key == "device_product":
+                text = _nonempty(getattr(alert, "device_product", None))
+            if not text and key == "device_vendor":
+                text = _nonempty(getattr(alert, "device_vendor", None))
+            if text:
+                values.append(text)
+    # De-dupe preserving order
+    seen: set[str] = set()
+    unique: list[str] = []
+    for item in values:
+        key = item.casefold()
+        if key not in seen:
+            seen.add(key)
+            unique.append(item)
+    return unique
+
+
+def has_known_non_flare_product(case_obj: Any) -> bool:
+    """True when alert cards already name a product and none of them are Flare.
+
+    Used to skip expensive involvedEvents fetches for Vega/other connectors.
+    """
+    values = alert_card_product_values(case_obj)
+    if not values:
+        return False
+    markers = set(_FLARE_MARKERS)
+    markers.discard("")
+    return not any(_marker_hit(value, markers) for value in values)
+
+
+def is_flare_rule_generator(value: Any, vendor_name: str = VENDOR_NAME) -> bool:
+    """True when ``rule_generator`` starts with Flare (packager: ``Flare-…``)."""
+    text = _nonempty(value)
+    if not text:
+        return False
+    prefix = str(vendor_name or VENDOR_NAME).strip().lower()
+    return bool(prefix) and text.lower().startswith(prefix)
+
+
+def alert_rule_generators(case_obj: Any) -> list[str]:
+    """Collect non-empty ``rule_generator`` values from case alert cards."""
+    values: list[str] = []
+    for alert in _case_alerts(case_obj):
+        if isinstance(alert, dict):
+            text = _nonempty(alert.get("rule_generator") or alert.get("ruleGenerator"))
+        else:
+            text = _nonempty(getattr(alert, "rule_generator", None))
+            if not text:
+                payload = _alert_as_dict(alert)
+                text = _nonempty(
+                    payload.get("rule_generator") or payload.get("ruleGenerator")
+                )
+        if text:
+            values.append(text)
+    seen: set[str] = set()
+    unique: list[str] = []
+    for item in values:
+        key = item.casefold()
+        if key not in seen:
+            seen.add(key)
+            unique.append(item)
+    return unique
+
+
+def case_has_flare_rule_generator(
+    case_obj: Any, vendor_name: str = VENDOR_NAME
+) -> bool:
+    """True when any alert ``rule_generator`` is Flare-prefixed."""
+    return any(
+        is_flare_rule_generator(value, vendor_name)
+        for value in alert_rule_generators(case_obj)
+    )
+
+
+def event_fields_match_flare(event_fields: dict[str, Any] | None) -> bool:
+    """True when a flattened event map has Alert.Product / vendor = Flare."""
+    if not event_fields:
+        return False
+    markers = set(_FLARE_MARKERS)
+    markers.discard("")
+    for key in _PRODUCT_FIELD_KEYS:
+        if _marker_hit(event_fields.get(key), markers):
+            return True
+    # Ontology / UI label
+    for key in ("Product", "Vendor", "device_product", "device_vendor", "product", "vendor"):
+        if _marker_hit(event_fields.get(key), markers):
+            return True
+    return False
+
+
+def is_flare_case_by_fields(
+    case_obj: Any,
+    event_field_maps: list[dict[str, Any]] | None = None,
+) -> bool:
+    """Field-based Flare detection (no tag filter).
+
+    Order:
+    1. ``INTEGRATION_NAME`` on products / Alert.Product / device_product
+    2. Fallback: ``DEVICE_PRODUCT`` / ``PRODUCT_NAME`` / ``VENDOR_NAME`` on
+       vendor/product fields (same values the connector packs)
+    3. Optional flattened event maps (One Platform involvedEvents) — playbooks
+       resolve ``[Alert.Product]`` from these when alert cards omit product.
+    """
+    if matches_integration_name(case_obj, INTEGRATION_NAME):
+        return True
+    if matches_vendor_product_fields(case_obj):
+        return True
+    for fields in event_field_maps or []:
+        if event_fields_match_flare(fields):
             return True
     return False
 
@@ -194,15 +533,8 @@ def is_flare_case(case_obj: Any, vendor_name: str = VENDOR_NAME) -> bool:
         text = _nonempty(value).lower()
         return bool(text) and (text in markers or any(m in text for m in markers))
 
-    case_detail = getattr(case_obj, "case_detail", None) or case_obj
-    alerts = getattr(case_detail, "alerts", None) or []
-    if isinstance(case_detail, dict):
-        alerts = (
-            case_detail.get("alerts")
-            or case_detail.get("alertCards")
-            or case_detail.get("alert_cards")
-            or []
-        )
+    case_detail = _case_detail(case_obj)
+    alerts = _case_alerts(case_obj)
 
     # 1) device_vendor / device_product on alerts (and case-level if present).
     if _alert_vendor_product_match(case_detail):
@@ -365,18 +697,9 @@ def build_case_description(
     return build_ungrouped_description(fields, fallback_title=fallback_title)
 
 
-def product_ids_from_flare_case(case_obj: Any) -> list[str]:
-    """Stable product IDs for BaseSyncJob tracking (uids / alert identifiers)."""
-    if not is_flare_case(case_obj):
-        return []
-    case_detail = getattr(case_obj, "case_detail", None) or case_obj
-    alerts = getattr(case_detail, "alerts", None) or []
-    if isinstance(case_detail, dict):
-        alerts = (
-            case_detail.get("alerts")
-            or case_detail.get("alertCards")
-            or []
-        )
+def _collect_alert_product_ids(case_obj: Any) -> list[str]:
+    case_detail = _case_detail(case_obj)
+    alerts = _case_alerts(case_obj)
     ids: set[str] = set()
     for alert in alerts:
         if isinstance(alert, dict):
@@ -406,3 +729,24 @@ def product_ids_from_flare_case(case_obj: Any) -> list[str]:
         if case_id is not None:
             ids.add(str(case_id))
     return sorted(ids)
+
+
+def product_ids_from_flare_case(case_obj: Any) -> list[str]:
+    """Stable product IDs for BaseSyncJob tracking (uids / alert identifiers)."""
+    if not is_flare_case(case_obj):
+        return []
+    return _collect_alert_product_ids(case_obj)
+
+
+def product_ids_from_flare_case_by_fields(
+    case_obj: Any,
+    event_field_maps: list[dict[str, Any]] | None = None,
+) -> list[str]:
+    """Like ``product_ids_from_flare_case`` but field-based (no tag requirement).
+
+    Uses ``INTEGRATION_NAME`` first, then vendor/product constants, then optional
+    event field maps (``Alert.Product``).
+    """
+    if not is_flare_case_by_fields(case_obj, event_field_maps=event_field_maps):
+        return []
+    return _collect_alert_product_ids(case_obj)

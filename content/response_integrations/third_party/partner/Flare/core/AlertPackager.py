@@ -766,10 +766,11 @@ def create_alerts(
         tenant_key,
     )
 
-    for index, event in enumerate(events):
+    for index, event in enumerate(events, start=1):
         source_type = _source_type(event)
         finding_key = _uid(event) or str(uuid.uuid4())
-        alert_id = f"{tenant_key}:{finding_key}"
+        ingest_test_suffix = ":test-115"
+        alert_id = f"{tenant_key}:{finding_key}{ingest_test_suffix}"
         severity = _severity(event)
         start_time, end_time = _event_start_end_times(event, current_time)
         description = _description(event)
@@ -777,9 +778,9 @@ def create_alerts(
         source_url = _source_system_url(event)
 
         alert = AlertInfo()
-        alert.display_id = f"{VENDOR_NAME}:{finding_key}"
-        alert.ticket_id = alert_id
-        alert.rule_generator = _case_rule_generator(event)
+        alert.display_id = f"{VENDOR_NAME}:{finding_key}{ingest_test_suffix}-{index}"
+        alert.ticket_id = alert_id+ingest_test_suffix+str(index)
+        alert.rule_generator = f"{_case_rule_generator(event)}-{index}"
         alert.device_event_class_id = alert_id
         alert.name = _title(event)
         grouping_key = _grouping_key(event)
