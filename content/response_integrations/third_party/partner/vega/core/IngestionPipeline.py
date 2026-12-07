@@ -222,7 +222,9 @@ class IngestionPipeline(CaseEmissionMixin, RelatedBackfillMixin):
                 return candidate
         return candidates[0] if candidates else ""
 
-    def _lookup_prefetched_events(self, events_by_id: dict[str, list], alert_id: str) -> list | None:
+    def _lookup_prefetched_events(
+        self, events_by_id: dict[str, list[SingleJson]], alert_id: str
+    ) -> list[SingleJson] | None:
         if alert_id in events_by_id:
             return list(events_by_id.get(alert_id) or [])
         if not is_graphql_alert_id(alert_id):
@@ -232,11 +234,13 @@ class IngestionPipeline(CaseEmissionMixin, RelatedBackfillMixin):
                 return list(value or [])
         return None
 
-    def _apply_prefetched_events(self, record: SingleJson, events_by_id: dict[str, list]) -> SingleJson:
+    def _apply_prefetched_events(
+        self, record: SingleJson, events_by_id: dict[str, list[SingleJson]]
+    ) -> SingleJson:
         """Attach only the events fetched for this alert's own id."""
         record = dict(record)
         candidates = record_alert_ids(record)
-        events: list = []
+        events: list[SingleJson] = []
         for alert_id in candidates:
             matched = self._lookup_prefetched_events(events_by_id, alert_id)
             if matched is None:
@@ -256,7 +260,7 @@ class IngestionPipeline(CaseEmissionMixin, RelatedBackfillMixin):
         except (TypeError, ValueError):
             return MAX_EVENTS_PER_ALERT_DEFAULT
 
-    def _fetch_events_for_alerts(self, alerts: list[SingleJson]) -> dict[str, list]:
+    def _fetch_events_for_alerts(self, alerts: list[SingleJson]) -> dict[str, list[SingleJson]]:
         """Load Vega alert-events for these signals. UUID ids batched (max 10)."""
         cap = self._event_fetch_cap()
         if cap == 0:
@@ -294,7 +298,7 @@ class IngestionPipeline(CaseEmissionMixin, RelatedBackfillMixin):
                 exc,
             )
             return self._fetch_events_one_by_one(alerts)
-        events_by_id: dict[str, list] = {}
+        events_by_id: dict[str, list[SingleJson]] = {}
         if isinstance(fetched, dict):
             for key, value in fetched.items():
                 alert_id = str(key or "").strip()
@@ -302,8 +306,8 @@ class IngestionPipeline(CaseEmissionMixin, RelatedBackfillMixin):
                     events_by_id[alert_id] = list(value or [])
         return events_by_id
 
-    def _fetch_events_one_by_one(self, alerts: list[SingleJson]) -> dict[str, list]:
-        events_by_id: dict[str, list] = {}
+    def _fetch_events_one_by_one(self, alerts: list[SingleJson]) -> dict[str, list[SingleJson]]:
+        events_by_id: dict[str, list[SingleJson]] = {}
         for alert in alerts:
             if not isinstance(alert, dict):
                 continue
@@ -335,7 +339,7 @@ class IngestionPipeline(CaseEmissionMixin, RelatedBackfillMixin):
         if cap == 0:
             record["alert_events"] = []
             return record
-        events: list = []
+        events: list[SingleJson] = []
         for alert_id in candidates:
             try:
                 events = self.manager.get_all_alert_events(

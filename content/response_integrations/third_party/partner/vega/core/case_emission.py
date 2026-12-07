@@ -519,7 +519,7 @@ class CaseEmissionMixin:
         label = (
             f"{display_id} ({identifier})" if display_id and display_id != identifier else (identifier or display_id)
         )
-        resolved_index: dict[str, dict] = {}
+        resolved_index: dict[str, SingleJson] = {}
         for alert in related or []:
             if not isinstance(alert, dict):
                 continue

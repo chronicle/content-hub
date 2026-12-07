@@ -430,8 +430,8 @@ class VegaManager:
         deadline_monotonic: float | None = None,
         start_offset: int = 0,
         page_size: int | None = None,
-    ) -> list:
-        collected: list = []
+    ) -> list[SingleJson]:
+        collected: list[SingleJson] = []
         offset = max(int(start_offset or 0), 0)
         truncated = False
         requested_page = GRAPHQL_PAGE_SIZE if page_size is None else max(int(page_size), 1)
@@ -496,7 +496,7 @@ class VegaManager:
         deadline_monotonic: float | None = None,
         start_offset: int = 0,
         page_size: int | None = None,
-    ) -> list:
+    ) -> list[SingleJson]:
         """Page getAlerts. Pass alertIds to resolve incident-related alerts.
 
         start_offset resumes a previous scan instead of reading page 0 again.
@@ -519,7 +519,7 @@ class VegaManager:
         variables: SingleJson,
         max_records: int | None = None,
         deadline_monotonic: float | None = None,
-    ) -> list:
+    ) -> list[SingleJson]:
         """Page getIncidents and return incident records up to max_records."""
         self.last_fetch_truncated = False
         return self._paged(
@@ -531,7 +531,7 @@ class VegaManager:
             deadline_monotonic=deadline_monotonic,
         )
 
-    def _dedupe_alert_ids(self, alert_ids: list) -> list[str]:
+    def _dedupe_alert_ids(self, alert_ids: list[str]) -> list[str]:
         unique: list[str] = []
         seen: set[str] = set()
         for item in alert_ids or []:
@@ -725,8 +725,8 @@ class VegaManager:
         max_records: int,
         label: str,
         deadline_monotonic: float | None = None,
-    ) -> list:
-        collected: list = []
+    ) -> list[SingleJson]:
+        collected: list[SingleJson] = []
         offset = 0
         total: int | None = None
         self.last_fetch_truncated = False
@@ -796,7 +796,7 @@ class VegaManager:
         from .mapping import normalize_alert_event
 
         requested = self._dedupe_alert_ids(alert_ids)
-        collected: dict[str, list] = {alert_id: [] for alert_id in requested}
+        collected: dict[str, list[SingleJson]] = {alert_id: [] for alert_id in requested}
         if not requested:
             return {}
         page_size = max(int(page_size or 1), 1)
@@ -939,7 +939,7 @@ class VegaManager:
         incident_id: str,
         page_size: int = TIMELINE_PAGE_SIZE,
         deadline_monotonic: float | None = None,
-    ) -> list:
+    ) -> list[SingleJson]:
         """Fetch every timeline page for one incident id."""
         return self._collect_paged(
             lambda limit, offset: self.get_incident_timeline(incident_id, limit, offset),
@@ -980,7 +980,7 @@ class VegaManager:
         vega_ids = [item for item in unique if item not in graphql_set]
         found: dict[str, SingleJson] = {}
 
-        def _index(records: list, requested: list[str]) -> None:
+        def _index(records: list[SingleJson], requested: list[str]) -> None:
             by_key: dict[str, SingleJson] = {}
             for record in records or []:
                 if not isinstance(record, dict):
@@ -1000,7 +1000,7 @@ class VegaManager:
                 if match:
                     found[req] = match
 
-        def _fetch(var_key: str, batch: list[str]) -> list:
+        def _fetch(var_key: str, batch: list[str]) -> list[SingleJson]:
             try:
                 return self.get_incidents({var_key: batch}, max_records=len(batch)) or []
             except VegaBadRequestException as exc:

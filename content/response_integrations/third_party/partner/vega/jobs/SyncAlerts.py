@@ -5,7 +5,8 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any
 
-from SiemplifyUtils import unix_now
+from soar_sdk.SiemplifyDataModel import InsightSeverity, InsightType
+from soar_sdk.SiemplifyUtils import unix_now
 from TIPCommon.base.job.base_sync_job import BaseSyncJob
 from TIPCommon.base.job.job_case import JobCase
 from TIPCommon.rest.soar_api import (
@@ -17,7 +18,6 @@ from TIPCommon.rest.soar_api import (
     set_alert_priority,
 )
 from TIPCommon.soar_ops import get_users_profile_cards_with_pagination
-from soar_sdk.SiemplifyDataModel import InsightSeverity, InsightType
 
 from ..core import constants
 from ..core.assignee_sync import (
@@ -175,7 +175,15 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
         if hours > 0:
             return super().get_last_run_time()
 
-        last_ms = int(self._fetch_timestamp_by_unique_id(datetime_format=False) or 0)
+        # Public SOAR context API (same store BaseSyncJob uses for its watermark).
+        raw = self.soar_job.get_job_context_property(
+            self.name_id,
+            self.soar_job.TIMESTAMP_KEY,
+        )
+        try:
+            last_ms = int(raw or 0)
+        except (TypeError, ValueError):
+            last_ms = 0
         result = last_ms if last_ms > 0 else int(unix_now())
         self.logger.info(f"Last success time (Max Hours Backwards=0). Unix:{result}")
         return result
@@ -775,7 +783,11 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
             self.logger.warn(f"Unable to set description on case {case_id}: {exc}")
 
     def _insight_watermark_ms(self, case_id: int | str) -> int:
-        raw = self._get_case_context_property(str(case_id), constants.CASE_INSIGHT_INCIDENT_UPDATED_MS_KEY)
+        raw = self.soar_job.get_context_property(
+            context_type=1,
+            identifier=str(case_id),
+            property_key=constants.CASE_INSIGHT_INCIDENT_UPDATED_MS_KEY,
+        )
         text = str(raw or "").strip()
         if not text:
             return 0
@@ -792,10 +804,11 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
             )
             return
         try:
-            self._set_case_context_property(
-                str(case_id),
-                constants.CASE_INSIGHT_INCIDENT_UPDATED_MS_KEY,
-                str(incident_ms),
+            self.soar_job.set_context_property(
+                context_type=1,
+                identifier=str(case_id),
+                property_key=constants.CASE_INSIGHT_INCIDENT_UPDATED_MS_KEY,
+                property_value=str(incident_ms),
             )
         except Exception as exc:
             self.logger.warn(f"Unable to store insight watermark on case {case_id}: {exc}")
@@ -1106,18 +1119,32 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
                     self.logger.warn(f"Unable to set Vega alert severity for {vega_id}: {exc}")
 
     def _is_case_context_flag(self, case_id: int | str, key: str) -> bool:
-        raw = self._get_case_context_property(str(case_id), key)
+        raw = self.soar_job.get_context_property(
+            context_type=1,
+            identifier=str(case_id),
+            property_key=key,
+        )
         return str(raw or "").strip() in {"1", "true", "True"}
 
     def _mark_case_context_flag(self, case_id: int | str, key: str, *, label: str) -> None:
         try:
-            self._set_case_context_property(str(case_id), key, "1")
+            self.soar_job.set_context_property(
+                context_type=1,
+                identifier=str(case_id),
+                property_key=key,
+                property_value="1",
+            )
         except Exception as exc:
             self.logger.warn(f"Unable to mark case {case_id} {label} as seeded: {exc}")
 
     def _clear_case_context_flag(self, case_id: int | str, key: str, *, label: str) -> None:
         try:
-            self._set_case_context_property(str(case_id), key, "0")
+            self.soar_job.set_context_property(
+                context_type=1,
+                identifier=str(case_id),
+                property_key=key,
+                property_value="0",
+            )
         except Exception as exc:
             self.logger.warn(f"Unable to clear case {case_id} {label} flag: {exc}")
 
