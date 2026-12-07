@@ -174,25 +174,6 @@ def test_max_alerts_in_case_caps_and_sets_overflow_meta() -> None:
     assert [record["id"] for _, record in records] == ["alert-1", "alert-2"]
 
 
-def test_alert_filters_hard_drop_related_signals() -> None:
-    manager = _sample_manager()
-    for alert in manager.alerts:
-        if alert["id"] == "alert-1":
-            alert["status"] = "OPEN"
-        elif alert["id"] == "alert-2":
-            alert["status"] = "RESOLVED"
-        elif alert["id"] == "alert-3":
-            alert["status"] = "OPEN"
-    result = _pipeline(
-        manager,
-        alert_severities="HIGH,CRITICAL",
-        alert_statuses="OPEN",
-    ).run()
-    records = result["records"]
-    assert [record["id"] for _, record in records] == ["alert-1"]
-    assert soar_meta(records[0][1])["total_signals"] == 3
-
-
 def test_does_not_fetch_unrelated_alerts() -> None:
     manager = _sample_manager()
     result = _pipeline(manager).run()
@@ -243,17 +224,6 @@ def test_preview_returns_signal_samples() -> None:
     assert preview["related_alert_count"] == 3
     assert preview["include_unrelated"] is False
     assert len(preview["records"]) == 2
-    assert all(kind == ENTITY_TYPE_ALERT for kind, _ in preview["records"])
-
-
-def test_preview_samples_survive_default_verdict_filter() -> None:
-    """YAML Alert Verdicts omit BENIGN; blank stub/full verdict must not wipe samples."""
-    manager = _sample_manager()
-    preview = _pipeline(
-        manager,
-        alert_verdicts="MALICIOUS,SUSPICIOUS,INCONCLUSIVE,NA",
-    ).preview(sample_limit=5)
-    assert len(preview["records"]) == 3
     assert all(kind == ENTITY_TYPE_ALERT for kind, _ in preview["records"])
 
 

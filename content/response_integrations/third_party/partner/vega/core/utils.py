@@ -14,7 +14,6 @@ from typing import Any, Iterable
 from urllib.parse import urlparse
 
 from .constants import (
-    ALERT_STATUS_OPTIONS,
     BACKFILL_MAX,
     BACKFILL_MIN,
     INCIDENT_INVESTIGATION_STATUS_OPTIONS,
@@ -36,9 +35,6 @@ from .constants import (
     MSG_TIMEOUT,
     MSG_UNAUTHORIZED,
     MSG_UNREACHABLE,
-    PARAM_ALERT_SEVERITIES,
-    PARAM_ALERT_STATUSES,
-    PARAM_ALERT_VERDICTS,
     PARAM_BACKFILL,
     PARAM_INCIDENT_INVESTIGATION_STATUSES,
     PARAM_INCIDENT_SEVERITIES,
@@ -250,26 +246,6 @@ def resolve_multi_filter(
     return resolved
 
 
-def resolve_alert_filters(config: dict) -> dict:
-    return {
-        "severities": resolve_multi_filter(
-            config.get("alert_severities"),
-            SEVERITY_OPTIONS,
-            param_name=PARAM_ALERT_SEVERITIES,
-        ),
-        "statuses": resolve_multi_filter(
-            config.get("alert_statuses"),
-            ALERT_STATUS_OPTIONS,
-            param_name=PARAM_ALERT_STATUSES,
-        ),
-        "verdicts": resolve_multi_filter(
-            config.get("alert_verdicts"),
-            VERDICT_OPTIONS,
-            param_name=PARAM_ALERT_VERDICTS,
-        ),
-    }
-
-
 def resolve_incident_filters(config: dict) -> dict:
     return {
         "severities": resolve_multi_filter(
@@ -411,9 +387,6 @@ class ConnectorConfig:
     access_key: Any
     lookback_minutes: Any
     backfill_days: Any
-    alert_severities: Any = ""
-    alert_statuses: Any = ""
-    alert_verdicts: Any = ""
     incident_severities: Any = ""
     incident_user_statuses: Any = ""
     incident_investigation_statuses: Any = ""
@@ -444,27 +417,6 @@ def validate_connector_fields(config: ConnectorConfig) -> None:
     _check(lambda: require_secret(config.access_key, "Access Key"))
     _check(lambda: parse_lookback_minutes(config.lookback_minutes))
     _check(lambda: parse_backfill_days(config.backfill_days))
-    _check(
-        lambda: resolve_multi_filter(
-            config.alert_severities,
-            SEVERITY_OPTIONS,
-            param_name=PARAM_ALERT_SEVERITIES,
-        )
-    )
-    _check(
-        lambda: resolve_multi_filter(
-            config.alert_statuses,
-            ALERT_STATUS_OPTIONS,
-            param_name=PARAM_ALERT_STATUSES,
-        )
-    )
-    _check(
-        lambda: resolve_multi_filter(
-            config.alert_verdicts,
-            VERDICT_OPTIONS,
-            param_name=PARAM_ALERT_VERDICTS,
-        )
-    )
     _check(
         lambda: resolve_multi_filter(
             config.incident_severities,

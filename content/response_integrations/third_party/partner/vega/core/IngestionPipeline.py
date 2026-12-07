@@ -54,7 +54,6 @@ from .utils import (
     parse_backfill_days,
     parse_iso_timestamp,
     parse_lookback_minutes,
-    resolve_alert_filters,
     resolve_incident_filters,
     safe_log,
     to_iso,
@@ -71,9 +70,6 @@ class IngestionPipeline(CaseEmissionMixin, RelatedBackfillMixin):
         manager: Any,
         lookback_minutes: str,
         backfill_days: str,
-        alert_severities: str = "",
-        alert_statuses: str = "",
-        alert_verdicts: str = "",
         incident_severities: str = "",
         incident_user_statuses: str = "",
         incident_investigation_statuses: str = "",
@@ -87,11 +83,6 @@ class IngestionPipeline(CaseEmissionMixin, RelatedBackfillMixin):
         self.max_fetch = max_fetch
         self.lookback_minutes = parse_lookback_minutes(lookback_minutes)
         self.backfill_days = parse_backfill_days(backfill_days)
-        self.alert_filters = resolve_alert_filters({
-            "alert_severities": alert_severities,
-            "alert_statuses": alert_statuses,
-            "alert_verdicts": alert_verdicts,
-        })
         # Always load full related-signal metadata for ranking / packaging.
         self.fetch_related_alert_metadata = True
         self.max_alerts_in_case = max(1, int(max_alerts_in_case or MAX_ALERTS_IN_CASE_DEFAULT))
@@ -129,15 +120,6 @@ class IngestionPipeline(CaseEmissionMixin, RelatedBackfillMixin):
         include_time: bool = True,
     ) -> SingleJson:
         payload: SingleJson = {}
-        if not (alert_ids or vega_alert_ids):
-            filters = self.alert_filters
-            payload = {
-                "alertSeverities": filters["severities"],
-                "statuses": filters["statuses"],
-                "alertVerdicts": filters["verdicts"],
-            }
-        # ID lookups skip connector alert filters so nested related alerts
-        # keep their Vega labels instead of being replaced by stubs.
         if alert_ids:
             payload["alertIds"] = alert_ids
         if vega_alert_ids:
@@ -642,13 +624,12 @@ class IngestionPipeline(CaseEmissionMixin, RelatedBackfillMixin):
             if not identifier:
                 continue
             incident = self._attach_vega_alerts(incident, window)
-            # Reuse getAlerts rows already loaded into vega_alerts (empty {}
-            # left only stubs, which default verdict filters wiped to 0 samples).
+            # Reuse getAlerts rows already loaded into vega_alerts.
             related_index = index_alert_records(
                 [item for item in (incident.get("vega_alerts") or []) if isinstance(item, dict)]
             )
             related = self._resolve_related_alerts(incident, related_index)
-            selected = rank_signals(related, self.max_alerts_in_case, filters=self.alert_filters)
+            selected = rank_signals(related, self.max_alerts_in_case)
             total = max(int(incident.get("alertsCount") or 0), len(related))
             for rank, alert in enumerate(selected, start=1):
                 if added >= remaining:

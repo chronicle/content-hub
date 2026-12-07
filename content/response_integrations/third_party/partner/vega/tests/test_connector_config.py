@@ -22,9 +22,6 @@ def _valid_config(**overrides) -> ConnectorConfig:
         "access_key": "secret",
         "lookback_minutes": "5",
         "backfill_days": "30",
-        "alert_severities": "LOW,HIGH",
-        "alert_statuses": "",
-        "alert_verdicts": "",
         "incident_severities": "",
         "incident_user_statuses": "",
         "incident_investigation_statuses": "",
@@ -60,7 +57,7 @@ def test_validate_connector_fields_lists_every_invalid_field() -> None:
                 api_root="http://not-https.example",
                 access_key_id="",
                 lookback_minutes="999",
-                alert_severities="URGENT",
+                incident_severities="URGENT",
                 max_events_in_alert="999",
                 max_alerts_in_case="0",
                 python_timeout="abc",
@@ -71,7 +68,7 @@ def test_validate_connector_fields_lists_every_invalid_field() -> None:
     assert "API Root" in text
     assert "Access Key ID" in text
     assert "Fetch Lookback Minutes" in text
-    assert "Alert Severities to Fetch" in text
+    assert "Incident Severities to Fetch" in text
     assert "Max Events in Alert" in text
     assert "Max Alerts in Case" in text
     assert "PythonProcessTimeout" in text
