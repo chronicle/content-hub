@@ -96,7 +96,7 @@ IDS_CHUNK = 50
 class TimeoutHTTPAdapter(HTTPAdapter):
     """HTTPAdapter that applies a default timeout when none is specified per request."""
 
-    def __init__(self, timeout: float = DEFAULT_TIMEOUT, *args: Any, **kwargs: Any) -> None:
+    def __init__(self, *args: Any, timeout: float = DEFAULT_TIMEOUT, **kwargs: Any) -> None:
         self.timeout = timeout
         super().__init__(*args, **kwargs)
 
@@ -128,13 +128,13 @@ class SalesforceManager:
 
     def __init__(
         self,
-        username,
-        password,
-        security_token,
-        server_addr=None,
-        verify_ssl=False,
+        username: str,
+        password: str,
+        security_token: str,
+        server_addr: str | None = None,
+        verify_ssl: bool = False,
         timeout: float = DEFAULT_TIMEOUT,
-    ):
+    ) -> None:
         session = requests.Session()
         session.verify = verify_ssl
         adapter = TimeoutHTTPAdapter(timeout=timeout)
@@ -223,7 +223,11 @@ class SalesforceManager:
             SalesforceManagerError: If max_records is out of range.
 
         """
-        if isinstance(max_records, bool) or not isinstance(max_records, int) or not 1 <= max_records <= MAX_RECORDS_LIMIT:
+        if (
+            isinstance(max_records, bool)
+            or not isinstance(max_records, int)
+            or not 1 <= max_records <= MAX_RECORDS_LIMIT
+        ):
             raise SalesforceManagerError(INVALID_MAX_RECORDS_MSG)
         query: str = format_soql(
             "SELECT {:literal} FROM Case ORDER BY CreatedDate DESC LIMIT {:literal}",

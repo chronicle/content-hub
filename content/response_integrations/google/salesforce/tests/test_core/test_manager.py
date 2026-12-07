@@ -285,6 +285,14 @@ def test_timeout_http_adapter_applies_default_timeout() -> None:
         assert super_send.call_args.kwargs["timeout"] == 10
 
 
+def test_timeout_http_adapter_preserves_http_adapter_positional_args() -> None:
+    """TimeoutHTTPAdapter keeps HTTPAdapter positional parameters intact when timeout is keyword-only."""
+    adapter = TimeoutHTTPAdapter(20, 30, timeout=45)
+    assert adapter._pool_connections == 20
+    assert adapter._pool_maxsize == 30
+    assert adapter.timeout == 45
+
+
 def test_run_query_stops_pagination_once_max_records_reached(manager: SalesforceManager) -> None:
     """run_query halts query_more as soon as max_records items are collected and slices excess."""
     manager.sf.query.return_value = {

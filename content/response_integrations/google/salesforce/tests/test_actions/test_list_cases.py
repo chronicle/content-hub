@@ -177,3 +177,29 @@ def test_list_cases_handles_missing_required_config_cleanly(sf_cls: MagicMock) -
     assert siemplify.end.call_args.args[1:] == ("false", EXECUTION_STATE_FAILED)
     assert siemplify.end.call_args.args[0].startswith('Error executing action "List Cases". Reason:')
     sf_cls.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "verify_ssl_override",
+    [
+        pytest.param(None, id="omitted"),
+        pytest.param("", id="empty-string"),
+        pytest.param(False, id="native-false"),
+    ],
+)
+def test_list_cases_defaults_verify_ssl_to_false_when_omitted_or_empty(
+    sf_cls: MagicMock, verify_ssl_override: Any
+) -> None:
+    """Omitting Verify SSL or passing an empty/False value succeeds and defaults verify_ssl to False."""
+    config: dict[str, Any] = {k: v for k, v in CONFIG.items() if k != "Verify SSL"}
+    if verify_ssl_override is not None:
+        config["Verify SSL"] = verify_ssl_override
+
+    with patch.object(ListCases, "SiemplifyAction") as action_cls:
+        siemplify: MagicMock = action_cls.return_value
+        siemplify.get_configuration.return_value = config
+        siemplify.parameters = {}
+        ListCases.main()
+
+    assert sf_cls.call_args.kwargs["session"].verify is False
+    siemplify.end.assert_called_once_with("Found 0 cases.", "true")

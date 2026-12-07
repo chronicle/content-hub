@@ -84,3 +84,30 @@ def test_ping_handles_missing_required_config_cleanly(sf_client: MagicMock) -> N
     assert siemplify.end.call_args.args[1:] == ("false", EXECUTION_STATE_FAILED)
     assert siemplify.end.call_args.args[0].startswith("Failed to connect to the Salesforce server! Error is ")
     sf_client.query.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "verify_ssl_override",
+    [
+        pytest.param(None, id="omitted"),
+        pytest.param("", id="empty-string"),
+        pytest.param(False, id="native-false"),
+    ],
+)
+def test_ping_defaults_verify_ssl_to_false_when_omitted_or_empty(verify_ssl_override: object) -> None:
+    """Omitting Verify SSL or passing an empty/False value succeeds and defaults verify_ssl to False."""
+    config: dict[str, object] = {k: v for k, v in CONFIG.items() if k != "Verify SSL"}
+    if verify_ssl_override is not None:
+        config["Verify SSL"] = verify_ssl_override
+
+    with (
+        patch("salesforce.core.SalesforceManager.Salesforce") as salesforce_cls,
+        patch.object(Ping, "SiemplifyAction") as action_cls,
+    ):
+        salesforce_cls.return_value.query.return_value = {"records": [{"Id": "500A"}], "done": True}
+        siemplify: MagicMock = action_cls.return_value
+        siemplify.get_configuration.return_value = config
+        Ping.main()
+
+    assert salesforce_cls.call_args.kwargs["session"].verify is False
+    siemplify.end.assert_called_once_with("Successfully connected.", "true")

@@ -14,8 +14,78 @@
 
 from __future__ import annotations
 
-from .constants import DEFAULT_MAX_RECORDS, INVALID_MAX_RECORDS_MSG, MAX_RECORDS_LIMIT
+from typing import TYPE_CHECKING
+
+from TIPCommon.extraction import extract_configuration_param
+
+from .constants import DEFAULT_MAX_RECORDS, INTEGRATION_NAME, INVALID_MAX_RECORDS_MSG, MAX_RECORDS_LIMIT
 from .exceptions import SalesforceManagerError
+from .SalesforceManager import SalesforceManager
+
+if TYPE_CHECKING:
+    from soar_sdk.SiemplifyAction import SiemplifyAction
+
+
+def create_salesforce_manager(siemplify: SiemplifyAction) -> SalesforceManager:
+    """Extract Salesforce integration configuration and initialize a SalesforceManager.
+
+    Args:
+        siemplify: Active Siemplify action instance.
+
+    Returns:
+        Configured SalesforceManager instance.
+
+    """
+    server_addr = extract_configuration_param(
+        siemplify,
+        provider_name=INTEGRATION_NAME,
+        param_name="Api Root",
+        input_type=str,
+        is_mandatory=True,
+        print_value=True,
+    )
+    username = extract_configuration_param(
+        siemplify,
+        provider_name=INTEGRATION_NAME,
+        param_name="Username",
+        input_type=str,
+        is_mandatory=True,
+        print_value=True,
+    )
+    password = extract_configuration_param(
+        siemplify,
+        provider_name=INTEGRATION_NAME,
+        param_name="Password",
+        input_type=str,
+        is_mandatory=True,
+        print_value=False,
+        remove_whitespaces=False,
+    )
+    token = extract_configuration_param(
+        siemplify,
+        provider_name=INTEGRATION_NAME,
+        param_name="Token",
+        input_type=str,
+        is_mandatory=True,
+        print_value=False,
+        remove_whitespaces=False,
+    )
+    verify_ssl = extract_configuration_param(
+        siemplify,
+        provider_name=INTEGRATION_NAME,
+        param_name="Verify SSL",
+        default_value=False,
+        input_type=bool,
+        is_mandatory=False,
+        print_value=True,
+    )
+    return SalesforceManager(
+        username,
+        password,
+        token,
+        server_addr=server_addr,
+        verify_ssl=verify_ssl,
+    )
 
 
 def parse_max_records(max_records: str | None) -> int:
