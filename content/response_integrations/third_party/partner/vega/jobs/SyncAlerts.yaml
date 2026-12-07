@@ -35,10 +35,14 @@ parameters:
 -   name: Max Alerts in Case
     default_value: '30'
     type: integer
-    description: 'Must match the connector Max Alerts in Case. Duplicate Vega-tagged
+    description: 'Enter an integer from 1 to 90. Default is 30. Must match the
+        connector Max Alerts in Case. Keep this value less than or equal to the
+        Alerts Grouping setting for max alerts grouped into a case so SecOps does
+        not open multiple cases for the same Vega incident. Duplicate Vega-tagged
         cases for the same incident are merged only when the combined alert count
-        stays at or under this limit. No comment or tag is written on merge.'
-    is_mandatory: true
+        stays at or under this limit. No comment or tag is written on merge. Empty
+        uses 30; other invalid values fail the job.'
+    is_mandatory: false
 -   name: Severity (Bidirectional)
     default_value: true
     type: boolean
@@ -92,17 +96,18 @@ parameters:
     is_mandatory: false
 description: 'First merges open Vega-tagged cases in the job time range that share
     the same incident id (when under Max Alerts in Case, no merge comment/tag). Then
-    sets case description, writes the Vega incident insight, applies Vega incident
-    plus alert label names as SecOps case tags, and on first touch populates case
-    priority, assignee, and comments from Vega (incident cases only). Status is not
-    seeded in the Max Hours Backwards lookback; with Status (Bidirectional) it syncs
-    only for updates after the job watermark. Discovers Vega-side changes via
-    time-window getIncidents/getAlerts(updatedFrom) and preloads one incident + one
-    alert batch for the sync set. After first touch, severity/assignee/comments/status
-    sync only when their checkboxes are on (newer update wins for
-    severity/assignee/status; comment prefixes prevent loops). The case must have
-    the "Vega" tag. Prefer a Vega-dedicated Environment Name so non-Vega cases do
-    not consume the sync limit.'
+    sets case description, writes a Vega incident insight (full snapshot) on first
+    sync and again whenever the Vega incident lastUpdated/updatedAt is newer,
+    applies Vega incident plus alert label names as SecOps case tags, and on first
+    touch populates case priority, assignee, and comments from Vega (incident cases
+    only). Status is not seeded in the Max Hours Backwards lookback; with Status
+    (Bidirectional) it syncs only for updates after the job watermark. Discovers
+    Vega-side changes via time-window getIncidents/getAlerts(updatedFrom) and
+    preloads one incident + one alert batch for the sync set. After first touch,
+    severity/assignee/comments/status sync only when their checkboxes are on
+    (newer update wins for severity/assignee/status; comment prefixes prevent
+    loops). The case must have the "Vega" tag. Prefer a Vega-dedicated Environment
+    Name so non-Vega cases do not consume the sync limit.'
 documentation_link: https://vega.io/
 integration: Vega
 creator: admin

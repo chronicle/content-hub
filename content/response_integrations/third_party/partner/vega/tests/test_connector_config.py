@@ -1,8 +1,16 @@
 import pytest
-from core.constants import MSG_BAD_REQUEST, MSG_INVALID_ACCESS_KEY_ID
+from core.constants import (
+    MAX_ALERTS_IN_CASE_DEFAULT,
+    MAX_EVENTS_PER_ALERT_DEFAULT,
+    MSG_BAD_REQUEST,
+    MSG_INVALID_ACCESS_KEY_ID,
+    PARAM_MAX_ALERTS_IN_CASE,
+    PARAM_MAX_EVENTS_IN_ALERT,
+)
 from core.exceptions import VegaBadRequestException, VegaUnauthorizedException, VegaValidationException
 from core.utils import (
     ConnectorConfig,
+    coerce_int_in_range,
     format_test_connection_summary,
     resolve_incident_filters,
     validate_connector_fields,
@@ -26,8 +34,6 @@ def _valid_config(**overrides) -> ConnectorConfig:
         "incident_user_statuses": "",
         "incident_investigation_statuses": "",
         "incident_verdicts": "",
-        "max_events_in_alert": "50",
-        "max_alerts_in_case": "30",
         "python_timeout": "930",
     }
     values.update(overrides)
@@ -58,8 +64,6 @@ def test_validate_connector_fields_lists_every_invalid_field() -> None:
                 access_key_id="",
                 lookback_minutes="999",
                 incident_severities="URGENT",
-                max_events_in_alert="999",
-                max_alerts_in_case="0",
                 python_timeout="abc",
             )
         )
@@ -69,10 +73,39 @@ def test_validate_connector_fields_lists_every_invalid_field() -> None:
     assert "Access Key ID" in text
     assert "Fetch Lookback Minutes" in text
     assert "Incident Severities to Fetch" in text
-    assert "Max Events in Alert" in text
-    assert "Max Alerts in Case" in text
     assert "PythonProcessTimeout" in text
     assert "URGENT" in text
+
+
+def test_coerce_int_in_range_falls_back_for_empty_zero_and_oor() -> None:
+    value, note = coerce_int_in_range(
+        "",
+        PARAM_MAX_ALERTS_IN_CASE,
+        1,
+        90,
+        MAX_ALERTS_IN_CASE_DEFAULT,
+    )
+    assert value == MAX_ALERTS_IN_CASE_DEFAULT
+    assert note and "using default" in note
+
+    value, note = coerce_int_in_range(
+        "0",
+        PARAM_MAX_EVENTS_IN_ALERT,
+        0,
+        200,
+        MAX_EVENTS_PER_ALERT_DEFAULT,
+        treat_zero_as_invalid=True,
+    )
+    assert value == MAX_EVENTS_PER_ALERT_DEFAULT
+    assert note and "using default" in note
+
+    value, note = coerce_int_in_range("999", PARAM_MAX_ALERTS_IN_CASE, 1, 90, MAX_ALERTS_IN_CASE_DEFAULT)
+    assert value == MAX_ALERTS_IN_CASE_DEFAULT
+    assert note and "outside" in note
+
+    value, note = coerce_int_in_range("12", PARAM_MAX_EVENTS_IN_ALERT, 0, 200, MAX_EVENTS_PER_ALERT_DEFAULT)
+    assert value == 12
+    assert note is None
 
 
 def test_format_test_connection_summary_lists_counts() -> None:
@@ -81,6 +114,16 @@ def test_format_test_connection_summary_lists_counts() -> None:
     assert "- Vega incidents: 12" in text
     assert "Showing 5 sample alert(s) below. Nothing was ingested." in text
     assert "related" not in text.lower()
+
+
+def test_format_test_connection_summary_includes_config_notes() -> None:
+    text = format_test_connection_summary(
+        incident_count=1,
+        sample_count=1,
+        notes=["Max Alerts in Case value 0 is outside 1-90; using default 30."],
+    )
+    assert "Configuration notes:" in text
+    assert "using default 30" in text
 
 
 def test_test_connection_maps_graphql_400_to_invalid_access_key_id() -> None:

@@ -49,6 +49,7 @@ from ..core.constants import (
 from ..core.IngestionPipeline import IngestionPipeline
 from ..core.utils import (
     ConnectorConfig,
+    coerce_int_in_range,
     format_test_connection_summary,
     format_user_facing_error,
     parse_int_in_range,
@@ -142,12 +143,12 @@ def _read_params(siemplify: SiemplifyConnectorExecution) -> dict[str, Any]:
         "backfill_days": siemplify.extract_connector_param(param_name=PARAM_BACKFILL, default_value="30"),
         "max_alerts_in_case": siemplify.extract_connector_param(
             param_name=PARAM_MAX_ALERTS_IN_CASE,
-            is_mandatory=True,
+            is_mandatory=False,
             default_value=str(MAX_ALERTS_IN_CASE_DEFAULT),
         ),
         "max_events_in_alert": siemplify.extract_connector_param(
             param_name=PARAM_MAX_EVENTS_IN_ALERT,
-            is_mandatory=True,
+            is_mandatory=False,
             default_value=str(MAX_EVENTS_PER_ALERT_DEFAULT),
         ),
         "incident_severities": siemplify.extract_connector_param(
@@ -180,32 +181,46 @@ def _validate_params(params: dict[str, Any]) -> None:
             incident_user_statuses=params["incident_user_statuses"],
             incident_investigation_statuses=params["incident_investigation_statuses"],
             incident_verdicts=params["incident_verdicts"],
-            max_events_in_alert=params["max_events_in_alert"],
-            max_alerts_in_case=params["max_alerts_in_case"],
             python_timeout=params["python_timeout"],
         )
     )
 
 
-def _build_manager_and_pipeline(
-    siemplify: SiemplifyConnectorExecution,
+def _resolve_max_limits(
     params: dict[str, Any],
-) -> tuple[VegaManager, IngestionPipeline, int]:
-    """Construct VegaManager and IngestionPipeline from connector params."""
-    max_alerts = parse_int_in_range(
-        params["max_alerts_in_case"],
+) -> tuple[int, int, list[str]]:
+    """Resolve Max Alerts / Max Events, falling back to defaults when invalid."""
+    notes: list[str] = []
+    max_alerts, alert_note = coerce_int_in_range(
+        params.get("max_alerts_in_case"),
         PARAM_MAX_ALERTS_IN_CASE,
         MAX_ALERTS_IN_CASE_MIN,
         MAX_ALERTS_IN_CASE_MAX,
-        default=MAX_ALERTS_IN_CASE_DEFAULT,
+        MAX_ALERTS_IN_CASE_DEFAULT,
     )
-    max_events = parse_int_in_range(
-        params["max_events_in_alert"],
+    if alert_note:
+        notes.append(alert_note)
+    max_events, event_note = coerce_int_in_range(
+        params.get("max_events_in_alert"),
         PARAM_MAX_EVENTS_IN_ALERT,
         MAX_EVENTS_PER_ALERT_MIN,
         MAX_EVENTS_PER_ALERT_MAX,
-        default=MAX_EVENTS_PER_ALERT_DEFAULT,
+        MAX_EVENTS_PER_ALERT_DEFAULT,
+        treat_zero_as_invalid=True,
     )
+    if event_note:
+        notes.append(event_note)
+    return max_alerts, max_events, notes
+
+
+def _build_manager_and_pipeline(
+    siemplify: SiemplifyConnectorExecution,
+    params: dict[str, Any],
+) -> tuple[VegaManager, IngestionPipeline, int, list[str]]:
+    """Construct VegaManager and IngestionPipeline from connector params."""
+    max_alerts, max_events, notes = _resolve_max_limits(params)
+    for note in notes:
+        siemplify.LOGGER.warn(note)
     manager = VegaManager(
         VegaClientConfig(
             api_root=params["api_root"],
@@ -228,7 +243,7 @@ def _build_manager_and_pipeline(
         max_fetch=TEST_RUN_MAX_FETCH if params.get("is_test_run") else None,
         logger_instance=siemplify.LOGGER,
     )
-    return manager, pipeline, max_events
+    return manager, pipeline, max_events, notes
 
 
 def _compute_deadline(python_timeout: Any) -> float:
@@ -247,7 +262,7 @@ def _compute_deadline(python_timeout: Any) -> float:
 def _run_test_connection(siemplify: SiemplifyConnectorExecution, params: dict[str, Any]) -> tuple[list[Any], str]:
     """Ping Vega, preview matching records, and return sample AlertInfo packages."""
     _validate_params(params)
-    _manager, pipeline, _max_events = _build_manager_and_pipeline(siemplify, params)
+    _manager, pipeline, _max_events, notes = _build_manager_and_pipeline(siemplify, params)
     _manager.test_connection()
     preview = pipeline.preview()
     # Test UI: keep packages light so up to TEST_RUN_MAX_FETCH samples return.
@@ -255,6 +270,7 @@ def _run_test_connection(siemplify: SiemplifyConnectorExecution, params: dict[st
     summary = format_test_connection_summary(
         incident_count=preview.get("incident_count") or 0,
         sample_count=len(alerts),
+        notes=notes,
     )
     return alerts, summary
 
@@ -262,7 +278,7 @@ def _run_test_connection(siemplify: SiemplifyConnectorExecution, params: dict[st
 def _run_ingest(siemplify: SiemplifyConnectorExecution, params: dict[str, Any]) -> list[Any]:
     """Run one ingest cycle and update the checkpoint."""
     _validate_params(params)
-    _manager, pipeline, max_events = _build_manager_and_pipeline(siemplify, params)
+    _manager, pipeline, max_events, _notes = _build_manager_and_pipeline(siemplify, params)
     _manager.test_connection()
     checkpoint = _read_json(siemplify, _connector_id(siemplify), CHECKPOINT_PROPERTY_KEY)
     deadline = _compute_deadline(params["python_timeout"])

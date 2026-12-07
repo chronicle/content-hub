@@ -170,6 +170,20 @@ def _top_signals_html(
     return "".join(parts)
 
 
+def should_write_incident_insight(incident_ms: int, last_insight_ms: int) -> bool:
+    """True when we should create a new case insight from the Vega incident.
+
+    Compares Vega ``lastUpdated``/``updatedAt`` (UTC epoch ms) to the case
+    watermark. Writes when there is no watermark, the Vega stamp moved, or the
+    watermark is ahead of Vega (stale pin from an old wall-clock fallback).
+    """
+    if last_insight_ms <= 0:
+        return True
+    if incident_ms <= 0:
+        return False
+    return incident_ms != last_insight_ms
+
+
 def build_incident_insight(
     incident: SingleJson,
     *,

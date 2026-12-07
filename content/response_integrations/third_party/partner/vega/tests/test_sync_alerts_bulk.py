@@ -2,7 +2,17 @@
 
 from __future__ import annotations
 
+from core.case_insight import should_write_incident_insight
 from core.sync_bulk import alert_related_incident_ids, incident_index_keys, ms_to_iso
+
+
+def test_should_write_incident_insight() -> None:
+    assert should_write_incident_insight(100, 0) is True
+    assert should_write_incident_insight(100, 100) is False
+    assert should_write_incident_insight(101, 100) is True
+    assert should_write_incident_insight(0, 50) is False
+    # Stale/future watermark (old unix_now pin) must rewrite once.
+    assert should_write_incident_insight(100, 999_999_999_999) is True
 
 
 def test_ms_to_iso_epoch() -> None:

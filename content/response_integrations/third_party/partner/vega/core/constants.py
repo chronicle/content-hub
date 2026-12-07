@@ -63,6 +63,8 @@ VEGA_AI_VERDICT_TAG_PREFIX = "Vega AI: "
 CASE_PRIORITY_SEEDED_CONTEXT_KEY = "vega_case_priority_seeded"
 CASE_ASSIGNEE_SEEDED_CONTEXT_KEY = "vega_case_assignee_seeded"
 CASE_COMMENTS_SEEDED_CONTEXT_KEY = "vega_case_comments_seeded"
+# Last Vega incident lastUpdated/updatedAt (ms) for which we wrote a case insight.
+CASE_INSIGHT_INCIDENT_UPDATED_MS_KEY = "vega_case_insight_incident_updated_ms"
 # Set when Sync Alerts pushes SecOps close → Vega RESOLVED; blocks echo close back.
 CASE_STATUS_CLOSED_FROM_SECOPS_CONTEXT_KEY = "vega_case_status_closed_from_secops"
 CASES_SYNC_LIMIT = 50
@@ -120,6 +122,8 @@ PARAM_INCIDENT_INVESTIGATION_STATUSES = "Incident Investigation Statuses to Fetc
 PARAM_INCIDENT_VERDICTS = "Incident Verdicts to Fetch"
 PARAM_MAX_EVENTS_IN_ALERT = "Max Events in Alert"
 PARAM_MAX_ALERTS_IN_CASE = "Max Alerts in Case"
+# Job UI "Max Alerts in Case" → tipcommon camel_to_snake_case (spaces stripped first).
+MAX_ALERTS_IN_CASE_PARAM_ATTR = "max_alertsin_case"
 PARAM_PYTHON_TIMEOUT = "PythonProcessTimeout"
 PYTHON_TIMEOUT_MIN = 30
 PYTHON_TIMEOUT_MAX = 3600

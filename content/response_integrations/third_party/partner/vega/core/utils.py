@@ -20,12 +20,6 @@ from .constants import (
     INCIDENT_USER_STATUS_OPTIONS,
     LOOKBACK_MAX,
     LOOKBACK_MIN,
-    MAX_ALERTS_IN_CASE_DEFAULT,
-    MAX_ALERTS_IN_CASE_MAX,
-    MAX_ALERTS_IN_CASE_MIN,
-    MAX_EVENTS_PER_ALERT_DEFAULT,
-    MAX_EVENTS_PER_ALERT_MAX,
-    MAX_EVENTS_PER_ALERT_MIN,
     MSG_BAD_REQUEST,
     MSG_FORBIDDEN,
     MSG_INVALID_ACCESS_KEY,
@@ -41,8 +35,6 @@ from .constants import (
     PARAM_INCIDENT_USER_STATUSES,
     PARAM_INCIDENT_VERDICTS,
     PARAM_LOOKBACK,
-    PARAM_MAX_ALERTS_IN_CASE,
-    PARAM_MAX_EVENTS_IN_ALERT,
     PARAM_PYTHON_TIMEOUT,
     PYTHON_TIMEOUT_MAX,
     PYTHON_TIMEOUT_MIN,
@@ -167,6 +159,40 @@ def parse_int_in_range(
             f'"{text}" is not a valid value for {name}. Use a number from {minimum} to {maximum}.'
         )
     return number
+
+
+def coerce_int_in_range(
+    value: Any,
+    name: str,
+    minimum: int,
+    maximum: int,
+    default: int,
+    *,
+    treat_zero_as_invalid: bool = False,
+) -> tuple[int, str | None]:
+    """Return an int in range, or ``default`` with a warning when the value is bad.
+
+    Empty, non-integer, out-of-range, and optionally ``0`` fall back to ``default``.
+    """
+    text = "" if value is None else str(value).strip()
+    display = text if text else "(empty)"
+    if text == "" or not re.fullmatch(r"-?\d+", text):
+        return default, (
+            f"{name} value {display!r} is invalid; using default {default} "
+            f"(allowed {minimum}-{maximum})."
+        )
+    number = int(text)
+    if treat_zero_as_invalid and number == 0:
+        return default, (
+            f"{name} value 0 is not allowed; using default {default} "
+            f"(allowed {minimum}-{maximum})."
+        )
+    if number < minimum or number > maximum:
+        return default, (
+            f"{name} value {number} is outside {minimum}-{maximum}; "
+            f"using default {default}."
+        )
+    return number, None
 
 
 def parse_lookback_minutes(value: Any) -> int:
@@ -357,7 +383,11 @@ def format_connector_field_errors(errors: list[str]) -> str:
     return f"Cannot run the Vega Alerts and Incidents Connector because some fields are invalid:\n{bullets}"
 
 
-def format_test_connection_summary(incident_count: int, sample_count: int = 0) -> str:
+def format_test_connection_summary(
+    incident_count: int,
+    sample_count: int = 0,
+    notes: list[str] | None = None,
+) -> str:
     """Clean test-connection output: success, incident count, sample hint."""
     lines = [
         "Successfully connected to Vega.",
@@ -375,6 +405,10 @@ def format_test_connection_summary(incident_count: int, sample_count: int = 0) -
             "",
             "No sample alerts to show (related signals missing or filtered out).",
         ])
+    cleaned = [str(item).strip() for item in (notes or []) if str(item).strip()]
+    if cleaned:
+        lines.extend(["", "Configuration notes:"])
+        lines.extend(f"- {item}" for item in cleaned)
     return "\n".join(lines)
 
 
@@ -391,8 +425,6 @@ class ConnectorConfig:
     incident_user_statuses: Any = ""
     incident_investigation_statuses: Any = ""
     incident_verdicts: Any = ""
-    max_events_in_alert: Any = MAX_EVENTS_PER_ALERT_DEFAULT
-    max_alerts_in_case: Any = MAX_ALERTS_IN_CASE_DEFAULT
     python_timeout: Any = None
 
 
@@ -443,24 +475,6 @@ def validate_connector_fields(config: ConnectorConfig) -> None:
             config.incident_verdicts,
             VERDICT_OPTIONS,
             param_name=PARAM_INCIDENT_VERDICTS,
-        )
-    )
-    _check(
-        lambda: parse_int_in_range(
-            config.max_events_in_alert,
-            PARAM_MAX_EVENTS_IN_ALERT,
-            MAX_EVENTS_PER_ALERT_MIN,
-            MAX_EVENTS_PER_ALERT_MAX,
-            default=MAX_EVENTS_PER_ALERT_DEFAULT,
-        )
-    )
-    _check(
-        lambda: parse_int_in_range(
-            config.max_alerts_in_case,
-            PARAM_MAX_ALERTS_IN_CASE,
-            MAX_ALERTS_IN_CASE_MIN,
-            MAX_ALERTS_IN_CASE_MAX,
-            default=MAX_ALERTS_IN_CASE_DEFAULT,
         )
     )
     if config.python_timeout is not None:

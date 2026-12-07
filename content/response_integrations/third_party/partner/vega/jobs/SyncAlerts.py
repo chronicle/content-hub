@@ -12,7 +12,6 @@ from TIPCommon.rest.soar_api import (
     add_tags_to_case_in_bulk,
     change_case_description,
     get_case_close_comment,
-    get_case_insights,
     get_case_overview_details,
     remove_case_tag,
     set_alert_priority,
@@ -31,6 +30,7 @@ from ..core.case_insight import (
     build_incident_insight,
     extract_signal_id_from_ticket,
     incident_ids_from_soar_alert,
+    should_write_incident_insight,
 )
 from ..core.comment_sync import (
     comment_fingerprint,
@@ -66,7 +66,8 @@ from ..core.status_sync import (
     vega_user_status_means_open,
 )
 from ..core.sync_bulk import alert_related_incident_ids, incident_index_keys, ms_to_iso
-from ..core.utils import parse_iso_timestamp, to_graphql_enum
+from ..core.exceptions import VegaValidationException
+from ..core.utils import parse_int_in_range, parse_iso_timestamp, to_graphql_enum
 from ..core.VegaManager import VegaClientConfig, VegaManager
 
 if TYPE_CHECKING:
@@ -152,6 +153,14 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
             logger_instance=self.logger,
         )
 
+    def _validate_params(self) -> None:
+        # Fail fast before dedup/sync so invalid caps are never ignored on empty runs.
+        max_alerts = self._max_alerts_in_case()
+        self.logger.info(
+            f"Max Alerts in Case validated: {max_alerts} "
+            f"(allowed {constants.MAX_ALERTS_IN_CASE_MIN}-{constants.MAX_ALERTS_IN_CASE_MAX})."
+        )
+
     def get_last_run_time(self) -> int:
         """Resolve the sync window start from Max Hours Backwards.
 
@@ -172,12 +181,19 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
         return result
 
     def _max_alerts_in_case(self) -> int:
-        raw = getattr(self.params, "max_alerts_in_case", None)
         try:
-            value = int(raw if raw is not None else constants.MAX_ALERTS_IN_CASE_DEFAULT)
-        except (TypeError, ValueError):
-            value = constants.MAX_ALERTS_IN_CASE_DEFAULT
-        return max(constants.MAX_ALERTS_IN_CASE_MIN, min(constants.MAX_ALERTS_IN_CASE_MAX, value))
+            return parse_int_in_range(
+                getattr(self.params, constants.MAX_ALERTS_IN_CASE_PARAM_ATTR, None),
+                constants.PARAM_MAX_ALERTS_IN_CASE,
+                constants.MAX_ALERTS_IN_CASE_MIN,
+                constants.MAX_ALERTS_IN_CASE_MAX,
+                default=constants.MAX_ALERTS_IN_CASE_DEFAULT,
+            )
+        except VegaValidationException as exc:
+            raise VegaValidationException(
+                f"{exc} Keep Max Alerts in Case less than or equal to the Alerts "
+                "Grouping setting for max alerts grouped into a case."
+            ) from exc
 
     def _extract_product_ids_from_case(self, job_case: JobCase) -> list[str]:
         """Incident UUID from alert ticket_id / grouping: ``Vega:incident:<uuid>``."""
@@ -758,6 +774,32 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
         except Exception as exc:
             self.logger.warn(f"Unable to set description on case {case_id}: {exc}")
 
+    def _insight_watermark_ms(self, case_id: int | str) -> int:
+        raw = self._get_case_context_property(str(case_id), constants.CASE_INSIGHT_INCIDENT_UPDATED_MS_KEY)
+        text = str(raw or "").strip()
+        if not text:
+            return 0
+        try:
+            return int(text)
+        except ValueError:
+            return 0
+
+    def _mark_insight_watermark(self, case_id: int | str, incident_ms: int) -> None:
+        # Only persist Vega UTC stamps — never wall-clock, or updates look "already current".
+        if incident_ms <= 0:
+            self.logger.warn(
+                f"Skipping insight watermark on case {case_id}: Vega lastUpdated/updatedAt missing."
+            )
+            return
+        try:
+            self._set_case_context_property(
+                str(case_id),
+                constants.CASE_INSIGHT_INCIDENT_UPDATED_MS_KEY,
+                str(incident_ms),
+            )
+        except Exception as exc:
+            self.logger.warn(f"Unable to store insight watermark on case {case_id}: {exc}")
+
     def _sync_case_insight(
         self,
         job_case: JobCase,
@@ -766,22 +808,30 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
         total_signals: int,
         alert_records: list[SingleJson] | None = None,
     ) -> None:
+        case_id = int(job_case.case_detail.id_)
+        incident_ms = _incident_updated_ms(incident)
+        last_ms = self._insight_watermark_ms(case_id)
+        if not should_write_incident_insight(incident_ms, last_ms):
+            self.logger.info(
+                f"Vega insight on case {case_id} already current "
+                f"(incident_ms={incident_ms}, last_ms={last_ms}); skipping."
+            )
+            return
+        if last_ms > 0 and incident_ms > 0 and incident_ms < last_ms:
+            self.logger.info(
+                f"Resetting stale insight watermark on case {case_id} "
+                f"(incident_ms={incident_ms} < last_ms={last_ms})."
+            )
         insight = build_incident_insight(
             incident,
             signals_in_case=signals_in_case,
             total_signals=total_signals,
             alert_records=alert_records,
         )
-        case_id = int(job_case.case_detail.id_)
         alerts = list(job_case.case_detail.alerts or [])
         # Pin to one alert — None fans the insight out under every alert on the case.
         alert_identifier = getattr(alerts[0], "identifier", None) if alerts else None
         try:
-            for item in get_case_insights(self.soar_job, case_id) or []:
-                title = item.get("title") if isinstance(item, dict) else getattr(item, "title", None)
-                if title == _INSIGHT_TITLE:
-                    self.logger.info(f"Vega insight already on case {case_id}; skipping.")
-                    return
             self.soar_job.create_case_insight_internal(
                 str(case_id),
                 alert_identifier,
@@ -792,7 +842,8 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
                 InsightSeverity.INFO,
                 InsightType.General,
             )
-            self.logger.info(f"Wrote Vega insight on case {case_id}.")
+            self._mark_insight_watermark(case_id, incident_ms)
+            self.logger.info(f"Wrote Vega insight on case {case_id} (incident_ms={incident_ms}).")
         except Exception as exc:
             self.logger.warn(f"Unable to write insight on case {case_id}: {exc}")
 
