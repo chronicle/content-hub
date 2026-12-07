@@ -14,8 +14,7 @@
 
 from __future__ import annotations
 
-import sys
-import soar_sdk
+import soar_sdk  # noqa: F401
 import pathlib
 import google.auth.compute_engine
 import google.auth.transport.requests
@@ -33,11 +32,6 @@ from integration_testing.common import get_def_file_content, use_live_api
 from integration_testing.logger import Logger
 
 pytest_plugins = ("integration_testing.conftest",)
-
-sdk_dir = soar_sdk.__path__[0]
-
-if sdk_dir not in sys.path:
-    sys.path.insert(0, sdk_dir)
 
 CONFIG_PATH: pathlib.Path = pathlib.Path(__file__).parent / "config.json"
 
