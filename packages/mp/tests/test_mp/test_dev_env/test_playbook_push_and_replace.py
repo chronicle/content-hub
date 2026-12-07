@@ -351,3 +351,43 @@ def test_upload_and_finalize_ignores_concurrently_created_workflows(tmp_path: Pa
     assert effective_ids == ["orig-my-flow"]
     api.move_playbooks_to_category.assert_called_once_with(5, ["orig-my-flow"])
     api.delete_playbooks.assert_called_once_with(["tmp-my-flow"])
+
+
+def test_upload_and_finalize_cleanup_error_does_not_mask_original_error(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    zip_path: Path = tmp_path / "my_flow.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.writestr("Shared Blk.json", json.dumps({"Definition": {"Identifier": "local-blk", "Name": "Shared Blk"}}))
+        zf.writestr("My Flow.json", json.dumps({"Definition": {"Identifier": "local-pb", "Name": "My Flow"}}))
+
+    before_cards: list[SingleJson] = [
+        {"name": "Shared Blk", "identifier": "orig-blk", "playbookType": 1},
+        {"name": "My Flow", "identifier": "orig-pb", "playbookType": 0},
+    ]
+    after_cards: list[SingleJson] = [
+        *before_cards,
+        {"name": "IMPORT 1 - Shared Blk", "identifier": "tmp-blk", "playbookType": 1},
+        {"name": "IMPORT 1 - My Flow", "identifier": "tmp-pb", "playbookType": 0},
+    ]
+    api: mock.MagicMock = mock.MagicMock()
+    api.list_playbooks.return_value = after_cards
+    api.get_playbook_full_info.side_effect = lambda wf_id: {"id": "1", "identifier": wf_id, "name": wf_id, "steps": []}
+
+    def _save(wf: SingleJson) -> SingleJson:
+        if wf["identifier"] == "orig-pb":
+            msg = "save boom"
+            raise RuntimeError(msg)
+        return wf
+
+    api.save_playbook_definition.side_effect = _save
+    api.delete_playbooks.side_effect = RuntimeError("cleanup boom")
+
+    opts = push_ops.PlaybookPushOptions(replace=True)
+    with caplog.at_level("WARNING"), pytest.raises(RuntimeError, match="save boom"):
+        push_ops.upload_and_finalize_archive(
+            api, zip_path, before_cards=before_cards, options=opts, target_category=None
+        )
+
+    api.delete_playbooks.assert_called_once_with(["tmp-blk"])
+    assert "tmp-blk" in caplog.text

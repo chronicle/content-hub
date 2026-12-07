@@ -267,7 +267,10 @@ def upload_and_finalize_archive(
         effective_ids, any_replaced = finalize_pushed_playbooks(backend_api, fin_ctx)
     finally:
         if staging_to_delete:
-            backend_api.delete_playbooks(staging_to_delete)
+            try:
+                backend_api.delete_playbooks(staging_to_delete)
+            except Exception as exc:  # ruff:ignore[blind-except]
+                logger.warning("Failed to clean up temporary staging playbooks %s: %s", staging_to_delete, exc)
 
     return upload_res, effective_ids, any_replaced
 
