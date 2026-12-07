@@ -148,9 +148,7 @@ class SentinelOneSingularityOperationsCenterApiClient(Apiable):
                     )
 
         if statuses:
-            common_filters.append(
-                {"fieldId": "status", "stringIn": {"values": statuses}}
-            )
+            common_filters.append({"fieldId": "status", "stringIn": {"values": statuses}})
 
         if start_timestamp_ms is None:
             if not common_filters:

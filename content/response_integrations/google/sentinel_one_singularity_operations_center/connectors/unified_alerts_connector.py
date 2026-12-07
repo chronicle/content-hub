@@ -167,9 +167,7 @@ class UnifiedAlertsConnector(Connector):
             else 0
         )
 
-        self.params.status_filter = _parse_status_filter(
-            getattr(self.params, "status_filter", None)
-        )
+        self.params.status_filter = _parse_status_filter(getattr(self.params, "status_filter", None))
 
     def init_managers(self) -> None:
         """Initialize API client."""
@@ -247,9 +245,7 @@ class UnifiedAlertsConnector(Connector):
             alert_id: The ID of the filtered-out or overflowed alert.
         """
         if alert_id in self.context.existing_ids:
-            self.context.existing_ids[alert_id] = -abs(
-                self.context.existing_ids[alert_id]
-            )
+            self.context.existing_ids[alert_id] = -abs(self.context.existing_ids[alert_id])
 
     def _get_list_last_seen_ms(self, alert: SentinelOneAlert) -> int:
         """Get the list-query lastSeenAt of an alert in unix milliseconds.
@@ -288,9 +284,7 @@ class UnifiedAlertsConnector(Connector):
         Only alerts last seen at or after the previous last success time are used, so
         late alerts found in the padding window never move the checkpoint backwards.
         """
-        last_success_ms = convert_datetime_to_unix_time(
-            self.context.last_success_timestamp
-        )
+        last_success_ms = convert_datetime_to_unix_time(self.context.last_success_timestamp)
         newer_alerts = [
             alert
             for alert in alerts
@@ -328,9 +322,7 @@ class UnifiedAlertsConnector(Connector):
             bool: True if overflowed, False otherwise.
         """
         if alert_info.ticket_id in self._originally_cached_ids:
-            self.logger.info(
-                f"Alert {alert_info.ticket_id} is an update. Skipping overflow check."
-            )
+            self.logger.info(f"Alert {alert_info.ticket_id} is an update. Skipping overflow check.")
             return False
 
         overflowed = not self.params.disable_overflow and is_overflowed(
@@ -385,9 +377,7 @@ class UnifiedAlertsConnector(Connector):
         Returns:
             list[SentinelOneAlert]: The list of fetched alerts.
         """
-        last_success_ms = convert_datetime_to_unix_time(
-            self.context.last_success_timestamp
-        )
+        last_success_ms = convert_datetime_to_unix_time(self.context.last_success_timestamp)
         start_timestamp_ms = self._calculate_fetch_start_ms(last_success_ms)
 
         self.logger.info(
