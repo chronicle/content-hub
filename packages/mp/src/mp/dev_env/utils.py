@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 import typer
 
 from mp.dev_env import api, chronicle_api
+from mp.dev_env.errors import AuthFailedError, NotLoggedInError
 
 if TYPE_CHECKING:
     from mp.core.custom_types import SingleJson
@@ -97,6 +98,7 @@ def _build_client(auth_mode: str, config: SingleJson) -> DevEnvClient:
             location=config["location"],
             instance=config["instance"],
             credentials_file=config.get("credentials_file"),
+            api_root=config.get("api_root"),
         )
 
     logger.error("Unknown auth_mode in config: %s", auth_mode)
@@ -107,6 +109,57 @@ def _infer_auth_mode(config: SingleJson) -> str:
     if config.get("api_key"):
         return "api_key"
     return "user_pass"
+
+
+def load_dev_env_config_or_raise() -> SingleJson:
+    """Load the dev environment configuration, raising a typed error when missing.
+
+    Returns:
+        The loaded configuration.
+
+    Raises:
+        NotLoggedInError: If the config file does not exist or cannot be parsed.
+
+    """
+    if not CONFIG_PATH.exists():
+        msg: str = "Not logged in. Please run 'mp login' first."
+        raise NotLoggedInError(msg)
+
+    try:
+        with CONFIG_PATH.open(encoding="utf-8") as f:
+            config: SingleJson = json.load(f)
+    except (OSError, json.JSONDecodeError) as e:
+        msg = f"Could not read the dev-env configuration ({e}). Please run 'mp login' again."
+        raise NotLoggedInError(msg) from e
+
+    return config
+
+
+def get_backend_api_or_raise(config: SingleJson) -> DevEnvClient:
+    """Initialize and authenticate the backend client, raising a typed error on failure.
+
+    Args:
+        config: The loaded dev-env configuration.
+
+    Returns:
+        An authenticated client implementing the DevEnvClient interface.
+
+    Raises:
+        AuthFailedError: If the client cannot be built or authentication fails.
+
+    """
+    auth_mode: str = config.get("auth_mode") or _infer_auth_mode(config)
+    try:
+        client: DevEnvClient = _build_client(auth_mode, config)
+        client.login()
+    except typer.Exit as e:
+        msg: str = f"Could not initialize the '{auth_mode}' backend client. Please run 'mp login' again."
+        raise AuthFailedError(msg) from e
+    except Exception as e:
+        msg = f"Authentication failed for auth mode '{auth_mode}': {e}"
+        raise AuthFailedError(msg) from e
+
+    return client
 
 
 def find_entity_identifier(

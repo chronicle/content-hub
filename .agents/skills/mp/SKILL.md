@@ -11,7 +11,8 @@ description: Orchestrates end-to-end Google SecOps Content Hub workflows with th
 
 | Goal | Jump to |
 | :--- | :--- |
-| Prepare an integration or playbook PR locally | Setup (Sections 1-2) -> [Section 4](#4-standard-multi-command-pipelines) |
+| Prepare an integration or playbook PR locally | Setup (Sections 1-2) -> [Integration / Playbook Pre-PR Pipelines](#4-standard-multi-command-pipelines) |
+| Deploy to Staging and run Ping or actions in SecOps | Setup (Sections 1-2) -> [In-Platform Integration Test Loop](#in-platform-integration-test-loop-remote-staging) |
 | Authenticate, pull, or push against a SecOps tenant | Setup (Sections 1-2) -> `mp-login`, `mp-pull`, `mp-push` in [Section 3](#3-route-to-the-right-command-skill) |
 | Run one known subcommand | Load that command's `mp-<command>` skill from [Section 3](#3-route-to-the-right-command-skill) |
 
@@ -67,7 +68,8 @@ Load the dedicated skill (`mp-<command>`) for any command you are about to run s
 | `mp pack` | `mp-pack` ([SKILL.md](../mp-pack/SKILL.md)) | Package an integration into `<identifier><YYYYMMDD>.zip` under `out/pack/`. |
 | `mp login` | `mp-login` ([SKILL.md](../mp-login/SKILL.md)) | Authenticate to a Chronicle SecOps (GCP IAM/ADC) or legacy SOAR tenant. |
 | `mp pull` | `mp-pull` ([SKILL.md](../mp-pull/SKILL.md)) | List or pull integrations, playbooks, views, custom fields, or grouping rules. |
-| `mp push` | `mp-push` ([SKILL.md](../mp-push/SKILL.md)) | Validate, build, and upload content to a remote SecOps tenant. |
+| `mp push` | `mp-push` ([SKILL.md](../mp-push/SKILL.md)) | Validate, build, and upload content to a remote SecOps tenant, including already-built integration folders or `.zip` packages (`--built --src`). |
+| `mp execute` | `mp-execute` ([SKILL.md](../mp-execute/SKILL.md)) | Run actions or connectivity tests (`ping`) of integrations already deployed in the tenant (Staging by default), with JSON results and debug logs; never builds or uploads. |
 | `mp self update` | `mp-self` ([SKILL.md](../mp-self/SKILL.md)) | Upgrade a standalone `mp` installation from GitHub `main`. |
 
 ## 4. Standard Multi-Command Pipelines
@@ -93,6 +95,21 @@ Run in order from the repository root for `<integration_dir>` (with directory na
 2. `<mp> build playbook <playbook_name>`
 
 **Done when:** Both commands exit `0` and `out/content/Playbooks/playbook_definitions/` contains the built playbook JSON.
+
+### In-Platform Integration Test Loop (Remote Staging)
+
+`mp push integration` deploys and `mp execute` runs what is deployed; compose them based on what changed. With an active `mp login` session:
+
+1. **Deploy only when files changed**:
+   - Local source changed (after the local pipeline passes): `<mp> push integration <integration_name> --staging`.
+   - Already-built package changed (V1 folder, V2 IDE export, or `.zip`): `<mp> push integration <identifier> --staging --built --src <path>`.
+   - Remote-only custom integration, or only parameters, cases, or instances change: skip this step.
+2. **Connectivity**: `<mp> execute ping <integration_name> --json` (configure `<Identifier> - Default Staging Instance` in the SecOps UI if it reports `INSTANCE_NOT_CONFIGURED`; push first if it reports `INTEGRATION_NOT_FOUND` or `STAGING_NOT_FOUND`).
+3. **Action run**: `<mp> execute action <integration_name> "<Action Name>" -p "<Param>=<Value>" --json`, then read `output`, `result_json`, and `debug_output`. Repeat this step alone for parameter or case sweeps.
+
+To start from the tenant copy instead, run `<mp> pull integration <integration_name>`, edit, then continue from step 1.
+
+**Done when:** The push (if any) and both `execute` commands exit `0`. Never add `--production`, `--live-case`, `--allow-real-case`, or `--yes` without explicit user approval (see `mp-execute` [SKILL.md](../mp-execute/SKILL.md)).
 
 ## Global Agent & Sandbox Guardrails
 

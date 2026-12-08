@@ -47,6 +47,7 @@ For full setup details, see the [Installation Guide](docs/installation.md).
 - **Build and Package**: Compile non-built YAML and Python source into deployable SOAR artifacts (`build`), deconstruct built packages back to source (`build ... --deconstruct`), or generate SOAR-importable ZIP archives (`pack`).
 - **Quality Assurance**: Format Python code (`format`), run `ruff` linting and `ty` static type checks (`check`), validate repository schemas and release hygiene (`validate`), and execute per-integration `pytest` suites (`test`).
 - **Environment Sync**: Authenticate (`login`), pull (`pull`), and push (`push`) integrations, playbooks, Case/Alert views, custom fields, and alert grouping rules against a SecOps tenant.
+- **In-Platform Execution**: Run actions of integrations already deployed in a SecOps tenant against a test case, or run their connectivity tests (Ping), with script output, debug logs, and JSON results (`execute`). Pair it with `push integration [--staging] [--built --src <path>]` to deploy local source or already-built packages first.
 
 ## Command Reference
 
@@ -56,11 +57,12 @@ For full setup details, see the [Installation Guide](docs/installation.md).
 | `check` | Lint (`ruff`) and optionally type-check (`ty`) Python code. | [Docs](docs/commands/check.md) |
 | `config` | Configure `mp` settings. | [Docs](docs/commands/config.md) |
 | `describe` | Generate AI descriptions for integration actions. | [Docs](docs/commands/describe.md) |
+| `execute` | Run actions or connectivity tests of integrations already deployed in a SecOps tenant (Staging by default). | [Docs](docs/commands/execute.md) |
 | `format` | Format Python files using `ruff format`. | [Docs](docs/commands/format.md) |
 | `login` | Authenticate to a Chronicle SecOps or legacy SOAR environment. | [Docs](docs/commands/dev_env.md#login) |
 | `pack` | Package an integration into a SOAR-supported ZIP file. | [Docs](docs/commands/pack.md) |
 | `pull` | Pull integrations, playbooks, views, custom fields, or grouping rules. | [Docs](docs/commands/dev_env.md) |
-| `push` | Build and push content to a SecOps environment. | [Docs](docs/commands/dev_env.md) |
+| `push` | Build and push content to a SecOps environment, including already-built integration packages (`push integration --built --src <path>`). | [Docs](docs/commands/dev_env.md) |
 | `self` | Update the `mp` CLI tool (`mp self update`). | [Docs](docs/commands/self.md) |
 | `test` | Run pre-build integration `pytest` suites. | [Docs](docs/commands/test.md) |
 | `validate` | Validate integration and playbook structure, schemas, and metadata. | [Docs](docs/commands/validate.md) |
@@ -69,7 +71,7 @@ For full setup details, see the [Installation Guide](docs/installation.md).
 
 ## AI Agent Skills
 
-This repository includes [Agent Skills](https://agentskills.io) for the `mp` package (`mp`) and each core CLI command (`mp-build`, `mp-check`, `mp-config`, `mp-format`, `mp-login`, `mp-pack`, `mp-pull`, `mp-push`, `mp-self`, `mp-test`, `mp-validate`):
+This repository includes [Agent Skills](https://agentskills.io) for the `mp` package (`mp`) and each core CLI command (`mp-build`, `mp-check`, `mp-config`, `mp-execute`, `mp-format`, `mp-login`, `mp-pack`, `mp-pull`, `mp-push`, `mp-self`, `mp-test`, `mp-validate`):
 
 - **Google Gemini (`Gemini CLI`, `Antigravity`)**: Auto-discovered from [`.agents/skills/`](../../.agents/skills/).
 - **OpenAI (`Codex CLI`, `Codex`)**: Auto-discovered from [`.agents/skills/`](../../.agents/skills/).

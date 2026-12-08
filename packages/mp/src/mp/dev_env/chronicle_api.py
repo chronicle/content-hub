@@ -19,7 +19,7 @@ from __future__ import annotations
 import base64
 import logging
 import time
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 
 import google.auth
 import requests
@@ -32,7 +32,48 @@ from mp.dev_env.chronicle_models import (
     ListIntegrationsResponse,
     WorkflowMenuCardsResponse,
 )
-from mp.dev_env.interfaces import DevEnvClient
+from mp.dev_env.errors import (
+    ActionNotFoundError,
+    CaseNotFoundError,
+    raise_for_api_status,
+    translate_execution_errors,
+    translate_http_errors,
+)
+from mp.dev_env.interfaces import DEFAULT_CASES_LIMIT, DevEnvClient
+from mp.dev_env.models import (
+    ASYNC_POLLING_INTERVAL_SECONDS,
+    CASES_ORDER_BY,
+    DEFAULT_SCOPE,
+    MIN_ASYNC_TOTAL_TIMEOUT_SECONDS,
+    PING_HTTP_TIMEOUT,
+    PING_READ_TIMEOUT,
+    PING_RETRY_HINT,
+    ActionExecutionResult,
+    ActionPayload,
+    CaseDetails,
+    CaseSummary,
+    DeployedActionSummary,
+    IdeActionTestRequest,
+    InstalledIntegrationInfo,
+    IntegrationInstanceInfo,
+    LiveActionSnapshot,
+    LiveCaseActionRequest,
+    PingExecutionResult,
+    action_payload_from_json,
+    action_summary_from_json,
+    case_details_from_json,
+    case_summary_from_json,
+    cases_filter,
+    execution_http_timeout,
+    find_staging_identifier,
+    ide_action_result,
+    instance_from_json,
+    live_action_result,
+    live_snapshot_from_json,
+    manual_action_body,
+    wait_for_live_action,
+)
+from mp.dev_env.param_types import from_gcp_param_type, to_gcp_param_type
 
 logger: logging.Logger = logging.getLogger(__name__)
 
@@ -42,24 +83,30 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from mp.core.custom_types import SingleJson
+    from mp.dev_env.models import HttpTimeout
 
 
 CLOUD_PLATFORM_SCOPE: str = "https://www.googleapis.com/auth/cloud-platform"
 SERVICE_UNAVAILABLE_STATUS: int = 503
 DEFAULT_TIMEOUT: int = 60
 UPLOAD_TIMEOUT: int = 120
+SYNC_HTTP_DEADLINE_SECONDS: int = 300
 
 
 class ChronicleClient(DevEnvClient):
     """Talks to the Chronicle API using GCP Application Default Credentials."""
 
-    def __init__(
+    sync_http_deadline_seconds: ClassVar[int | None] = SYNC_HTTP_DEADLINE_SECONDS
+
+    def __init__(  # ruff:ignore[too-many-arguments]
         self,
         project: str,
         location: str,
         instance: str,
         credentials_file: str | None = None,
         scopes: list[str] | None = None,
+        *,
+        api_root: str | None = None,
     ) -> None:
         """Initialize the Chronicle client.
 
@@ -69,12 +116,14 @@ class ChronicleClient(DevEnvClient):
             instance: Chronicle instance UUID.
             credentials_file: Optional path to a GCP credentials JSON file.
             scopes: OAuth2 scopes to request.
+            api_root: Optional base URL override for the Chronicle API host
+                (defaults to `https://{location}-chronicle.googleapis.com`).
 
         """
         self.location: str = location.lower()
         self.credentials_file: str | None = credentials_file
         self.scopes: list[str] = scopes or [CLOUD_PLATFORM_SCOPE]
-        self.base_url: str = f"https://{self.location}-chronicle.googleapis.com"
+        self.base_url: str = api_root.rstrip("/") if api_root else f"https://{self.location}-chronicle.googleapis.com"
         self.instance_name: str = (
             f"projects/{project}/locations/{self.location}/instances/{instance}"
         )
@@ -249,11 +298,12 @@ class ChronicleClient(DevEnvClient):
                 logger.warning(
                     "Upload gateway timed out (503). Verifying if %s is installed on Chronicle...",
                     integration_id,
+                    extra={"markup": False},
                 )
                 if self._wait_for_integration_installed(
                     integration_id, is_staging=is_staging
                 ):
-                    logger.info("Verified %s is successfully installed.", integration_id)
+                    logger.info("Verified %s is successfully installed.", integration_id, extra={"markup": False})
                     return {"integration": integration_id, "status": "installed"}
             raise
 
@@ -283,9 +333,10 @@ class ChronicleClient(DevEnvClient):
                 logger.warning(
                     "Upload gateway timed out (503). Verifying if playbook %s is installed on Chronicle...",
                     name,
+                    extra={"markup": False},
                 )
                 if self._wait_for_playbook_installed(name):
-                    logger.info("Verified playbook %s is successfully installed.", name)
+                    logger.info("Verified playbook %s is successfully installed.", name, extra={"markup": False})
                     return {"playbook": name, "status": "installed"}
             raise
 
@@ -394,6 +445,289 @@ class ChronicleClient(DevEnvClient):
         resp.raise_for_status()
         data: SingleJson = resp.json()
         return data
+
+    def _list_all(
+        self,
+        url: str,
+        root_key: str,
+        *,
+        operation: str,
+        params: SingleJson | None = None,
+        max_pages: int = 100,
+    ) -> list[SingleJson]:
+        query: SingleJson = {"pageSize": 1000, **(params or {})}
+        items: list[SingleJson] = []
+        for _ in range(max_pages):
+            with translate_http_errors(operation):
+                resp: requests.Response = self.session.get(url, params=query, timeout=DEFAULT_TIMEOUT)
+            raise_for_api_status(resp, operation)
+            payload: SingleJson = resp.json() or {}
+            items.extend(item for item in payload.get(root_key, []) if isinstance(item, dict))
+            token: str | None = payload.get("nextPageToken")
+            if not token:
+                return items
+            query = {**query, "pageToken": token}
+
+        logger.warning("Reached maximum pagination limit (%d pages) for %s.", max_pages, operation)
+        return items
+
+    def _integration_endpoint(self, prod_id: str, suffix: str = "", *, is_staging: bool) -> str:
+        target_id: str = self.target_integration_id(prod_id, is_staging=is_staging)
+        return self._endpoint(f"integrations/{target_id}{suffix}")
+
+    def get_installed_integrations(self) -> list[InstalledIntegrationInfo]:
+        """List installed integrations, including Staging copies.
+
+        Returns:
+            The installed integrations.
+
+        """
+        with translate_http_errors("List integrations"):
+            integrations: list[Integration] = self.list_integrations()
+        installed: list[InstalledIntegrationInfo] = [
+            InstalledIntegrationInfo(
+                identifier=item.identifier or (item.name or "").rsplit("/", 1)[-1],
+                display_name=item.display_name or item.identifier or "",
+                is_staging=bool(item.staging),
+                production_identifier=item.production_identifier,
+            )
+            for item in integrations
+            if item.name or item.identifier
+        ]
+        self.remember_staging_identifiers(installed)
+        return installed
+
+    def resolve_staging_identifier(self, prod_id: str) -> str:
+        """Return the `<Id>__<Guid>` identifier of the Staging copy of an integration.
+
+        Args:
+            prod_id: The Production integration identifier.
+
+        Returns:
+            The Staging copy identifier (raises `StagingNotFoundError` when absent).
+
+        """
+        return find_staging_identifier(prod_id, self.get_installed_integrations())
+
+    def get_integration_instances(self, prod_id: str, *, is_staging: bool) -> list[IntegrationInstanceInfo]:
+        """List the instances of the Production or Staging copy of an integration.
+
+        Args:
+            prod_id: The Production integration identifier.
+            is_staging: Whether to read the Staging copy.
+
+        Returns:
+            The integration instances.
+
+        """
+        url: str = self._integration_endpoint(prod_id, "/integrationInstances", is_staging=is_staging)
+        items: list[SingleJson] = self._list_all(url, "integrationInstances", operation="List integration instances")
+        return [instance_from_json(item) for item in items]
+
+    def list_deployed_actions(self, prod_id: str, *, is_staging: bool) -> list[DeployedActionSummary]:
+        """List the actions deployed in the Production or Staging copy of an integration.
+
+        Args:
+            prod_id: The Production integration identifier.
+            is_staging: Whether to read the Staging copy.
+
+        Returns:
+            The deployed action summaries.
+
+        """
+        url: str = self._integration_endpoint(prod_id, "/actions", is_staging=is_staging)
+        items: list[SingleJson] = self._list_all(url, "actions", operation="List deployed actions")
+        return [action_summary_from_json(item) for item in items]
+
+    def get_deployed_action(self, prod_id: str, action_id: str, *, is_staging: bool) -> ActionPayload:
+        """Fetch the full script and parameter definitions of a deployed action.
+
+        Args:
+            prod_id: The Production integration identifier.
+            action_id: The numeric action id from `list_deployed_actions`.
+            is_staging: Whether to read the Staging copy.
+
+        Returns:
+            The deployed action payload.
+
+        """
+        url: str = self._integration_endpoint(prod_id, f"/actions/{action_id}", is_staging=is_staging)
+        with translate_http_errors("Get deployed action"):
+            resp: requests.Response = self.session.get(url, timeout=DEFAULT_TIMEOUT)
+        raise_for_api_status(
+            resp,
+            "Get deployed action",
+            not_found=ActionNotFoundError(f"Action {action_id} was not found in integration {prod_id}."),
+        )
+        return action_payload_from_json(resp.json(), param_type_parser=from_gcp_param_type)
+
+    def execute_ping(self, prod_id: str, instance_id: str, *, is_staging: bool) -> PingExecutionResult:
+        """Run the connectivity test of an integration instance.
+
+        Args:
+            prod_id: The Production integration identifier.
+            instance_id: The instance GUID.
+            is_staging: Whether the instance belongs to the Staging copy.
+
+        Returns:
+            Whether the test succeeded and the platform message.
+
+        """
+        url: str = self._integration_endpoint(
+            prod_id, f"/integrationInstances/{instance_id}:executeTest", is_staging=is_staging
+        )
+        with translate_execution_errors(
+            "Execute instance test",
+            timeout_seconds=PING_READ_TIMEOUT,
+            gateway_deadline=None,
+            retry_hint=PING_RETRY_HINT,
+        ):
+            resp: requests.Response = self.session.post(url, json={}, timeout=PING_HTTP_TIMEOUT)
+            raise_for_api_status(resp, "Execute instance test")
+        body: SingleJson = resp.json() or {}
+        return PingExecutionResult(successful=bool(body.get("successful")), message=str(body.get("message") or ""))
+
+    def list_cases(self, *, include_real_cases: bool, limit: int = DEFAULT_CASES_LIMIT) -> list[CaseSummary]:
+        """List open cases, newest first.
+
+        Args:
+            include_real_cases: Whether to include non-`TEST` cases.
+            limit: The maximum number of cases to return.
+
+        Returns:
+            The open cases.
+
+        """
+        params: SingleJson = {
+            "filter": cases_filter(include_real_cases=include_real_cases),
+            "orderBy": CASES_ORDER_BY,
+            "pageSize": limit,
+        }
+        with translate_http_errors("List cases"):
+            resp: requests.Response = self.session.get(self._endpoint("cases"), params=params, timeout=DEFAULT_TIMEOUT)
+        raise_for_api_status(resp, "List cases")
+        items: list[SingleJson] = (resp.json() or {}).get("cases", [])
+        return [case_summary_from_json(item) for item in items[:limit] if isinstance(item, dict)]
+
+    def get_case(self, case_id: int, *, include_alerts: bool = False) -> CaseDetails:
+        """Fetch a case, and its alerts only when asked (live-case runs need them).
+
+        Args:
+            case_id: The numeric case id.
+            include_alerts: Whether to also list the case alerts.
+
+        Returns:
+            The case, with its alerts when `include_alerts` is set.
+
+        """
+        url: str = self._endpoint(f"cases/{case_id}")
+        with translate_http_errors("Get case"):
+            resp: requests.Response = self.session.get(url, timeout=DEFAULT_TIMEOUT)
+        raise_for_api_status(resp, "Get case", not_found=CaseNotFoundError(f"Case {case_id} was not found."))
+        alerts: list[SingleJson] = []
+        if include_alerts:
+            alerts = self._list_all(f"{url}/caseAlerts", "caseAlerts", operation="List case alerts")
+        return case_details_from_json(resp.json() or {}, alerts, fallback_case_id=case_id)
+
+    def execute_ide_action_test(self, request: IdeActionTestRequest) -> ActionExecutionResult:
+        """Run an action through the IDE test runner against a test case.
+
+        Args:
+            request: The action, instance, and test case to run.
+
+        Returns:
+            The normalized execution result.
+
+        """
+        url: str = self._integration_endpoint(request.prod_id, "/actions:executeTest", is_staging=request.is_staging)
+        action: ActionPayload = request.action
+        body: SingleJson = {
+            "scope": DEFAULT_SCOPE,
+            "testCaseId": request.case_id,
+            "integrationInstanceId": request.instance_id,
+            "action": {
+                "displayName": action.display_name,
+                "script": action.script,
+                "scriptResultName": action.script_result_name,
+                "timeoutSeconds": action.timeout_seconds,
+                "async": action.is_async,
+                "enabled": True,
+                "asyncPollingIntervalSeconds": ASYNC_POLLING_INTERVAL_SECONDS,
+                "asyncTotalTimeoutSeconds": max(action.timeout_seconds, MIN_ASYNC_TOTAL_TIMEOUT_SECONDS),
+                "parameters": [
+                    {
+                        "displayName": param.name,
+                        "description": param.description.strip() or param.name,
+                        "mandatory": param.mandatory,
+                        "defaultValue": action.parameter_values.get(param.name, param.default_value or ""),
+                        "optionalValues": list(param.optional_values),
+                        "type": to_gcp_param_type(param.param_type),
+                    }
+                    for param in action.parameters
+                ],
+            },
+        }
+        with translate_execution_errors(
+            "Execute action test",
+            timeout_seconds=action.timeout_seconds,
+            gateway_deadline=self.sync_http_deadline_seconds,
+        ):
+            resp: requests.Response = self.session.post(
+                url, json=body, timeout=execution_http_timeout(action.timeout_seconds)
+            )
+            raise_for_api_status(resp, "Execute action test")
+        result: SingleJson = resp.json() or {}
+        return ide_action_result(
+            output=result.get("output"),
+            debug_output=result.get("debugOutput"),
+            result_json=result.get("resultJson"),
+            result_name=result.get("resultName") or action.script_result_name,
+        )
+
+    def execute_live_case_action(self, request: LiveCaseActionRequest) -> ActionExecutionResult:
+        """Run an action as a manual action on a case alert and poll until it finishes.
+
+        Args:
+            request: The action, instance, case, and alert to run.
+
+        Returns:
+            The normalized execution result.
+
+        """
+        url: str = self._endpoint("legacyCases:executeManualAction", version="v1alpha")
+        with translate_execution_errors(
+            "Execute manual action",
+            timeout_seconds=request.timeout_seconds,
+            gateway_deadline=self.sync_http_deadline_seconds,
+            live_case_dispatch=True,
+        ):
+            resp: requests.Response = self.session.post(
+                url, json=manual_action_body(request), timeout=execution_http_timeout(request.timeout_seconds)
+            )
+            raise_for_api_status(resp, "Execute manual action")
+        initial: LiveActionSnapshot = live_snapshot_from_json(resp.json() or {})
+
+        def _fetch(result_id: str, timeout: HttpTimeout) -> LiveActionSnapshot:
+            poll_url: str = self._endpoint("legacyCases:getActionResultById", version="v1alpha")
+            with translate_http_errors("Get manual action result"):
+                poll: requests.Response = self.session.get(
+                    poll_url, params={"resultIdStr": result_id}, timeout=timeout
+                )
+            raise_for_api_status(poll, "Get manual action result")
+            return live_snapshot_from_json(poll.json() or {})
+
+        snapshot, timed_out = wait_for_live_action(
+            initial,
+            _fetch,
+            timeout_seconds=request.timeout_seconds,
+            poll_interval_seconds=request.poll_interval_seconds,
+        )
+        return live_action_result(
+            snapshot,
+            timed_out=timed_out,
+            timeout_seconds=request.timeout_seconds,
+            result_name=request.action.script_result_name,
+        )
 
 
 def _matches_integration(

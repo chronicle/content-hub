@@ -25,6 +25,7 @@ These options apply at the root `mp` invocation:
 - [**Describe**](commands/describe.md): Generate AI action descriptions.
 - [**Describe Regression Test**](commands/describe_regression_test.md): Run regression testing on AI-generated metadata.
 - [**Environment Sync (`login`, `push`, `pull`)**](commands/dev_env.md): Authenticate to a SecOps tenant and push or pull integrations, playbooks, views, custom fields, and alert grouping rules.
+- [**Execute**](commands/execute.md): Run actions and connectivity tests of integrations already deployed in a SecOps tenant, Staging by default (`mp execute action`, `mp execute ping`). Deploy local source or already-built packages first with `mp push integration [--staging] [--built --src <path>]`.
 - [**Format**](commands/format.md): Format Python code with `ruff format` (`mp format`).
 - [**Pack**](commands/pack.md): Package integrations into SOAR-importable ZIP files (`mp pack`).
 - [**Self**](commands/self.md): Upgrade `mp` from the `content-hub` repository (`mp self update`).

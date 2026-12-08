@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import base64
+import dataclasses
 import logging
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any
@@ -24,7 +25,52 @@ import requests
 import typer
 import urllib3
 
-from mp.dev_env.interfaces import DevEnvClient
+from mp.dev_env.errors import (
+    ActionNotFoundError,
+    CaseNotFoundError,
+    raise_for_api_status,
+    translate_execution_errors,
+    translate_http_errors,
+)
+from mp.dev_env.interfaces import DEFAULT_CASES_LIMIT, DevEnvClient
+from mp.dev_env.models import (
+    ASYNC_POLLING_INTERVAL_SECONDS,
+    CASES_ORDER_BY,
+    DEFAULT_SCOPE,
+    LEGACY_LOOKUP_HTTP_TIMEOUT,
+    LEGACY_UPLOAD_HTTP_TIMEOUT,
+    LOOKUP_TIMEOUT,
+    MIN_ASYNC_TOTAL_TIMEOUT_SECONDS,
+    PING_HTTP_TIMEOUT,
+    PING_READ_TIMEOUT,
+    PING_RETRY_HINT,
+    ActionExecutionResult,
+    ActionPayload,
+    CaseDetails,
+    CaseSummary,
+    DeployedActionSummary,
+    IdeActionTestRequest,
+    InstalledIntegrationInfo,
+    IntegrationInstanceInfo,
+    LiveActionSnapshot,
+    LiveCaseActionRequest,
+    PingExecutionResult,
+    action_payload_from_json,
+    action_summary_from_json,
+    case_details_from_json,
+    case_summary_from_json,
+    cases_filter,
+    execution_http_timeout,
+    find_staging_identifier,
+    ide_action_result,
+    instance_from_json,
+    live_action_result,
+    live_snapshot_from_json,
+    manual_action_body,
+    resource_id,
+    wait_for_live_action,
+)
+from mp.dev_env.param_types import LEGACY_IDE_STRING_PARAM_TYPE, from_legacy_param_type, to_legacy_ide_param_type
 
 logger: logging.Logger = logging.getLogger(__name__)
 
@@ -33,8 +79,10 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
     from pathlib import Path
 
+    from mp.dev_env.models import HttpTimeout
 
-class BackendAPI(DevEnvClient):
+
+class BackendAPI(DevEnvClient):  # ruff:ignore[too-many-public-methods]
     """Handles backend API operations for the dev environment."""
 
     def __init__(
@@ -97,12 +145,12 @@ class BackendAPI(DevEnvClient):
         if self.api_key is not None:
             self.session.headers.update({"AppKey": self.api_key})
             verify_url = f"{self.api_root}/api/external/v1/settings/GetSourceRepositorySettings"
-            resp = self.session.get(verify_url)
+            resp = self.session.get(verify_url, timeout=LEGACY_LOOKUP_HTTP_TIMEOUT)
             resp.raise_for_status()
         else:
             login_url = f"{self.api_root}/api/external/v1/accounts/Login?format=camel"
             login_payload = {"userName": self.username, "password": self.password}
-            resp = self.session.post(login_url, json=login_payload)
+            resp = self.session.post(login_url, json=login_payload, timeout=LEGACY_LOOKUP_HTTP_TIMEOUT)
             resp.raise_for_status()
             self.token = resp.json()["token"]
             self.session.headers.update({"Authorization": f"Bearer {self.token}"})
@@ -129,7 +177,7 @@ class BackendAPI(DevEnvClient):
 
         data = base64.b64encode(zip_path.read_bytes()).decode()
         details_payload = {"data": data}
-        resp = self.session.post(details_url, json=details_payload)
+        resp = self.session.post(details_url, json=details_payload, timeout=LEGACY_LOOKUP_HTTP_TIMEOUT)
         resp.raise_for_status()
         return resp.json()
 
@@ -161,7 +209,7 @@ class BackendAPI(DevEnvClient):
             "integrationIdentifier": integration_id,
             "isCustom": False,
         }
-        resp = self.session.post(upload_url, json=upload_payload)
+        resp = self.session.post(upload_url, json=upload_payload, timeout=LEGACY_UPLOAD_HTTP_TIMEOUT)
         resp.raise_for_status()
         return resp.json()
 
@@ -189,6 +237,7 @@ class BackendAPI(DevEnvClient):
         token_param_key: str = "pageToken",  # ruff:ignore[hardcoded-password-default]
         token_response_key: str = "nextPageToken",  # ruff:ignore[hardcoded-password-default]
         max_pages: int | None = None,
+        timeout: int | None = None,
     ) -> Iterator[dict[str, Any]]:
         """Yield items across paginated requests without buffering entire datasets in memory.
 
@@ -200,6 +249,7 @@ class BackendAPI(DevEnvClient):
             token_param_key: Query parameter key used to pass the token. Defaults to "pageToken".
             token_response_key: Response key containing the next page token. Defaults to "nextPageToken".
             max_pages: Optional maximum number of pages to fetch before stopping.
+            timeout: Optional per-request timeout in seconds.
 
         Yields:
             dict[str, Any]: Individual item records from each page.
@@ -214,6 +264,7 @@ class BackendAPI(DevEnvClient):
         request_params: dict[str, Any] = dict(params) if params else {}
         if page_size is not None:
             request_params["pageSize"] = page_size
+        request_kwargs: dict[str, Any] = {} if timeout is None else {"timeout": timeout}
 
         while True:
             if max_pages is not None and pages_fetched >= max_pages:
@@ -224,13 +275,16 @@ class BackendAPI(DevEnvClient):
             else:
                 request_params.pop(token_param_key, None)
 
-            resp = self.session.get(url, params=dict(request_params))
-            if not resp.ok:
+            resp = self.session.get(url, params=dict(request_params), **request_kwargs)
+            if resp.status_code == HTTPStatus.NOT_FOUND:
+                logger.debug("Request to '%s' returned HTTP 404.", url, extra={"markup": False})
+            elif not resp.ok:
                 logger.error(
                     "Request to '%s' failed: %d - %s",
                     url,
                     resp.status_code,
                     resp.text,
+                    extra={"markup": False},
                 )
             resp.raise_for_status()
             if resp.status_code == HTTPStatus.NO_CONTENT:
@@ -238,11 +292,15 @@ class BackendAPI(DevEnvClient):
             try:
                 payload = resp.json()
             except requests.exceptions.JSONDecodeError:
-                logger.exception("JSON Decode Error for '%s'. Response text: %s", url, resp.text)
+                logger.exception(
+                    "JSON Decode Error for '%s'. Response text: %s", url, resp.text, extra={"markup": False}
+                )
                 raise
 
             if not isinstance(payload, dict):
-                logger.error("Expected dictionary response from '%s', got %s", url, type(payload))
+                logger.error(
+                    "Expected dictionary response from '%s', got %s", url, type(payload), extra={"markup": False}
+                )
                 break
 
             items = payload.get(root_response_key, [])
@@ -260,6 +318,7 @@ class BackendAPI(DevEnvClient):
                     "Detected duplicate page token '%s' from URL '%s'. Breaking to prevent loop.",
                     page_token,
                     url,
+                    extra={"markup": False},
                 )
                 break
             seen_tokens.add(page_token)
@@ -273,6 +332,7 @@ class BackendAPI(DevEnvClient):
         token_param_key: str = "pageToken",  # ruff:ignore[hardcoded-password-default]
         token_response_key: str = "nextPageToken",  # ruff:ignore[hardcoded-password-default]
         max_pages: int | None = None,
+        timeout: int | None = None,
     ) -> list[dict[str, Any]]:
         """Fetch all items from a 1P API endpoint with pagination support.
 
@@ -284,6 +344,7 @@ class BackendAPI(DevEnvClient):
             token_param_key: Query parameter key used to pass the token. Defaults to "pageToken".
             token_response_key: Response key containing the next page token. Defaults to "nextPageToken".
             max_pages: Optional maximum number of pages to fetch before stopping.
+            timeout: Optional per-request timeout in seconds.
 
         Returns:
             list[dict[str, Any]]: Aggregated list of items from all pages.
@@ -298,6 +359,7 @@ class BackendAPI(DevEnvClient):
                 token_param_key=token_param_key,
                 token_response_key=token_response_key,
                 max_pages=max_pages,
+                timeout=timeout,
             )
         )
 
@@ -513,3 +575,343 @@ class BackendAPI(DevEnvClient):
         resp = self.session.patch(url, json=data)
         resp.raise_for_status()
         return resp.json()
+
+    def _url(self, path: str) -> str:
+        return f"{self.api_root}/{path.lstrip('/')}"
+
+    def _list_or_raise(self, operation: str, url: str, **kwargs: Any) -> list[dict[str, Any]]:  # ruff:ignore[any-type]
+        with translate_http_errors(operation):
+            return self._paginate_1p_get(url, timeout=LOOKUP_TIMEOUT, **kwargs)
+
+    def _integration_url(self, prod_id: str, suffix: str = "", *, is_staging: bool) -> str:
+        target_id: str = self.target_integration_id(prod_id, is_staging=is_staging)
+        return self._url(f"api/1p/external/v1/integrations/{target_id}{suffix}")
+
+    def get_installed_integrations(self) -> list[InstalledIntegrationInfo]:
+        """List installed integrations, including Staging copies.
+
+        Returns:
+            The installed integrations.
+
+        """
+        items: list[dict[str, Any]] = self._list_or_raise(
+            "List integrations", self._url("api/1p/external/v1/integrations"), root_response_key="integrations"
+        )
+        installed: list[InstalledIntegrationInfo] = [
+            InstalledIntegrationInfo(
+                identifier=str(item.get("identifier") or resource_id(item)),
+                display_name=str(item.get("displayName") or item.get("identifier") or ""),
+                is_staging=bool(item.get("staging")),
+                production_identifier=item.get("productionIdentifier"),
+            )
+            for item in items
+        ]
+        self.remember_staging_identifiers(installed)
+        return installed
+
+    def resolve_staging_identifier(self, prod_id: str) -> str:
+        """Return the `<Id>__<Guid>` identifier of the Staging copy via the IDE item cards.
+
+        Args:
+            prod_id: The Production integration identifier.
+
+        Returns:
+            The Staging copy identifier (raises `StagingNotFoundError` when absent).
+
+        """
+        with translate_http_errors("List IDE item cards"):
+            resp: requests.Response = self.session.get(
+                self._url("api/external/v1/ide/GetIdeItemCards?format=camel"), timeout=LOOKUP_TIMEOUT
+            )
+        raise_for_api_status(resp, "List IDE item cards")
+        cards: list[Any] = resp.json() or []
+        integrations: list[InstalledIntegrationInfo] = [
+            InstalledIntegrationInfo(
+                identifier=str(card.get("identifier") or ""),
+                display_name=str(card.get("identifier") or ""),
+                is_staging=bool(card.get("productionIntegrationIdentifier")),
+                production_identifier=card.get("productionIntegrationIdentifier"),
+            )
+            for card in cards
+            if isinstance(card, dict)
+        ]
+        return find_staging_identifier(prod_id, integrations)
+
+    def get_integration_instances(self, prod_id: str, *, is_staging: bool) -> list[IntegrationInstanceInfo]:
+        """List the instances of the Production or Staging copy of an integration.
+
+        Args:
+            prod_id: The Production integration identifier.
+            is_staging: Whether to read the Staging copy.
+
+        Returns:
+            The integration instances.
+
+        """
+        items: list[dict[str, Any]] = self._list_or_raise(
+            "List integration instances",
+            self._integration_url(prod_id, "/integrationInstances", is_staging=is_staging),
+            root_response_key="integrationInstances",
+        )
+        return [instance_from_json(item) for item in items]
+
+    def list_deployed_actions(self, prod_id: str, *, is_staging: bool) -> list[DeployedActionSummary]:
+        """List the actions deployed in the Production or Staging copy of an integration.
+
+        Args:
+            prod_id: The Production integration identifier.
+            is_staging: Whether to read the Staging copy.
+
+        Returns:
+            The deployed action summaries.
+
+        """
+        items: list[dict[str, Any]] = self._list_or_raise(
+            "List deployed actions",
+            self._integration_url(prod_id, "/actions", is_staging=is_staging),
+            root_response_key="actions",
+        )
+        return [action_summary_from_json(item) for item in items]
+
+    def get_deployed_action(self, prod_id: str, action_id: str, *, is_staging: bool) -> ActionPayload:
+        """Fetch the full script and parameter definitions of a deployed action.
+
+        Args:
+            prod_id: The Production integration identifier.
+            action_id: The numeric action id from `list_deployed_actions`.
+            is_staging: Whether to read the Staging copy.
+
+        Returns:
+            The deployed action payload.
+
+        Raises:
+            ActionNotFoundError: If the action does not exist.
+
+        """
+        msg: str = f"Action {action_id} was not found in integration {prod_id}."
+        with translate_http_errors("Get deployed action"):
+            resp: requests.Response = self.session.get(
+                self._integration_url(prod_id, f"/actions/{action_id}", is_staging=is_staging), timeout=LOOKUP_TIMEOUT
+            )
+        raise_for_api_status(resp, "Get deployed action", not_found=ActionNotFoundError(msg))
+        if resp.status_code == HTTPStatus.NO_CONTENT:
+            raise ActionNotFoundError(msg)
+        return action_payload_from_json(resp.json(), param_type_parser=from_legacy_param_type)
+
+    def execute_ping(self, prod_id: str, instance_id: str, *, is_staging: bool) -> PingExecutionResult:
+        """Run the connectivity test of an integration instance.
+
+        Args:
+            prod_id: The Production integration identifier.
+            instance_id: The instance GUID.
+            is_staging: Whether the instance belongs to the Staging copy.
+
+        Returns:
+            Whether the test succeeded and the platform message.
+
+        """
+        url: str = self._integration_url(
+            prod_id, f"/integrationInstances/{instance_id}:executeTest", is_staging=is_staging
+        )
+        with translate_execution_errors(
+            "Execute instance test",
+            timeout_seconds=PING_READ_TIMEOUT,
+            gateway_deadline=None,
+            retry_hint=PING_RETRY_HINT,
+        ):
+            resp: requests.Response = self.session.post(url, timeout=PING_HTTP_TIMEOUT)
+            raise_for_api_status(resp, "Execute instance test")
+        body: dict[str, Any] = resp.json() or {}
+        return PingExecutionResult(successful=bool(body.get("successful")), message=str(body.get("message") or ""))
+
+    def list_cases(self, *, include_real_cases: bool, limit: int = DEFAULT_CASES_LIMIT) -> list[CaseSummary]:
+        """List open cases, newest first.
+
+        Args:
+            include_real_cases: Whether to include non-`TEST` cases.
+            limit: The maximum number of cases to return.
+
+        Returns:
+            The open cases.
+
+        """
+        items: list[dict[str, Any]] = self._list_or_raise(
+            "List cases",
+            self._url("api/1p/external/v1/cases"),
+            params={"filter": cases_filter(include_real_cases=include_real_cases), "orderBy": CASES_ORDER_BY},
+            root_response_key="cases",
+            page_size=limit,
+            max_pages=1,
+        )
+        return [case_summary_from_json(item) for item in items[:limit]]
+
+    def get_case(self, case_id: int, *, include_alerts: bool = False) -> CaseDetails:
+        """Fetch a case, and its alerts only when asked (live-case runs need them).
+
+        Args:
+            case_id: The numeric case id.
+            include_alerts: Whether to also list the case alerts.
+
+        Returns:
+            The case, with its alerts when `include_alerts` is set.
+
+        Raises:
+            CaseNotFoundError: If the case does not exist.
+
+        """
+        msg: str = f"Case {case_id} was not found."
+        url: str = self._url(f"api/1p/external/v1/cases/{case_id}")
+        with translate_http_errors("Get case"):
+            resp: requests.Response = self.session.get(url, timeout=LOOKUP_TIMEOUT)
+        raise_for_api_status(resp, "Get case", not_found=CaseNotFoundError(msg))
+        if resp.status_code == HTTPStatus.NO_CONTENT:
+            raise CaseNotFoundError(msg)
+        alerts: list[dict[str, Any]] = []
+        if include_alerts:
+            alerts = self._list_or_raise("List case alerts", f"{url}/caseAlerts", root_response_key="caseAlerts")
+        return case_details_from_json(resp.json() or {}, alerts, fallback_case_id=case_id)
+
+    def execute_ide_action_test(self, request: IdeActionTestRequest) -> ActionExecutionResult:
+        """Run an action through the Legacy IDE test runner against a test case.
+
+        Args:
+            request: The action, instance, and test case to run.
+
+        Returns:
+            The normalized execution result.
+
+        """
+        action: ActionPayload = request.action
+        target_id: str = self.target_integration_id(request.prod_id, is_staging=request.is_staging)
+        body: dict[str, Any] = {
+            "actionTestScope": DEFAULT_SCOPE,
+            "actionTestCaseId": request.case_id,
+            "integrationInstanceId": request.instance_id,
+            "ideItem": {
+                "type": IDE_ITEM_TYPE_ACTION,
+                "name": action.display_name,
+                "integration": target_id,
+                "script": action.script,
+                "isEnabled": True,
+                "parameters": _ide_item_parameters(action),
+            },
+        }
+        with translate_execution_errors(
+            "Execute IDE test",
+            timeout_seconds=action.timeout_seconds,
+            gateway_deadline=self.sync_http_deadline_seconds,
+        ):
+            resp: requests.Response = self.session.post(
+                self._url("api/external/v1/ide/TestItem?format=camel"),
+                json=body,
+                timeout=execution_http_timeout(action.timeout_seconds),
+            )
+            raise_for_api_status(resp, "Execute IDE test")
+        result: dict[str, Any] = resp.json() or {}
+        execution: ActionExecutionResult = ide_action_result(
+            output=result.get("output"),
+            debug_output=result.get("debugOutput"),
+            result_json=result.get("resultObjectJson"),
+            result_name=result.get("resultName") or action.script_result_name,
+            result_value=None if result.get("resultValue") is None else str(result.get("resultValue")),
+        )
+        if execution.status == "success" and str(result.get("output") or "").startswith(IDE_TESTING_FAILED_PREFIX):
+            return dataclasses.replace(
+                execution, status="error", error_message="The IDE test runner failed; see debug_output."
+            )
+        return execution
+
+    def execute_live_case_action(self, request: LiveCaseActionRequest) -> ActionExecutionResult:
+        """Run an action as a manual action on a case alert and poll until it finishes.
+
+        Args:
+            request: The action, instance, case, and alert to run.
+
+        Returns:
+            The normalized execution result.
+
+        """
+        with translate_execution_errors(
+            "Execute manual action",
+            timeout_seconds=request.timeout_seconds,
+            gateway_deadline=None,
+            live_case_dispatch=True,
+        ):
+            resp: requests.Response = self.session.post(
+                self._url("api/external/v1/cases/ExecuteManualAction?format=camel"),
+                json=manual_action_body(request),
+                timeout=execution_http_timeout(request.timeout_seconds),
+            )
+            raise_for_api_status(resp, "Execute manual action")
+        initial: LiveActionSnapshot = live_snapshot_from_json(resp.json() or {})
+
+        def _fetch(result_id: str, timeout: HttpTimeout) -> LiveActionSnapshot:
+            with translate_http_errors("Get manual action result"):
+                poll: requests.Response = self.session.get(
+                    self._url(f"api/external/v1/cases/GetActionResultById/{result_id}?format=camel"),
+                    timeout=timeout,
+                )
+            raise_for_api_status(poll, "Get manual action result")
+            return live_snapshot_from_json(poll.json() or {})
+
+        snapshot, timed_out = wait_for_live_action(
+            initial,
+            _fetch,
+            timeout_seconds=request.timeout_seconds,
+            poll_interval_seconds=request.poll_interval_seconds,
+        )
+        return live_action_result(
+            snapshot,
+            timed_out=timed_out,
+            timeout_seconds=request.timeout_seconds,
+            result_name=request.action.script_result_name,
+        )
+
+
+IDE_ITEM_TYPE_ACTION: int = 1
+IDE_PARAM_MODE_FRAMEWORK: int = 0
+IDE_PARAM_MODE_SCRIPT: int = 1
+IDE_TESTING_FAILED_PREFIX: str = "Testing failed"
+IDE_POLLING_TIMEOUT_PARAM_TYPE: int = 17
+
+
+def _ide_item_parameters(action: ActionPayload) -> list[dict[str, Any]]:
+    """Build Legacy IDE item parameters: script params plus required framework params.
+
+    Args:
+        action: The action payload.
+
+    Returns:
+        The `ideItem.parameters` list.
+
+    """
+    script_params: list[dict[str, Any]] = [
+        {
+            "name": param.name,
+            "defaultValue": action.parameter_values.get(param.name, param.default_value or ""),
+            "type": to_legacy_ide_param_type(param.param_type),
+            "mode": IDE_PARAM_MODE_SCRIPT,
+            "isMandatory": param.mandatory,
+            "description": param.description or param.name,
+            "optionalValues": list(param.optional_values),
+        }
+        for param in action.parameters
+    ]
+    framework: list[tuple[str, str, int]] = [
+        ("Output Name", action.script_result_name, LEGACY_IDE_STRING_PARAM_TYPE),
+        ("Polling Timeout", str(action.timeout_seconds), IDE_POLLING_TIMEOUT_PARAM_TYPE),
+    ]
+    if action.is_async:
+        framework.extend([
+            ("Async Polling Interval", str(ASYNC_POLLING_INTERVAL_SECONDS), LEGACY_IDE_STRING_PARAM_TYPE),
+            (
+                "Async Action Timeout",
+                str(max(action.timeout_seconds, MIN_ASYNC_TOTAL_TIMEOUT_SECONDS)),
+                LEGACY_IDE_STRING_PARAM_TYPE,
+            ),
+        ])
+    framework_params: list[dict[str, Any]] = [
+        {"name": name, "defaultValue": value, "type": param_type, "mode": IDE_PARAM_MODE_FRAMEWORK, "isMandatory": True}
+        for name, value, param_type in framework
+    ]
+    return script_params + framework_params
