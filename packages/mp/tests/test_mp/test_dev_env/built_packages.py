@@ -41,7 +41,7 @@ V2_SCRIPT: str = "# v2 custom enrich script\n"
 
 def write_json(path: Path, data: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    path.write_text(json.dumps(data, indent=2), encoding="utf-8", newline="\n")
 
 
 def make_v1_package(parent: Path, folder: str = "MockCustom_v2") -> Path:
@@ -89,10 +89,10 @@ def make_v1_package(parent: Path, folder: str = "MockCustom_v2") -> Path:
         },
     )
     (root / "ActionsScripts").mkdir()
-    (root / "ActionsScripts" / "Custom_Enrich.py").write_text(V1_SCRIPT, encoding="utf-8")
+    (root / "ActionsScripts" / "Custom_Enrich.py").write_text(V1_SCRIPT, encoding="utf-8", newline="\n")
     write_json(root / "Connectors" / "Feed.connectordef", {"Name": "Feed", "IsCustom": False})
     (root / "Managers").mkdir()
-    (root / "Managers" / "CustomManager.py").write_text("# manager\n", encoding="utf-8")
+    (root / "Managers" / "CustomManager.py").write_text("# manager\n", encoding="utf-8", newline="\n")
     return root
 
 
@@ -144,21 +144,21 @@ def make_v2_package(parent: Path, folder: str = "custom_export", *, with_metadat
             ],
         },
     )
-    (root / "Actions" / "Custom_Enrich.py").write_text(V2_SCRIPT, encoding="utf-8")
+    (root / "Actions" / "Custom_Enrich.py").write_text(V2_SCRIPT, encoding="utf-8", newline="\n")
     write_json(
         root / "Actions" / "Unnamed.json",
         {"Name": f"projects/p/locations/us/instances/i/integrations/{IDENTIFIER}/actions/13", "Parameters": []},
     )
-    (root / "Actions" / "Unnamed.py").write_text("# unnamed\n", encoding="utf-8")
+    (root / "Actions" / "Unnamed.py").write_text("# unnamed\n", encoding="utf-8", newline="\n")
     write_json(
         root / "Connectors" / "Feed.json",
         {"DisplayName": "Feed", "Parameters": [{"DisplayName": "Max", "Type": "Int", "Mandatory": True}]},
     )
-    (root / "Connectors" / "Feed.py").write_text("# connector\n", encoding="utf-8")
+    (root / "Connectors" / "Feed.py").write_text("# connector\n", encoding="utf-8", newline="\n")
     write_json(root / "Jobs" / "Sync.json", {"DisplayName": "Sync", "Parameters": []})
-    (root / "Jobs" / "Sync.py").write_text("# job\n", encoding="utf-8")
+    (root / "Jobs" / "Sync.py").write_text("# job\n", encoding="utf-8", newline="\n")
     (root / "Managers").mkdir()
-    (root / "Managers" / "CustomManager.py").write_text("# manager\n", encoding="utf-8")
+    (root / "Managers" / "CustomManager.py").write_text("# manager\n", encoding="utf-8", newline="\n")
     return root
 
 

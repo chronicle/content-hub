@@ -924,7 +924,7 @@ def _normalize_item_folder(
             inline_script: object = data.get("Script")
             script: Path = script_dir / f"{item.stem}{folder.script_suffix}"
             if isinstance(inline_script, str) and inline_script and not (source / script.name).is_file():
-                script.write_text(inline_script, encoding="utf-8")
+                script.write_text(inline_script, encoding="utf-8", newline="\n")
         elif item.suffix == folder.script_suffix:
             shutil.copy2(item, script_dir / item.name)
 

@@ -76,6 +76,10 @@ def test_platform_text_with_rich_markup_is_logged_verbatim_without_killing_the_l
     restore_logging_and_config: None,
 ) -> None:
     monkeypatch.setenv("COLUMNS", "400")
+    monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.setenv("TERM", "dumb")
+    monkeypatch.delenv("FORCE_COLOR", raising=False)
+    monkeypatch.delenv("CLICOLOR_FORCE", raising=False)
     stoppers: list[Callable[[], None]] = []
     monkeypatch.setattr(mp.core.logger.setup.atexit, "register", stoppers.append)
     monkeypatch.setattr(models.time, "sleep", lambda _seconds: None)

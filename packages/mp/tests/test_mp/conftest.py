@@ -211,9 +211,19 @@ def isolated_root_app(
     Logging is configured synchronously (no `QueueListener` thread), so records
     land on the `CliRunner` streams before `invoke` returns.
     """
+    import rich  # ruff:ignore[import-outside-top-level]
+    import typer.rich_utils  # ruff:ignore[import-outside-top-level]
+
     import mp.main  # ruff:ignore[import-outside-top-level]
 
     FakeUpdateChecker.outdated = False
+    monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.setenv("TERM", "dumb")
+    monkeypatch.delenv("FORCE_COLOR", raising=False)
+    monkeypatch.delenv("CLICOLOR_FORCE", raising=False)
+    monkeypatch.setattr(rich, "_console", None)
+    monkeypatch.setattr(typer.rich_utils, "FORCE_TERMINAL", False)
+    monkeypatch.setattr(typer.rich_utils, "MAX_WIDTH", 120)
     monkeypatch.setattr(mp.main, "UpdateChecker", FakeUpdateChecker)
     monkeypatch.setattr(mp.main.atexit, "register", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(logger_setup, "_configure_queue_logging", lambda _root: None)
