@@ -18,7 +18,7 @@ from soar_sdk.ScriptResult import EXECUTION_STATE_FAILED
 from soar_sdk.SiemplifyAction import *
 from soar_sdk.SiemplifyUtils import output_handler
 
-from ..core.SshManager import SshManagerError, create_ssh_manager
+from ..core.SshManager import SSH_KNOWN_HOSTS_ERRORS, create_ssh_manager
 
 
 @output_handler
@@ -30,12 +30,13 @@ def main():
         output_message, status_code = ssh_wrapper.block_ip_in_iptables(
             siemplify.parameters.get("Block IP Address")
         )
-    except SshManagerError as err:
+    except SSH_KNOWN_HOSTS_ERRORS as err:
         siemplify.end(
             f'Error executing action "Block IP Address in iptables". Reason: {err}',
             "False",
             EXECUTION_STATE_FAILED,
         )
+        return
 
     if status_code == 0:
         results = "True"

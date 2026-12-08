@@ -13,9 +13,12 @@
 # limitations under the License.
 
 from __future__ import annotations
-from soar_sdk.SiemplifyUtils import output_handler
+
+from soar_sdk.ScriptResult import EXECUTION_STATE_FAILED
 from soar_sdk.SiemplifyAction import *
-from ..core.SshManager import create_ssh_manager
+from soar_sdk.SiemplifyUtils import output_handler
+
+from ..core.SshManager import SSH_KNOWN_HOSTS_ERRORS, create_ssh_manager
 
 
 @output_handler
@@ -24,7 +27,15 @@ def main():
     ssh_wrapper = create_ssh_manager(siemplify)
 
     process = siemplify.parameters["PROCESS"]
-    status_code = ssh_wrapper.terminate_process(process)
+    try:
+        status_code = ssh_wrapper.terminate_process(process)
+    except SSH_KNOWN_HOSTS_ERRORS as err:
+        siemplify.end(
+            f'Error executing action "Terminate Process". Reason: {err}',
+            "False",
+            EXECUTION_STATE_FAILED,
+        )
+        return
     if status_code == 0:
         results = "True"
         output_message = f"Successfully Terminated Process ID: {process}"

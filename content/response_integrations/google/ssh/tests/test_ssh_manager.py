@@ -21,8 +21,10 @@ import paramiko
 import pytest
 
 from ssh.core.SshManager import (
+    KnownHostsPolicy,
     SshManager,
     SshManagerError,
+    UnknownHostKeyError,
     create_ssh_manager,
     sanitize_ip_address,
     sanitize_iptables_chain,
@@ -338,11 +340,11 @@ def _openssh_pubkey(key: paramiko.PKey) -> str:
     return f"{key.get_name()} {key.get_base64()}"
 
 
-@pytest.mark.parametrize("known_hosts", [None, "", "   ", "# comment only\n\n"])
+@pytest.mark.parametrize("known_hosts", [None, "", "   "])
 def test_configure_host_key_policy_falls_back_to_autoadd_when_omitted(
     known_hosts: str | None,
 ) -> None:
-    """Without valid known_hosts entries, legacy AutoAddPolicy is preserved."""
+    """When Known Hosts is omitted or blank, legacy AutoAddPolicy is preserved."""
     manager = SshManager("10.0.0.1", "user", "pass", known_hosts=known_hosts)
     with mock.patch.object(manager.client, "connect"):
         manager._create_ssh_client()
@@ -350,14 +352,13 @@ def test_configure_host_key_policy_falls_back_to_autoadd_when_omitted(
     assert isinstance(manager.client._policy, paramiko.AutoAddPolicy)
 
 
-def test_configure_host_key_policy_with_known_hosts_uses_reject_policy(
+def test_configure_host_key_policy_with_known_hosts_uses_known_hosts_policy(
     sample_rsa_key: paramiko.RSAKey,
     other_rsa_key: paramiko.RSAKey,
 ) -> None:
-    """Valid known_hosts lines populate host_keys, clear stale keys, and enforce RejectPolicy."""
-    known_hosts = "\n".join(
+    """Valid comma-separated known_hosts entries clear stale keys and enforce KnownHostsPolicy."""
+    known_hosts = ", ".join(
         [
-            "# Comment line",
             f"10.0.0.1,ssh-host.internal {_openssh_pubkey(sample_rsa_key)}",
             f"[10.0.0.2]:2222 {_openssh_pubkey(other_rsa_key)}",
         ]
@@ -365,50 +366,79 @@ def test_configure_host_key_policy_with_known_hosts_uses_reject_policy(
     manager = SshManager("10.0.0.1", "user", "pass", known_hosts=known_hosts)
     manager.client.get_host_keys().add("stale.host", sample_rsa_key.get_name(), sample_rsa_key)
 
-    with mock.patch.object(manager.client, "connect"):
+    with mock.patch.object(manager.client, "connect") as connect_mock:
         manager._create_ssh_client()
 
-    assert isinstance(manager.client._policy, paramiko.RejectPolicy)
-    host_keys = manager.client.get_host_keys()
-    assert host_keys.lookup("stale.host") is None
-    assert host_keys.lookup("10.0.0.1")[sample_rsa_key.get_name()] == sample_rsa_key
-    assert host_keys.lookup("ssh-host.internal")[sample_rsa_key.get_name()] == sample_rsa_key
-    assert host_keys.lookup("[10.0.0.2]:2222")[other_rsa_key.get_name()] == other_rsa_key
-    assert host_keys.check("10.0.0.1", sample_rsa_key)
-    assert not host_keys.check("10.0.0.1", other_rsa_key)
+    assert isinstance(manager.client._policy, KnownHostsPolicy)
+    assert manager.client.get_host_keys().lookup("stale.host") is None
+    assert manager.client._policy.matching_keys("10.0.0.1") == [sample_rsa_key]
+    assert manager.client._policy.matching_keys("ssh-host.internal") == [sample_rsa_key]
+    assert manager.client._policy.matching_keys("[10.0.0.2]:2222") == [other_rsa_key]
+    # Matching key is accepted without error; mismatched key raises BadHostKeyException.
+    manager.client._policy.missing_host_key(manager.client, "10.0.0.1", sample_rsa_key)
+    with pytest.raises(paramiko.BadHostKeyException):
+        manager.client._policy.missing_host_key(manager.client, "10.0.0.1", other_rsa_key)
+    # RSA-only entry restricts negotiated key algorithms to RSA variants (BUG-3).
+    disabled = connect_mock.call_args.kwargs["disabled_algorithms"]["keys"]
+    assert "ssh-ed25519" in disabled
+    assert "rsa-sha2-512" not in disabled
+    assert "rsa-sha2-256" not in disabled
+    assert "ssh-rsa" not in disabled
 
 
-def test_reject_policy_rejects_unknown_host_when_known_hosts_configured(
+def test_known_hosts_policy_rejects_unknown_host_when_known_hosts_configured(
     sample_rsa_key: paramiko.RSAKey,
     other_rsa_key: paramiko.RSAKey,
 ) -> None:
-    """When Known Hosts is configured, unknown hosts trigger RejectPolicy SSHException."""
+    """When Known Hosts is configured, unknown hosts trigger UnknownHostKeyError (SSHException)."""
     manager = SshManager(
         "10.0.0.99",
         "user",
         "pass",
         known_hosts=f"10.0.0.1 {_openssh_pubkey(sample_rsa_key)}",
     )
-    with mock.patch.object(manager.client, "connect"):
+    with mock.patch.object(manager.client, "connect") as connect_mock:
         manager._create_ssh_client()
 
-    manager.client._transport = mock.MagicMock()
-    with pytest.raises(paramiko.SSHException, match="not found in known_hosts"):
+    assert "disabled_algorithms" not in connect_mock.call_args.kwargs
+    with pytest.raises(UnknownHostKeyError, match="not found in known_hosts"):
         manager.client._policy.missing_host_key(
             manager.client, "10.0.0.99", other_rsa_key
         )
 
 
+def test_no_acceptable_host_key_raises_unknown_host_key_error(
+    sample_rsa_key: paramiko.RSAKey,
+) -> None:
+    """Server offering no key matching configured algorithms fails with 'does not match'."""
+    manager = SshManager(
+        "10.0.0.1",
+        "user",
+        "pass",
+        port=2224,
+        known_hosts=f"[10.0.0.1]:2224 {_openssh_pubkey(sample_rsa_key)}",
+    )
+    with mock.patch.object(
+        manager.client,
+        "connect",
+        side_effect=paramiko.SSHException(
+            "Incompatible ssh server (no acceptable host key)"
+        ),
+    ):
+        with pytest.raises(UnknownHostKeyError, match="does not match"):
+            manager._create_ssh_client()
+
+
 @pytest.mark.parametrize(
     "delimiter",
-    ["\n", ", ", ","],
+    [", ", ","],
 )
-def test_configure_host_key_policy_supports_multiple_delimiters(
+def test_configure_host_key_policy_supports_comma_delimiters(
     sample_rsa_key: paramiko.RSAKey,
     other_rsa_key: paramiko.RSAKey,
     delimiter: str,
 ) -> None:
-    """Known Hosts accepts entries separated by newlines or commas."""
+    """Known Hosts accepts entries separated by commas while preserving host aliases."""
     known_hosts = (
         f"10.0.0.1,ssh-host.internal {_openssh_pubkey(sample_rsa_key)}"
         f"{delimiter}"
@@ -418,11 +448,91 @@ def test_configure_host_key_policy_supports_multiple_delimiters(
     with mock.patch.object(manager.client, "connect"):
         manager._create_ssh_client()
 
-    assert isinstance(manager.client._policy, paramiko.RejectPolicy)
-    host_keys = manager.client.get_host_keys()
-    assert host_keys.lookup("10.0.0.1")[sample_rsa_key.get_name()] == sample_rsa_key
-    assert host_keys.lookup("ssh-host.internal")[sample_rsa_key.get_name()] == sample_rsa_key
-    assert host_keys.lookup("[10.0.0.2]:2222")[other_rsa_key.get_name()] == other_rsa_key
+    assert isinstance(manager.client._policy, KnownHostsPolicy)
+    assert manager.client._policy.matching_keys("10.0.0.1") == [sample_rsa_key]
+    assert manager.client._policy.matching_keys("ssh-host.internal") == [sample_rsa_key]
+    assert manager.client._policy.matching_keys("[10.0.0.2]:2222") == [other_rsa_key]
+
+
+def test_known_hosts_policy_supports_key_rollover_regardless_of_order(
+    sample_rsa_key: paramiko.RSAKey,
+    other_rsa_key: paramiko.RSAKey,
+) -> None:
+    """Two keys of the same type for one host are both accepted regardless of order (BUG-6)."""
+    for first_key, second_key in (
+        (sample_rsa_key, other_rsa_key),
+        (other_rsa_key, sample_rsa_key),
+    ):
+        known_hosts = (
+            f"10.0.0.1 {_openssh_pubkey(first_key)}, "
+            f"10.0.0.1 {_openssh_pubkey(second_key)}"
+        )
+        manager = SshManager("10.0.0.1", "user", "pass", known_hosts=known_hosts)
+        with mock.patch.object(manager.client, "connect"):
+            manager._create_ssh_client()
+
+        manager.client._policy.missing_host_key(manager.client, "10.0.0.1", sample_rsa_key)
+        manager.client._policy.missing_host_key(manager.client, "10.0.0.1", other_rsa_key)
+
+
+def test_known_hosts_supports_trailing_comment_with_comma(
+    sample_rsa_key: paramiko.RSAKey,
+    other_rsa_key: paramiko.RSAKey,
+) -> None:
+    """Trailing comments containing commas are not split as new entries (BUG-5)."""
+    known_hosts = (
+        f"10.0.0.1 {_openssh_pubkey(sample_rsa_key)} root@mock, rotated, "
+        f"10.0.0.2 {_openssh_pubkey(other_rsa_key)} ops, primary"
+    )
+    manager = SshManager("10.0.0.1", "user", "pass", known_hosts=known_hosts)
+    with mock.patch.object(manager.client, "connect"):
+        manager._create_ssh_client()
+
+    assert manager.client._policy.matching_keys("10.0.0.1") == [sample_rsa_key]
+    assert manager.client._policy.matching_keys("10.0.0.2") == [other_rsa_key]
+
+
+def test_known_hosts_supports_double_spaces_and_hashed_hostnames(
+    sample_rsa_key: paramiko.RSAKey,
+) -> None:
+    """Double spaces between fields (O5) and valid hashed hostnames are supported."""
+    hashed_host = paramiko.HostKeys.hash_host("10.0.0.1")
+    known_hosts = f"{hashed_host}  {sample_rsa_key.get_name()}  {sample_rsa_key.get_base64()}"
+    manager = SshManager("10.0.0.1", "user", "pass", known_hosts=known_hosts)
+    with mock.patch.object(manager.client, "connect"):
+        manager._create_ssh_client()
+
+    assert manager.client._policy.matching_keys("10.0.0.1") == [sample_rsa_key]
+
+
+def test_malformed_hashed_hostname_raises_before_connecting(
+    sample_rsa_key: paramiko.RSAKey,
+) -> None:
+    """Malformed hashed hostnames (|1|abc|def) fail upfront before connecting (BUG-4)."""
+    bad_known_hosts = f"|1|abc|def {_openssh_pubkey(sample_rsa_key)}"
+    manager = SshManager("10.0.0.1", "user", "pass", known_hosts=bad_known_hosts)
+    with mock.patch.object(manager.client, "connect") as connect_mock:
+        with pytest.raises(SshManagerError, match="hashed hostname"):
+            manager._create_ssh_client()
+
+    connect_mock.assert_not_called()
+
+
+def test_space_separated_multiple_keys_raises_before_connecting(
+    sample_rsa_key: paramiko.RSAKey,
+    other_rsa_key: paramiko.RSAKey,
+) -> None:
+    """Flattened space-separated multi-key paste without commas fails closed."""
+    flattened = (
+        f"10.0.0.1 {_openssh_pubkey(sample_rsa_key)} "
+        f"10.0.0.1 {_openssh_pubkey(other_rsa_key)}"
+    )
+    manager = SshManager("10.0.0.1", "user", "pass", known_hosts=flattened)
+    with mock.patch.object(manager.client, "connect") as connect_mock:
+        with pytest.raises(SshManagerError, match="separated by commas"):
+            manager._create_ssh_client()
+
+    connect_mock.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -432,10 +542,13 @@ def test_configure_host_key_policy_supports_multiple_delimiters(
         "10.0.0.1 ssh-rsa invalid_base64!!!",
         "10.0.0.1 ssh-rsa AAAAB3NzaC1yc2E=",
         "10.0.0.1 unknown-algo AAAAB3NzaC1yc2E=",
+        "# no entries",
+        "# 10.0.0.1:22 SSH-2.0-OpenSSH_9.2p1 10.0.0.1 ssh-rsa AAAAB3NzaC1yc2E=",
+        ",,,",
     ],
 )
 def test_invalid_known_hosts_raises_before_connecting(bad_known_hosts: str) -> None:
-    """Malformed known_hosts lines raise SshManagerError without connecting."""
+    """Malformed, comment-only, or flattened banner known_hosts values fail closed without connecting."""
     manager = SshManager("10.0.0.1", "user", "pass", known_hosts=bad_known_hosts)
     with mock.patch.object(manager.client, "connect") as connect_mock:
         with pytest.raises(SshManagerError, match="Known Hosts"):
@@ -444,7 +557,24 @@ def test_invalid_known_hosts_raises_before_connecting(bad_known_hosts: str) -> N
     connect_mock.assert_not_called()
 
 
-@pytest.mark.parametrize("delimiter", ["\n", ", "])
+def test_newline_separated_known_hosts_raises_before_connecting(
+    sample_rsa_key: paramiko.RSAKey,
+    other_rsa_key: paramiko.RSAKey,
+) -> None:
+    """Newline-separated Known Hosts values are rejected cleanly before connecting."""
+    multiline_known_hosts = (
+        f"10.0.0.1 {_openssh_pubkey(sample_rsa_key)}\n"
+        f"10.0.0.2 {_openssh_pubkey(other_rsa_key)}"
+    )
+    manager = SshManager("10.0.0.1", "user", "pass", known_hosts=multiline_known_hosts)
+    with mock.patch.object(manager.client, "connect") as connect_mock:
+        with pytest.raises(SshManagerError, match="newlines are not supported"):
+            manager._create_ssh_client()
+
+    connect_mock.assert_not_called()
+
+
+@pytest.mark.parametrize("delimiter", [", ", ","])
 def test_invalid_second_known_hosts_entry_raises_before_connecting(
     sample_rsa_key: paramiko.RSAKey,
     delimiter: str,
