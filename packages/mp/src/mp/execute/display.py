@@ -46,7 +46,9 @@ if TYPE_CHECKING:
 
     from mp.dev_env.models import (
         ActionExecutionResult,
+        ActionPayload,
         CaseSummary,
+        DeployedActionSummary,
         IntegrationInstanceInfo,
         PingExecutionResult,
     )
@@ -56,6 +58,8 @@ logger: logging.Logger = logging.getLogger(__name__)
 COMMAND_ACTION: str = "execute_action"
 COMMAND_PING: str = "execute_ping"
 COMMAND_LIST_CASES: str = "list_cases"
+COMMAND_INSPECT: str = "execute_inspect"
+COMMAND_SUITE: str = "execute_suite"
 STATUS_SUCCESS: str = "success"
 STATUS_ERROR: str = "error"
 STATUS_BLOCKED: str = "blocked"
@@ -96,6 +100,31 @@ PING_RESULT_KEYS: tuple[str, ...] = (
     "duration_ms",
 )
 LIST_CASES_KEYS: tuple[str, ...] = ("status", "command", "include_real_cases", "cases", "error", "duration_ms")
+INSPECT_RESULT_KEYS: tuple[str, ...] = (
+    "status",
+    "command",
+    "environment",
+    "integration",
+    "target_integration_id",
+    "instances",
+    "actions",
+    "action",
+    "error",
+    "duration_ms",
+)
+SUITE_RESULT_KEYS: tuple[str, ...] = (
+    "status",
+    "command",
+    "total",
+    "passed",
+    "failed",
+    "skipped",
+    "workers",
+    "output_dir",
+    "tests",
+    "error",
+    "duration_ms",
+)
 ERROR_KEYS: tuple[str, ...] = ("status", "command", "error", "duration_ms")
 
 ResultDocument = dict[str, Any]
@@ -240,6 +269,116 @@ def list_cases_document(cases: Sequence[CaseSummary], *, include_real_cases: boo
     }
 
 
+def inspect_document(  # ruff:ignore[too-many-arguments]
+    *,
+    production: bool,
+    integration: str,
+    target_integration_id: str,
+    instances: Sequence[IntegrationInstanceInfo],
+    actions: Sequence[DeployedActionSummary] | None,
+    action: ActionPayload | None,
+    action_id: str | None = None,
+) -> ResultDocument:
+    """Build the `execute_inspect` result document.
+
+    Args:
+        production: Whether Production was targeted.
+        integration: The Production identifier.
+        target_integration_id: The resolved Staging or Production identifier.
+        instances: Integration instances on the target copy.
+        actions: Deployed action summaries (when inspecting the integration).
+        action: Detailed action schema (when inspecting one action).
+        action_id: Platform action identifier, if known.
+
+    Returns:
+        The result document.
+
+    """
+    action_payload: dict[str, Any] | None = None
+    if action is not None:
+        action_payload = {
+            "identifier": action_id or "",
+            "display_name": action.display_name,
+            "is_async": action.is_async,
+            "script_result_name": action.script_result_name,
+            "parameters": [
+                {
+                    "name": p.name,
+                    "param_type": p.param_type,
+                    "mandatory": p.mandatory,
+                    "default_value": p.default_value,
+                    "optional_values": list(p.optional_values),
+                    "description": p.description,
+                }
+                for p in action.parameters
+            ],
+        }
+    return {
+        "status": STATUS_SUCCESS,
+        "command": COMMAND_INSPECT,
+        "environment": environment_name(production=production),
+        "integration": integration,
+        "target_integration_id": target_integration_id,
+        "instances": [
+            {
+                "identifier": inst.identifier,
+                "display_name": inst.display_name,
+                "environment": inst.environment,
+                "configured": inst.configured,
+            }
+            for inst in instances
+        ],
+        "actions": None
+        if actions is None
+        else [{"identifier": a.identifier, "display_name": a.display_name} for a in actions],
+        "action": action_payload,
+        "error": None,
+        "duration_ms": None,
+    }
+
+
+def suite_document(
+    tests: Sequence[dict[str, Any]],
+    *,
+    workers: int,
+    output_dir: str | None,
+) -> ResultDocument:
+    """Build the `execute_suite` result document.
+
+    Args:
+        tests: Per-test result entries in declaration order.
+        workers: Effective worker concurrency used for the run.
+        output_dir: Artifact output directory path, if configured.
+
+    Returns:
+        The suite result document.
+
+    """
+    passed: int = sum(1 for item in tests if item.get("status") == "passed")
+    failed: int = sum(1 for item in tests if item.get("status") == "failed")
+    skipped: int = sum(1 for item in tests if item.get("status") == "skipped")
+    total: int = len(tests)
+    error: dict[str, str] | None = None
+    if failed:
+        error = {
+            "code": "SUITE_FAILED",
+            "message": f"{failed} of {total} test(s) failed.",
+        }
+    return {
+        "status": STATUS_SUCCESS if failed == 0 else STATUS_ERROR,
+        "command": COMMAND_SUITE,
+        "total": total,
+        "passed": passed,
+        "failed": failed,
+        "skipped": skipped,
+        "workers": workers,
+        "output_dir": output_dir,
+        "tests": list(tests),
+        "error": error,
+        "duration_ms": None,
+    }
+
+
 def error_document(command: str, *, status: str, code: str, message: str) -> ResultDocument:
     """Build the error or guardrail-block document.
 
@@ -295,30 +434,39 @@ def run_with_output_boundary(
         document = error_document(command_name, status=STATUS_ERROR, code="EXIT", message=message)
         exit_code = e.exit_code
     except (Exception, KeyboardInterrupt) as e:  # ruff:ignore[blind-except] - every failure becomes one document
-        document, exit_code = _failure_document(command_name, e)
+        document, exit_code = failure_document(command_name, e)
 
     document["duration_ms"] = int((time.monotonic() - start) * 1000)
     if json_mode:
-        sys.stdout.write(json.dumps(_sanitize_json_value(document), default=str, allow_nan=False) + "\n")
+        sys.stdout.write(json.dumps(sanitize_json_value(document), default=str, allow_nan=False) + "\n")
         sys.stdout.flush()
     else:
         render_human(document)
     return exit_code
 
 
-def _sanitize_json_value(value: object) -> object:
+def sanitize_json_value(value: object) -> object:
+    """Convert non-finite floats recursively to strings so strict JSON serialization never fails.
+
+    Args:
+        value: Arbitrary Python object slated for JSON encoding.
+
+    Returns:
+        An RFC 8259-safe structure with `NaN`/`Infinity` floats stringified.
+
+    """
     if isinstance(value, float) and not math.isfinite(value):
         return str(value)
     if isinstance(value, dict):
-        return {k: _sanitize_json_value(v) for k, v in value.items()}
+        return {k: sanitize_json_value(v) for k, v in value.items()}
     if isinstance(value, list):
-        return [_sanitize_json_value(item) for item in value]
+        return [sanitize_json_value(item) for item in value]
     if isinstance(value, tuple):
-        return [_sanitize_json_value(item) for item in value]
+        return [sanitize_json_value(item) for item in value]
     return value
 
 
-def _failure_document(command_name: str, error: BaseException) -> tuple[ResultDocument, int]:
+def failure_document(command_name: str, error: BaseException) -> tuple[ResultDocument, int]:
     """Map a failure raised by a command body to its result document and exit code.
 
     Args:
@@ -377,6 +525,10 @@ def render_human(document: ResultDocument) -> None:
         _render_cases(out, document)
     elif command == COMMAND_PING:
         _render_ping(out, document)
+    elif command == COMMAND_INSPECT:
+        _render_inspect(out, document)
+    elif command == COMMAND_SUITE:
+        _render_suite(out, document)
     else:
         _render_action(out, document)
 
@@ -426,10 +578,86 @@ def _render_action(out: Console, document: ResultDocument) -> None:
         out.print(str(document.get("output")))
     if document.get("result_json") is not None:
         out.print("--- result_json ---")
-        out.print(json.dumps(_sanitize_json_value(document.get("result_json")), indent=2, default=str, allow_nan=False))
+        out.print(json.dumps(sanitize_json_value(document.get("result_json")), indent=2, default=str, allow_nan=False))
     elif document.get("result_json_raw"):
         out.print("--- result_json (raw) ---")
         out.print(str(document.get("result_json_raw")))
     if document.get("debug_output"):
         out.print("--- debug_output ---")
         out.print(str(document.get("debug_output")))
+
+
+def _render_inspect(out: Console, document: ResultDocument) -> None:
+    out.print(
+        f"Integration {document.get('integration')} ({document.get('environment')}) "
+        f"[{document.get('target_integration_id')}]"
+    )
+    instances: list[dict[str, Any]] = document.get("instances") or []
+    out.print(f"--- instances ({len(instances)}) ---")
+    for inst in instances:
+        state: str = "configured" if inst.get("configured") else "unconfigured"
+        out.print(
+            f"  - {inst.get('display_name')} ({inst.get('identifier')}) "
+            f"[env={inst.get('environment')}, {state}]"
+        )
+    if not instances:
+        out.print("  (none)")
+
+    action: dict[str, Any] | None = document.get("action")
+    if action is not None:
+        _render_inspect_action(out, action)
+        return
+
+    actions: list[dict[str, Any]] = document.get("actions") or []
+    out.print(f"--- actions ({len(actions)}) ---")
+    for item in actions:
+        out.print(f"  - {item.get('display_name')}")
+    if not actions:
+        out.print("  (none)")
+
+
+def _render_inspect_action(out: Console, action: dict[str, Any]) -> None:
+    out.print(
+        f"--- action: {action.get('display_name')} "
+        f"(async={action.get('is_async')}, result={action.get('script_result_name')}) ---"
+    )
+    params: list[dict[str, Any]] = action.get("parameters") or []
+    if not params:
+        out.print("  (no parameters)")
+        return
+    for param in params:
+        flags: list[str] = [str(param.get("param_type", "STRING"))]
+        if param.get("mandatory"):
+            flags.append("mandatory")
+        default_val: object = param.get("default_value")
+        if default_val not in {None, ""}:
+            flags.append(f"default={default_val!r}")
+        opts: list[str] = param.get("optional_values") or []
+        if opts:
+            flags.append(f"options={opts}")
+        out.print(f"  - {param.get('name')} ({', '.join(flags)})")
+
+
+def _render_suite(out: Console, document: ResultDocument) -> None:
+    out.print(
+        f"Suite summary: {document.get('passed')} passed, {document.get('failed')} failed, "
+        f"{document.get('skipped')} skipped (total={document.get('total')}, "
+        f"workers={document.get('workers')}, duration={document.get('duration_ms')}ms)"
+    )
+    if document.get("output_dir"):
+        out.print(f"Artifacts: {document.get('output_dir')}")
+    tests: list[dict[str, Any]] = document.get("tests") or []
+    for item in tests:
+        status_tag: str = str(item.get("status") or "").upper()
+        target: str = (
+            f"{item.get('integration')} / {item.get('action')}"
+            if item.get("action")
+            else f"{item.get('integration')} (ping)"
+        )
+        out.print(
+            f"[{status_tag}] #{item.get('index')} {item.get('name')} "
+            f"({target}, {item.get('environment')}, {item.get('duration_ms')}ms)"
+        )
+        for assertion in item.get("assertions") or []:
+            if not assertion.get("passed"):
+                out.print(f"    FAIL {assertion.get('name')}: {assertion.get('message')}")

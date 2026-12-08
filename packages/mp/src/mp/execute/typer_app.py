@@ -17,7 +17,9 @@ from __future__ import annotations
 import typer
 
 from .sub_commands.action import execute_action
+from .sub_commands.inspect import execute_inspect
 from .sub_commands.ping import execute_ping
+from .sub_commands.suite import execute_suite
 
 execute_app: typer.Typer = typer.Typer(
     name="execute",
@@ -41,3 +43,20 @@ execute_app.command(
         "130 interrupted."
     ),
 )(execute_ping)
+execute_app.command(
+    name="inspect",
+    help=(
+        "Inspect configured instances, deployed actions, and action parameter schemas (types, defaults, "
+        "mandatory flags, DDL options) of an integration deployed in Staging (default) or Production. "
+        "Read-only; executes nothing."
+    ),
+)(execute_inspect)
+execute_app.command(
+    name="suite",
+    help=(
+        "Run one or more YAML test/suite files or directories of deployed action and ping tests with "
+        "declarative assertions (status, output, debug_output, JSONPath on result_json, no_secret_leaks), "
+        "optional filtering, bounded parallelism (--workers 1-5), --fail-fast, and --output-dir artifacts. "
+        "Exit codes: 0 all passed, 1 failure, 2 usage error, 3 guardrail block, 130 interrupted."
+    ),
+)(execute_suite)

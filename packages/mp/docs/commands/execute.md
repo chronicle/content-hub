@@ -7,14 +7,16 @@ Deploy code with [`mp push integration`](dev_env.md#push-integration) first when
 ## Usage
 
 ```bash
+mp execute inspect <INTEGRATION> [<ACTION>] [OPTIONS]
 mp execute ping <INTEGRATION> [OPTIONS]
 mp execute action <INTEGRATION> <ACTION> [OPTIONS]
 mp execute action [<INTEGRATION> [<ACTION>]] --list-cases [OPTIONS]
+mp execute suite <PATH>... [OPTIONS]
 ```
 
 - `INTEGRATION`: identifier, display name, or repository folder name of an integration installed on the tenant (for example, `VirusTotal`, `virus_total`, or `http_integration` for `HTTP`). Names match case-insensitively, ignoring spaces and punctuation, and an `_integration` suffix is ignored. Custom integrations pushed only to Staging match by their Production identifier, display name, or full `<Identifier>__<GUID>` Staging identifier (as shown in `target_integration_id`). When a configured repository is available and nothing matches directly, the `definition.yaml` identifier of the matching repository folder is tried as an alias (for example, `socradar_xti` for `SOCRadar`); no local checkout is required.
-- `ACTION`: deployed action display name (for example, `"Scan IP"`, `ScanIP`, or `scan_ip`).
-- Both arguments are optional with `--list-cases`.
+- `ACTION`: deployed action display name (for example, `"Scan IP"`, `ScanIP`, or `scan_ip`). Optional in `inspect` and in `action --list-cases`.
+- `PATH...`: one or more YAML test or suite files, or directories scanned recursively for `*.yaml` / `*.yml` files.
 
 ## Composing `mp push` and `mp execute`
 
@@ -26,6 +28,20 @@ mp execute action [<INTEGRATION> [<ACTION>]] --list-cases [OPTIONS]
 | Start from the tenant copy | `mp pull integration <INTEGRATION>`, edit, `mp push integration <INTEGRATION> --staging`, then `mp execute ...` |
 
 ## Subcommands
+
+### `mp execute inspect`
+
+Read-only lookup against the deployed integration in Staging (default) or Production (`--production`). Executes nothing and requires no confirmation prompt even with `--production`.
+
+- Without `<ACTION>`: lists all integration instances (configured/unconfigured, environment, GUID) and all deployed actions.
+- With `<ACTION>`: returns instances plus the full parameter schema of that action (`name`, `param_type`, `mandatory`, `default_value`, `optional_values` for `DDL` parameters, `description`, `is_async`, and `script_result_name`).
+
+**Options:**
+
+| Option | Shorthand | Description | Type | Default |
+| :--- | :--- | :--- | :--- | :--- |
+| `--production`, `--prod` / `--staging` | | Inspect the Production copy instead of Staging (read-only; no confirmation required). | `bool` | `False` |
+| `--json` | | Write exactly one JSON document to stdout; logs go to stderr. | `bool` | `False` |
 
 ### `mp execute ping`
 
@@ -68,6 +84,74 @@ Runs a deployed action against an open case, in this order:
 | `--alert-id` | | Alert group identifier to target. Only valid with `--live-case`; defaults to the first open alert. | `str` | `None` |
 | `--yes` | `-y` | Skip confirmation prompts. Required for confirmations under `--json` or without a terminal. | `bool` | `False` |
 | `--json` | | Write exactly one JSON document to stdout; logs go to stderr. | `bool` | `False` |
+
+### `mp execute suite`
+
+Runs one or more YAML test files, multi-test suite files (`defaults:` + `tests:`), or directories of `*.yaml` / `*.yml` files against the deployed tenant, evaluates declarative assertions on each result, and optionally saves per-test and summary artifacts to `--output-dir`.
+
+All YAML syntax, regexes, JSONPath expressions, flag combinations, and safety guardrails (Production and non-`TEST` case confirmations) are validated upfront before any test executes. Read-only metadata (installed integrations, target cases, instances, and deployed action schemas) is cached across tests in the run. When `--workers` is greater than `1`, each worker thread uses its own authenticated client and results are always reported in YAML declaration order.
+
+**Options:**
+
+| Option | Shorthand | Description | Type | Default |
+| :--- | :--- | :--- | :--- | :--- |
+| `--integration` | `-i` | Override the target integration for all tests in the suite. | `str` | `None` |
+| `--case-id` | | Override the case ID for all action tests. | `int` | `None` |
+| `--alert-id` | | Override the alert group identifier for live-case tests. | `str` | `None` |
+| `--instance` | | Override the integration instance display name or GUID. | `str` | `None` |
+| `--timeout` | | Override execution or polling timeout in seconds (`1-1200` IDE, `1-86400` live case). | `int` | `None` |
+| `--production`, `--prod` / `--staging` | | Override target environment (`--staging` clears `production`, `live_case`, and `alert_id` from YAML). | `bool` | `False` |
+| `--live-case` | | Run action tests as live-case manual actions (requires `--production`). | `bool` | `False` |
+| `--allow-real-case` | | Allow targeting non-`TEST` cases (asks once upfront to confirm). | `bool` | `False` |
+| `--filter` | `-k` | Run only tests whose name, action, or integration contains this case-insensitive substring. | `str` | `None` |
+| `--workers` | `-w` | Parallel worker threads (`1-5`). Each worker uses its own client. | `int` | `1` |
+| `--fail-fast` | `-x` | Stop running remaining tests after the first failure (unrun tests are marked `skipped`). | `bool` | `False` |
+| `--output-dir` | `-o` | Write `suite_results.json` and per-test `cases/<index>_<slug>/result.json` (+ `debug.log`). | `Path` | `None` |
+| `--yes` | `-y` | Skip upfront confirmation prompts. CLI-only; rejected in YAML. | `bool` | `False` |
+| `--json` | | Write exactly one JSON document to stdout; logs go to stderr. | `bool` | `False` |
+
+## YAML Test Suites and Declarative Assertions
+
+A suite file can define either a multi-test suite (`defaults:` + `tests:`) or a single test mapping directly. Precedence is: CLI flags > per-test YAML > suite `defaults:` > built-in defaults. Unknown keys and `yes` keys in YAML are rejected upfront.
+
+```yaml
+name: Functions smoke suite
+defaults:
+  integration: Functions
+  # case_id: 104   # Omit to auto-select the newest open TEST case
+tests:
+  - name: Staging connectivity
+    kind: ping
+    assert:
+      output_contains: Connection
+
+  - name: Detect IPv4 type
+    action: Detect IP Type
+    parameters:
+      IP Addresses: "8.8.8.8"
+    assert:
+      output_contains: "8.8.8.8"
+      json_result:
+        - path: "$[0].IPType"
+          equals: IPV4
+        - path: "$[0].Address"
+          regex: "^8\\.8\\."
+
+  - name: Reject missing mandatory parameter
+    action: SanitizeHTML
+    assert:
+      error_code: INVALID_PARAMETER
+```
+
+Supported `assert:` fields:
+
+- `status`: `"success"` (default), `"error"`, or `"blocked"`. Setting `error_code` without `status` automatically sets `status` to `"error"` (or `"blocked"` for `GUARDRAIL_BLOCKED`).
+- `error_code`: exact match on `error.code` (for negative tests such as `INVALID_PARAMETER`, `ACTION_NOT_FOUND`, `ACTION_FAILED`).
+- `result_value`: exact match on `result_value` (booleans normalize to `"true"` / `"false"`). Note: Google Cloud IDE runs return `result_value: null`; use `--production --live-case` or Legacy SOAR to assert `result_value`.
+- `output_contains` / `output_regex`: string or list of substrings / regexes matched against `output` (or `message` for `kind: ping`).
+- `debug_output_contains` / `debug_output_regex`: string or list of substrings / regexes matched against `debug_output`.
+- `no_secret_leaks`: boolean (default `true`). Scans `output`, `debug_output`, `message`, `result_json`, `result_json_raw`, and `error.message` for any resolved `PASSWORD`-type action parameter value (length >= 4) without printing the secret value on failure.
+- `json_result`: list of JSONPath rules against `result_json`. SecOps `{"JsonResult": {"RawJson": "<json>"}}` wrappers are unpacked automatically so you can query payload paths directly (`$[0].IPType`, `$.domains[0]`) as well as envelope paths (`$.JsonResult.RawJson[0].IPType`, `$.EntityResults[0].Entity`, `$..Address`). Supported JSONPath tokens: `$`, `.field`, `..field`, `['key']`, `["key"]`, `[0]`, `[-1]`, `[*]`, `.*`, `..*`. Supported rule operators: `exists`, `equals` (strict bool vs int comparison), `contains`, `regex`, `gt`, `gte`, `lt`, `lte`, `length`, `min_length`, `max_length`.
 
 ## Not Installed or Not in Staging
 
@@ -140,13 +224,13 @@ A successful `mp execute action --json` document looks like this (`result_value`
 }
 ```
 
-`mp execute ping --json` returns `status`, `command`, `environment`, `integration`, `target_integration_id`, `instance_id`, `instance_name`, `successful`, `message`, `error`, and `duration_ms`. `--list-cases --json` returns `status`, `command`, `include_real_cases`, `cases`, `error`, and `duration_ms`. An error or block before a result exists returns only `status`, `command`, `error`, and `duration_ms`.
+`mp execute ping --json` returns `status`, `command`, `environment`, `integration`, `target_integration_id`, `instance_id`, `instance_name`, `successful`, `message`, `error`, and `duration_ms`. `--list-cases --json` returns `status`, `command`, `include_real_cases`, `cases`, `error`, and `duration_ms`. `mp execute inspect --json` returns `status`, `command`, `environment`, `integration`, `target_integration_id`, `instances`, `actions`, `action`, `error`, and `duration_ms`. `mp execute suite --json` returns `status`, `command`, `total`, `passed`, `failed`, `skipped`, `workers`, `output_dir`, `tests`, `error` (`SUITE_FAILED` when any test fails), and `duration_ms`. An error or block before a result exists returns only `status`, `command`, `error`, and `duration_ms`.
 
 | Exit code | Meaning |
 | :--- | :--- |
-| `0` | The operation ran cleanly. A domain result such as `result_value: "false"` still exits `0`. |
-| `1` | Script crash (see `debug_output`; in IDE mode, `Traceback (most recent call last):` anywhere in `output` or `debug_output` counts as a crash, alongside the runner failure sentinels, even if the action caught the exception and returned a result), failed connectivity test, API error or timeout (`API_ERROR`, `API_TIMEOUT`, `NETWORK_ERROR`), integration not installed or without a Staging copy, invalid parameter, missing or ambiguous instance, or no matching open case or alert. |
-| `2` | Invalid flags, for example `--alert-id` without `--live-case`, `--timeout` outside its range, a missing `INTEGRATION` or `ACTION` without `--list-cases`, or a deployment flag such as `--src` or `--built` (those belong to `mp push integration`). Nothing is written to stdout. |
+| `0` | The operation ran cleanly (for `suite`, every executed test passed all assertions). A domain result such as `result_value: "false"` still exits `0`. |
+| `1` | Script crash (see `debug_output`; in IDE mode, `Traceback (most recent call last):` anywhere in `output` or `debug_output` counts as a crash, alongside the runner failure sentinels, even if the action caught the exception and returned a result), failed connectivity test, failed suite test/assertion (`SUITE_FAILED`), API error or timeout (`API_ERROR`, `API_TIMEOUT`, `NETWORK_ERROR`), integration not installed or without a Staging copy, invalid parameter or suite YAML, missing or ambiguous instance, or no matching open case or alert. |
+| `2` | Invalid flags, for example `--alert-id` without `--live-case`, `--timeout` or `--workers` outside its range, a missing `INTEGRATION` or `ACTION` without `--list-cases`, or a deployment flag such as `--src` or `--built` (those belong to `mp push integration`). Nothing is written to stdout. |
 | `3` | Guardrail block: a non-`TEST` case without `--allow-real-case`, `--live-case` without `--production`, or a confirmation that was declined or needs `--yes`. |
 | `130` | Interrupted with Ctrl-C (`"status": "blocked"`, `INTERRUPTED`). |
 
@@ -154,6 +238,13 @@ A successful `mp execute action --json` document looks like this (`result_value`
 > The Staging instance is created by the platform as `<Identifier> - Default Staging Instance`. Configure its credentials once in the SecOps UI before the first run.
 
 ## Examples
+
+### Inspect deployed instances, actions, and parameter schemas (read-only)
+```bash
+mp execute inspect virus_total --json
+mp execute inspect virus_total "Scan IP" --json
+mp execute inspect my_custom_edr --production --json
+```
 
 ### Check Staging connectivity
 ```bash
@@ -200,4 +291,10 @@ mp execute action virus_total "Scan IP" --production --live-case --case-id 104 -
 ### Wait up to 30 minutes for a long-running async action (after user approval)
 ```bash
 mp execute action joe_sandbox "Detonate File" --production --live-case --case-id 104 --timeout 1800 --yes --json
+```
+
+### Run a declarative YAML test suite in parallel and save artifacts
+```bash
+mp execute suite tests/smoke_suite.yaml --workers 3 --output-dir ./suite_out --json
+mp execute suite tests/suites/ --filter "Scan IP" --fail-fast
 ```
