@@ -1170,8 +1170,10 @@ Change Case Name:
 
     1. Retrieves the execution scope (Alert or Case).
 
-    2. If executed on an alert and the `Only If First Alert` parameter is set to true,
-    checks if the current alert is the first one detected in the case.
+    2. If executed in Alert scope and the `Only If First Alert` parameter is set to
+    true, retrieves all alerts in the case (open and closed) and orders them ascending
+    by the `Sort By` criterion (`Creation Time` by default, or `Detection Time`) with
+    deterministic tie-breaking by the secondary timestamp and then alert identifier.
 
     3. If the conditions are met, calls the internal SOAR API to rename the case to
     the provided `New Name`.
@@ -1294,6 +1296,11 @@ Change Case Name:
 
     | Only If First Alert | Boolean | No | If marked as True, will only change the
     case's name if the action was executed on the first alert in the case |
+
+    | Sort By | String (DDL) | No | Timestamp field used to determine the first alert
+    when `Only If First Alert` is enabled (Creation Time or Detection Time; defaults
+    to Creation Time) with deterministic tie-breaking by secondary timestamp and alert
+    identifier |
 Check Entities Fields In Text:
   ai_description: >-
     ### General Description
@@ -3007,16 +3014,20 @@ Find First Alert:
     ### General Description
 
     Finds and returns the identifier of the first alert within a given case based
-    on the alert creation time.
+    on the selected `Sort By` criterion (`Creation Time` by default, or `Detection
+    Time`) with deterministic tie-breaking.
 
 
     ### Flow Description
 
     1. Determines the execution scope (Alert or Case).
 
-    2. Retrieves all alerts associated with the case.
+    2. Retrieves alerts associated with the case (all alerts in Alert scope; open
+    alerts with fallback to all alerts in Case scope).
 
-    3. Sorts the retrieved alerts chronologically by their creation time.
+    3. Sorts the retrieved alerts ascending by the selected `Sort By` timestamp (`Creation
+    Time` or `Detection Time`), breaking ties by the secondary timestamp and then
+    the alert identifier.
 
     4. Identifies the first alert from the sorted list.
 
@@ -3134,7 +3145,14 @@ Find First Alert:
     update_email: false
     update_identity: false
     update_ticket: false
-  parameters_description: There are no parameters for this action
+  parameters_description: >-
+    | Parameter | Type | Mandatory | Description |
+
+    | --- | --- | --- | --- |
+
+    | Sort By | String (DDL) | No | Timestamp field used to determine the first alert
+    in the case (Creation Time or Detection Time; defaults to Creation Time) with
+    deterministic tie-breaking by secondary timestamp and alert identifier |
 Get Case Data:
   ai_description: >-
     ### General Description
@@ -4411,8 +4429,9 @@ Lock Playbook:
 
     1. Determines the current execution scope (Alert or Case).
 
-    2. If running in Alert scope, it identifies the current alert's chronological
-    position within the case.
+    2. If running in Alert scope, it orders all alerts in the case (open and closed)
+    ascending by creation time, with deterministic tie-breaking by detection time
+    and alert identifier, to identify the current alert's position within the case.
 
     3. If the current alert is the first one, the action completes immediately and
     allows the playbook to continue.

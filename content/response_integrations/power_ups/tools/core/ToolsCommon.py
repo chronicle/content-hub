@@ -21,7 +21,13 @@ from typing import Any
 from tldextract import extract
 from tldextract.tldextract import ExtractResult
 
-from .constants import LABEL_REGEX
+from .constants import (
+    LABEL_REGEX,
+    SORT_BY_CREATION_TIME,
+    SORT_BY_DETECTION_TIME,
+    SORT_BY_PARAM,
+    VALID_SORT_BY_OPTIONS,
+)
 
 # CONSTS
 OPEN_PH_PARENTHASIS = "{"
@@ -305,3 +311,67 @@ def get_target_entities(
     if execution_scope.value == ExecutionScope.Alert.value:
         return target_entities or []
     return _extract_case_entities(case_alerts or [])
+
+
+def _normalize_timestamp(value: Any) -> tuple[bool, int | float]:
+    """Normalize an alert timestamp so missing or non-numeric values sort last."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return (False, value)
+    return (True, 0)
+
+
+def validate_sort_by(sort_by: str | None) -> str:
+    """Validate and normalize the alert sort criterion.
+
+    Args:
+        sort_by: Requested sort criterion, or None/empty to use the default.
+
+    Returns:
+        Canonical sort option name (``Creation Time`` or ``Detection Time``).
+    """
+    normalized = (sort_by or "").strip()
+    if not normalized:
+        return SORT_BY_CREATION_TIME
+    if normalized.lower() == SORT_BY_CREATION_TIME.lower():
+        return SORT_BY_CREATION_TIME
+    if normalized.lower() == SORT_BY_DETECTION_TIME.lower():
+        return SORT_BY_DETECTION_TIME
+    raise ValueError(
+        f"Invalid '{SORT_BY_PARAM}' value: '{sort_by}'. Supported values are: {', '.join(VALID_SORT_BY_OPTIONS)}."
+    )
+
+
+def sort_alerts(
+    alerts: list[Any],
+    sort_by: str = SORT_BY_CREATION_TIME,
+) -> list[Any]:
+    """Return a new deterministically sorted list of case alerts.
+
+    Orders alerts ascending by the selected primary timestamp, then breaks ties
+    by the secondary timestamp and finally by the alert identifier.
+
+    Args:
+        alerts: Case alert objects to order.
+        sort_by: Primary sort criterion (``Creation Time`` or ``Detection Time``).
+
+    Returns:
+        Deterministically sorted list of alerts in ascending order.
+    """
+    canonical_sort_by = validate_sort_by(sort_by)
+    if canonical_sort_by == SORT_BY_DETECTION_TIME:
+        return sorted(
+            alerts,
+            key=lambda alert: (
+                _normalize_timestamp(getattr(alert, "detected_time", None)),
+                _normalize_timestamp(getattr(alert, "creation_time", None)),
+                str(getattr(alert, "identifier", "") or ""),
+            ),
+        )
+    return sorted(
+        alerts,
+        key=lambda alert: (
+            _normalize_timestamp(getattr(alert, "creation_time", None)),
+            _normalize_timestamp(getattr(alert, "detected_time", None)),
+            str(getattr(alert, "identifier", "") or ""),
+        ),
+    )
