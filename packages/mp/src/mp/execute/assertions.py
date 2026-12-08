@@ -359,10 +359,10 @@ def _coerce_str_list(value: object) -> object:
 
 
 def _validate_finite_number(value: float | None) -> float | None:
-    if value is not None and not math.isfinite(float(value)):
+    if value is not None and not math.isfinite(value):
         msg: str = f"Expected a finite number, got {value!r}."
         raise ValueError(msg)
-    return None if value is None else float(value)
+    return value
 
 
 def _validate_regex_list(patterns: list[str]) -> list[str]:
@@ -663,7 +663,7 @@ def _strict_equals(actual: object, expected: object) -> bool:
         return len(actual) == len(expected) and all(starmap(_strict_equals, zip(actual, expected, strict=True)))
     if isinstance(actual, dict) and isinstance(expected, dict):
         return actual.keys() == expected.keys() and all(_strict_equals(actual.get(k), expected.get(k)) for k in actual)
-    return bool(actual == expected)
+    return actual == expected
 
 
 def _value_contains(value: object, needle: object) -> bool:
