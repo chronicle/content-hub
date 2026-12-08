@@ -13,20 +13,28 @@
 # limitations under the License.
 
 from __future__ import annotations
-from unittest.mock import Mock, MagicMock
-from urllib.parse import urljoin, quote
+
+from unittest.mock import MagicMock, Mock
+from urllib.parse import quote, urljoin
 
 import pytest
 import requests
-from azure_active_directory.core import datamodels
 from pytest_mock import MockerFixture
-
 from requests.exceptions import HTTPError
-from azure_active_directory.core.utils import is_valid_email
-from azure_active_directory.core.exceptions import AzureADNotFoundError, AzureADError
-from azure_active_directory.core.AzureADManager import AzureADManager
-from azure_active_directory.tests.conftest import CONFIG
 
+from azure_active_directory.core import datamodels
+from azure_active_directory.core.AzureADManager import AzureADManager
+from azure_active_directory.core.constants import (
+    CONSISTENCY_LEVEL_HEADER,
+    DEFAULT_PAGE_SIZE,
+    DEFAULT_REQUEST_TIMEOUT,
+    FILTER_LOGIC_CONTAINS,
+    MAX_PAGE_SIZE,
+    USER_GROUPS_SUMMARY_SELECT_FIELDS,
+)
+from azure_active_directory.core.exceptions import AzureADError, AzureADNotFoundError
+from azure_active_directory.core.utils import is_valid_email
+from azure_active_directory.tests.conftest import CONFIG
 
 CUSTOM_LOGIN_ROOT: str = CONFIG["Login API Root"].rstrip("/") + "/"
 CUSTOM_API_ROOT: str = CONFIG["API Root"].rstrip("/") + "/"
@@ -67,6 +75,7 @@ def test_generate_token_uses_custom_login_root(
     expected_url: str = urljoin(CUSTOM_LOGIN_ROOT, expected_endpoint)
 
     assert request_url == expected_url
+    assert mock_session.post.call_args.kwargs["timeout"] == DEFAULT_REQUEST_TIMEOUT
 
 
 def test_test_connectivity_builds_correct_url(
@@ -108,7 +117,9 @@ def test_user_methods_build_correct_url(
     expected_url: str = urljoin(CUSTOM_API_ROOT, f"v1.0/users/{user_encoded}")
 
     azure_ad_manager.get_user(user_principal_name=USER_IDENTIFIER)
-    azure_ad_manager.session.get.assert_called_with(expected_url, params={})
+    azure_ad_manager.session.get.assert_called_with(
+        expected_url, params={}, timeout=DEFAULT_REQUEST_TIMEOUT
+    )
 
     mock_response: MagicMock = MagicMock()
     mock_response.status_code = 204
@@ -663,3 +674,215 @@ def test_enrich_manager_with_mfa_missing_upn_logs_error(
     user_manager.set_mfa_details.assert_not_called()
     mock_logger.error.assert_called_once()
     assert "userPrincipalName' is missing" in mock_logger.error.call_args[0][0]
+
+
+def test_get_user_groups_membership_summary_params_and_headers(
+    azure_ad_manager: AzureADManager,
+) -> None:
+    """Checks summary query uses transitiveMemberOf cast, $select, $top, $count, headers, and timeout."""
+    mock_response = MagicMock()
+    mock_response.status_code = 200
+    mock_response.json.return_value = {
+        "value": [
+            {
+                "@odata.type": "#microsoft.graph.group",
+                "id": GROUP_ID,
+                "displayName": "Security Team",
+                "description": "SecOps",
+                "securityEnabled": True,
+            }
+        ]
+    }
+    azure_ad_manager.session.request.return_value = mock_response
+
+    groups = azure_ad_manager.get_user_groups_membership(
+        username=USER_IDENTIFIER,
+        only_security_enabled_groups=False,
+        detailed_groups_information=False,
+        limit=25,
+    )
+
+    assert len(groups) == 1
+    assert groups[0].id == GROUP_ID
+    azure_ad_manager.session.request.assert_called_once()
+    call_args, call_kwargs = azure_ad_manager.session.request.call_args
+    user_encoded = quote(USER_IDENTIFIER, safe="")
+    assert call_args == (
+        "GET",
+        urljoin(
+            CUSTOM_API_ROOT,
+            f"v1.0/users/{user_encoded}/transitiveMemberOf/microsoft.graph.group",
+        ),
+    )
+    assert call_kwargs["headers"] == CONSISTENCY_LEVEL_HEADER
+    assert call_kwargs["timeout"] == DEFAULT_REQUEST_TIMEOUT
+    assert call_kwargs["params"] == {
+        "$count": "true",
+        "$select": USER_GROUPS_SUMMARY_SELECT_FIELDS,
+        "$top": 25,
+    }
+
+
+def test_get_user_groups_membership_detailed_and_security_filter(
+    azure_ad_manager: AzureADManager,
+) -> None:
+    """Checks detailed query omits $select, applies securityEnabled filter, and widens page size for client filters."""
+    mock_response = MagicMock()
+    mock_response.status_code = 200
+    mock_response.json.return_value = {"value": []}
+    azure_ad_manager.session.request.return_value = mock_response
+
+    azure_ad_manager.get_user_groups_membership(
+        username=USER_IDENTIFIER,
+        only_security_enabled_groups=True,
+        detailed_groups_information=True,
+        filter_key="name",
+        filter_value="Sec",
+        filter_logic=FILTER_LOGIC_CONTAINS,
+        limit=10,
+    )
+
+    call_kwargs = azure_ad_manager.session.request.call_args.kwargs
+    assert call_kwargs["headers"] == CONSISTENCY_LEVEL_HEADER
+    assert call_kwargs["params"] == {
+        "$count": "true",
+        "$filter": "securityEnabled eq true",
+        "$top": DEFAULT_PAGE_SIZE,
+    }
+    assert "$select" not in call_kwargs["params"]
+
+
+def test_get_user_groups_membership_paginates_with_headers_and_stops_at_limit(
+    azure_ad_manager: AzureADManager,
+) -> None:
+    """Verify pagination preserves headers/timeout on nextLink, filters non-groups, and stops at limit."""
+    page_1 = MagicMock()
+    page_1.status_code = 200
+    page_1.json.return_value = {
+        "value": [
+            {
+                "@odata.type": "#microsoft.graph.directoryRole",
+                "id": "role-1",
+                "displayName": "Admin Role",
+            },
+            {
+                "@odata.type": "#microsoft.graph.group",
+                "id": "g-1",
+                "displayName": "Admin Group 1",
+                "description": "First",
+                "securityEnabled": True,
+            },
+            {
+                "@odata.type": "#microsoft.graph.group",
+                "id": "g-non-sec",
+                "displayName": "Admin Non-Sec",
+                "description": "Not security",
+                "securityEnabled": False,
+            },
+        ],
+        "@odata.nextLink": "https://graph.microsoft.com/v1.0/page2",
+    }
+    page_2 = MagicMock()
+    page_2.status_code = 200
+    page_2.json.return_value = {
+        "value": [
+            {
+                "@odata.type": "#microsoft.graph.group",
+                "id": "g-2",
+                "displayName": "Admin Group 2",
+                "description": "Second",
+                "securityEnabled": True,
+            },
+            {
+                "@odata.type": "#microsoft.graph.group",
+                "id": "g-3",
+                "displayName": "Admin Group 3",
+                "description": "Third",
+                "securityEnabled": True,
+            },
+        ],
+        "@odata.nextLink": "https://graph.microsoft.com/v1.0/page3",
+    }
+    azure_ad_manager.session.request.side_effect = [page_1, page_2]
+
+    groups = azure_ad_manager.get_user_groups_membership(
+        username=USER_IDENTIFIER,
+        only_security_enabled_groups=True,
+        detailed_groups_information=False,
+        filter_key="name",
+        filter_value="Admin",
+        filter_logic=FILTER_LOGIC_CONTAINS,
+        limit=2,
+    )
+
+    assert [g.id for g in groups] == ["g-1", "g-2"]
+    # Stopped after page 2 without requesting page 3
+    assert azure_ad_manager.session.request.call_count == 2
+    second_call_args, second_call_kwargs = azure_ad_manager.session.request.call_args_list[1]
+    assert second_call_args == ("GET", "https://graph.microsoft.com/v1.0/page2")
+    assert second_call_kwargs["headers"] == CONSISTENCY_LEVEL_HEADER
+    assert second_call_kwargs["timeout"] == DEFAULT_REQUEST_TIMEOUT
+    # Each page parses response.json() only once
+    assert page_1.json.call_count == 1
+    assert page_2.json.call_count == 1
+
+
+def test_get_group_id_uses_odata_filter_and_escapes_quotes(
+    azure_ad_manager: AzureADManager,
+) -> None:
+    """Checks get_group_id filters v1.0/groups server-side instead of fetching the full directory."""
+    group_name = "IT O'Malley's Team"
+    mock_response = MagicMock()
+    mock_response.status_code = 200
+    mock_response.json.return_value = {
+        "value": [{"id": GROUP_ID, "displayName": group_name}]
+    }
+    azure_ad_manager.session.request.return_value = mock_response
+
+    found_id = azure_ad_manager.get_group_id(group_name)
+
+    assert found_id == GROUP_ID
+    azure_ad_manager.session.request.assert_called_once()
+    call_args, call_kwargs = azure_ad_manager.session.request.call_args
+    assert call_args == ("GET", urljoin(CUSTOM_API_ROOT, "v1.0/groups"))
+    assert call_kwargs["params"] == {
+        "$filter": "displayName eq 'IT O''Malley''s Team'",
+        "$select": "id,displayName",
+    }
+    assert call_kwargs["timeout"] == DEFAULT_REQUEST_TIMEOUT
+
+
+def test_get_user_groups_membership_clamps_top_to_max_page_size(
+    azure_ad_manager: AzureADManager,
+) -> None:
+    """Verify $top is capped at Microsoft Graph's 999-item maximum when limit > 999."""
+    mock_response = MagicMock()
+    mock_response.status_code = 200
+    mock_response.json.return_value = {"value": []}
+    azure_ad_manager.session.request.return_value = mock_response
+
+    azure_ad_manager.get_user_groups_membership(
+        username=USER_IDENTIFIER,
+        limit=1500,
+    )
+
+    call_kwargs = azure_ad_manager.session.request.call_args.kwargs
+    assert call_kwargs["params"]["$top"] == MAX_PAGE_SIZE
+
+
+def test_get_user_groups_membership_non_positive_limit_makes_no_request(
+    azure_ad_manager: AzureADManager,
+) -> None:
+    """Verify non-positive limit returns empty list without issuing HTTP calls."""
+    assert azure_ad_manager.get_user_groups_membership(USER_IDENTIFIER, limit=0) == []
+    azure_ad_manager.session.request.assert_not_called()
+
+
+@pytest.mark.parametrize("group_name", [None, ""])
+def test_get_group_id_empty_name_returns_none_without_request(
+    azure_ad_manager: AzureADManager,
+    group_name: str | None,
+) -> None:
+    """Verify empty or None group_name returns None without making an HTTP call."""
+    assert azure_ad_manager.get_group_id(group_name) is None
+    azure_ad_manager.session.request.assert_not_called()

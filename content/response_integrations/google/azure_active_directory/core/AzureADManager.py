@@ -13,16 +13,33 @@
 # limitations under the License.
 
 from __future__ import annotations
-from typing import Union
-import requests
-from urllib.parse import urljoin
+
 from copy import deepcopy
+from typing import Union
+from urllib.parse import urljoin
+
+import requests
+
 from . import datamodels
 from .AzureADParser import AzureADParser
+from .constants import (
+    ALL_FIELDS_IDENTIFIER,
+    CONSISTENCY_LEVEL_HEADER,
+    DEFAULT_API_ROOT,
+    DEFAULT_LOGIN_API_ROOT,
+    DEFAULT_PAGE_SIZE,
+    DEFAULT_REQUEST_TIMEOUT,
+    FILTER_LOGIC_CONTAINS,
+    FILTER_LOGIC_EQUALS,
+    FORBIDDEN_ERROR_CODE,
+    MAX_PAGE_SIZE,
+    NO_CONTENT_STATUS_CODE,
+    NOT_FOUND_ERROR_CODE,
+    SELECT_ONE_FILTER_KEY,
+    USER_GROUPS_SUMMARY_SELECT_FIELDS,
+)
 from .exceptions import AzureADError, AzureADNotFoundError, AzurePasswordComplexityError
 from .utils import sanitize_odata_filter_value
-from .constants import ALL_FIELDS_IDENTIFIER, DEFAULT_API_ROOT, DEFAULT_LOGIN_API_ROOT, SELECT_ONE_FILTER_KEY, NOT_FOUND_ERROR_CODE, FORBIDDEN_ERROR_CODE, NO_CONTENT_STATUS_CODE
-
 
 DEFAULT_ORDER_BY = "ASC"
 DEFAULT_ORDER_BY_FIELD = "displayName"
@@ -53,6 +70,9 @@ API_ENDPOINTS = {
     "user": "v1.0/users/{user}",
     "group_users": "v1.0/groups/{group_id}/members/$ref",
     "user_member_of": "v1.0/users/{user}/memberOf",
+    "user_transitive_member_of_groups": (
+        "v1.0/users/{user}/transitiveMemberOf/microsoft.graph.group"
+    ),
     "manager": "v1.0/users/{user}/manager",
     "groups": "v1.0/groups",
     "devices": "v1.0/devices",
@@ -76,12 +96,14 @@ class AzureADManager:
         api_root=DEFAULT_API_ROOT,
         login_api_root=DEFAULT_LOGIN_API_ROOT,
         force_check_connectivity=False,
+        timeout=DEFAULT_REQUEST_TIMEOUT,
     ):
         self.api_root = api_root.rstrip("/") + "/"
         self.login_api_root = login_api_root.rstrip("/") + "/"
         self.client_id = client_id
         self.client_secret = client_secret
         self.tenant = tenant
+        self.timeout = timeout
         self.session = requests.Session()
         self.session.verify = verify_ssl
         self.access_token = self.generate_token(
@@ -111,7 +133,7 @@ class AzureADManager:
         payload["client_secret"] = client_secret
         payload["scope"] = urljoin(self.api_root, DEFAULT_SCOPE)
         token_url = urljoin(self.login_api_root, f"{tenant}{OAUTH_TOKEN_PATH}")
-        res = self.session.post(token_url, data=payload)
+        res = self.session.post(token_url, data=payload, timeout=self.timeout)
         self.validate_response(res)
         return res.json().get("access_token")
 
@@ -282,7 +304,7 @@ class AzureADManager:
         }
 
         url = self._get_full_url("groups")
-        response = self.session.get(url, params=params)
+        response = self.session.get(url, params=params, timeout=self.timeout)
         self.validate_response(
             response, f"Unable to find group by name {group_name}"
         )
@@ -299,7 +321,9 @@ class AzureADManager:
         """
         payload = {"accountEnabled": "true"}
         response = self.session.patch(
-            self._get_full_url("user", user=user_principal_name), json=payload
+            self._get_full_url("user", user=user_principal_name),
+            json=payload,
+            timeout=self.timeout,
         )
         self.validate_response(
             response,
@@ -315,7 +339,9 @@ class AzureADManager:
         """
         payload = {"accountEnabled": "false"}
         response = self.session.patch(
-            self._get_full_url("user", user=user_principal_name), json=payload
+            self._get_full_url("user", user=user_principal_name),
+            json=payload,
+            timeout=self.timeout,
         )
         self.validate_response(
             response,
@@ -340,7 +366,7 @@ class AzureADManager:
             params["$select"] = fields_to_return
 
         url = self._get_full_url("user", user=user_principal_name)
-        response = self.session.get(url, params=params)
+        response = self.session.get(url, params=params, timeout=self.timeout)
         self.validate_response(
             response,
             f"Unable to enrich the user: {user_principal_name} in Azure Active Directory.",
@@ -359,7 +385,7 @@ class AzureADManager:
         sanitized_upn = sanitize_odata_filter_value(user_principal_name)
         params = {"$filter": f"userPrincipalName eq '{sanitized_upn}'"}
         url = self._get_full_url("user_registration_details")
-        response = self.session.get(url, params=params)
+        response = self.session.get(url, params=params, timeout=self.timeout)
 
         try:
             self.validate_response(
@@ -386,7 +412,8 @@ class AzureADManager:
         sanitized_hostname = sanitize_odata_filter_value(hostname)
         response = self.session.get(
             self._get_full_url("devices"),
-            params=DEVICES_FILTER.format(sanitized_hostname)
+            params=DEVICES_FILTER.format(sanitized_hostname),
+            timeout=self.timeout,
         )
         self.validate_response(
             response,
@@ -411,6 +438,7 @@ class AzureADManager:
         response = self.session.patch(
             self._get_full_url("user", user=user_principal_name),
             json=FORCE_PASSWORD_UPDATE,
+            timeout=self.timeout,
         )
         self.validate_response(
             response,
@@ -432,7 +460,9 @@ class AzureADManager:
         }
 
         response = self.session.patch(
-            self._get_full_url("user", user=user_principal_name), json=payload
+            self._get_full_url("user", user=user_principal_name),
+            json=payload,
+            timeout=self.timeout,
         )
         self.validate_response(
             response,
@@ -452,6 +482,7 @@ class AzureADManager:
         response = self.session.get(
             self._get_full_url("user_member_of", user=user_principal_name),
             params=params,
+            timeout=self.timeout,
         )
         self.validate_response(
             response,
@@ -467,7 +498,8 @@ class AzureADManager:
         :return: {string} user's ID in AZureAD
         """
         response = self.session.get(
-            self._get_full_url("user", user=user_principal_name)
+            self._get_full_url("user", user=user_principal_name),
+            timeout=self.timeout,
         )
         self.validate_response(
             response, f"Unable to get the ID of the user {user_principal_name}."
@@ -495,7 +527,7 @@ class AzureADManager:
         )
 
         params = {"$filter": filter_string}
-        response = self.session.get(url, params=params)
+        response = self.session.get(url, params=params, timeout=self.timeout)
         self.validate_response(response)
 
         users = response.json().get("value")
@@ -517,7 +549,7 @@ class AzureADManager:
         :param user_id: {str} Id of the user
         """
         url = self._get_full_url("revoke_user_session", user_id=user_id)
-        response = self.session.post(url)
+        response = self.session.post(url, timeout=self.timeout)
         self.validate_response(response)
 
         return response.json()
@@ -533,7 +565,9 @@ class AzureADManager:
             "@odata.id": directory_object.format(self.get_user_id(user_principal_name))
         }
         response = self.session.post(
-            self._get_full_url("group_users", group_id=group_id), json=payload
+            self._get_full_url("group_users", group_id=group_id),
+            json=payload,
+            timeout=self.timeout,
         )
         self.validate_response(
             response,
@@ -550,7 +584,7 @@ class AzureADManager:
         request_url = self._get_full_url(
             "remove_user_from_group", group_id=group_id, user_id=user_id
         )
-        response = self.session.delete(request_url)
+        response = self.session.delete(request_url, timeout=self.timeout)
         self.validate_response(
             response,
             "Unable to remove user from the group.",
@@ -558,16 +592,25 @@ class AzureADManager:
             handle_404=True,
         )
 
-    def get_group_id(self, group_name):
+    def get_group_id(self, group_name: str | None) -> str | None:
         """
         Function that gets group's ID based on the group name
         :param group_name: {string} Group's name
         :return: {string} group's ID in AZureAD
         """
+        if not group_name:
+            return None
+
+        sanitized_group_name = sanitize_odata_filter_value(group_name)
+        params = {
+            "$filter": f"displayName eq '{sanitized_group_name}'",
+            "$select": "id,displayName",
+        }
         request_url = self._get_full_url("groups")
         groups = self._paginate_results(
             url=request_url,
             parser_method="build_siemplify_group_list",
+            params=params,
             err_msg="Unable to get list of groups from Azure Active Directory, "
                     "please check the connection.",
         )
@@ -585,19 +628,88 @@ class AzureADManager:
         url = self._get_full_url("list_user_groups", username=username)
         payload = {"securityEnabledOnly": only_security_enabled_groups}
 
-        response = self.session.post(url, json=payload)
+        response = self.session.post(url, json=payload, timeout=self.timeout)
         self.validate_response(response)
-        return (
-            response.json().get("value", [])[:limit]
-            if limit
-            else response.json().get("value", [])
+        response_value = response.json().get("value", [])
+        return response_value[:limit] if limit else response_value
+
+    def get_user_groups_membership(
+        self,
+        username: str,
+        only_security_enabled_groups: bool = False,
+        detailed_groups_information: bool = False,
+        filter_key: str | None = None,
+        filter_value: str | None = None,
+        filter_logic: str | None = None,
+        limit: int | None = None,
+    ) -> list[datamodels.Group]:
+        """Retrieve transitive group memberships for a user via Graph transitiveMemberOf.
+
+        Queries ``v1.0/users/{user}/transitiveMemberOf/microsoft.graph.group`` with
+        bounded pagination, ``ConsistencyLevel: eventual``, optional server-side
+        ``securityEnabled`` filtering, and ``$select`` projection when detailed group
+        information is not requested—avoiding full-directory ``v1.0/groups`` fetches.
+
+        Args:
+            username: User principal name or user ID.
+            only_security_enabled_groups: If True, return only security-enabled groups.
+            detailed_groups_information: If False, restrict selected fields to reduce
+                payload size and memory usage.
+            filter_key: Optional Group attribute name (``name`` or ``description``).
+            filter_value: Optional filter string value.
+            filter_logic: Optional filter logic (``Equal`` or ``Contains``).
+            limit: Maximum number of matching groups to return.
+
+        Returns:
+            list[datamodels.Group]: Matching Group objects up to ``limit``.
+        """
+        if limit is not None and limit <= 0:
+            return []
+
+        url = self._get_full_url("user_transitive_member_of_groups", user=username)
+        params: dict[str, str | int] = {"$count": "true"}
+
+        if only_security_enabled_groups:
+            params["$filter"] = "securityEnabled eq true"
+
+        if not detailed_groups_information:
+            params["$select"] = USER_GROUPS_SUMMARY_SELECT_FIELDS
+
+        has_client_filter = bool(
+            filter_key
+            and filter_value
+            and filter_logic in (FILTER_LOGIC_EQUALS, FILTER_LOGIC_CONTAINS)
+        )
+        if limit is not None:
+            params["$top"] = (
+                min(max(limit, DEFAULT_PAGE_SIZE), MAX_PAGE_SIZE)
+                if has_client_filter
+                else min(limit, MAX_PAGE_SIZE)
+            )
+        else:
+            params["$top"] = DEFAULT_PAGE_SIZE
+
+        return self._paginate_results(
+            url=url,
+            parser_method="build_user_groups_membership_list",
+            params=params,
+            headers=CONSISTENCY_LEVEL_HEADER.copy(),
+            limit=limit,
+            err_msg=(
+                f"Unable to get group memberships for user {username} "
+                "from Azure Active Directory."
+            ),
+            filter_value=filter_value,
+            filter_logic=filter_logic,
+            filter_key=filter_key,
+            only_security_enabled_groups=only_security_enabled_groups,
         )
 
     def test_connectivity(self):
         """
         Function that checks the connection to the AzureAD
         """
-        response = self.session.get(self._get_full_url("ping"))
+        response = self.session.get(self._get_full_url("ping"), timeout=self.timeout)
         self.validate_response(response, "Unable to connect to Azure Active Directory")
 
     def get_users_manager(self, user_principal_name, fields_to_return=None):
@@ -629,7 +741,7 @@ class AzureADManager:
         else:
             url = base_url
 
-        response = self.session.get(url, params=params)
+        response = self.session.get(url, params=params, timeout=self.timeout)
 
         if response.status_code == NOT_FOUND_ERROR_CODE:
             raise AzureADNotFoundError(
@@ -686,11 +798,13 @@ class AzureADManager:
         method=None,
         params=None,
         body=None,
+        headers=None,
         limit=None,
         err_msg=None,
         filter_value=None,
         filter_logic=None,
         filter_key=None,
+        **parser_kwargs,
     ):
         """
         Paginate the results of a job
@@ -699,6 +813,7 @@ class AzureADManager:
         :param parser_method: {str} The name of parser method to build the result
         :param params: {dict} The params of the request
         :param body: {dict} The json payload of the request
+        :param headers: {dict} Additional headers for the request (also sent on nextLink pages)
         :param limit: {int} The limit of the results to fetch
         :param err_msg: {str} The message to display on error
         :param filter_value: {string} What value should be used in the filter
@@ -710,32 +825,46 @@ class AzureADManager:
         err_msg = err_msg or "Unable to get results"
         params = params or {}
 
-        response = self.session.request(method, url, params=params, json=body)
+        request_kwargs = {
+            "params": params,
+            "json": body,
+            "timeout": self.timeout,
+        }
+        if headers:
+            request_kwargs["headers"] = headers
 
+        response = self.session.request(method, url, **request_kwargs)
         self.validate_response(response, err_msg)
+        response_json = response.json()
         results = getattr(self.parser, parser_method)(
-            raw_data=response.json(),
+            raw_data=response_json,
             filter_value=filter_value,
             filter_logic=filter_logic,
             filter_key=filter_key,
+            **parser_kwargs,
         )
         while True:
             if limit and len(results) >= limit:
                 break
 
-            if not self.parser.get_page_next_link(response.json()):
+            next_link = self.parser.get_page_next_link(response_json)
+            if not next_link:
                 break
 
-            response = self.session.request(
-                method, self.parser.get_page_next_link(response.json())
-            )
+            next_kwargs = {"timeout": self.timeout}
+            if headers:
+                next_kwargs["headers"] = headers
+
+            response = self.session.request(method, next_link, **next_kwargs)
             self.validate_response(response, err_msg)
+            response_json = response.json()
             results.extend(
                 getattr(self.parser, parser_method)(
-                    raw_data=response.json(),
+                    raw_data=response_json,
                     filter_value=filter_value,
                     filter_logic=filter_logic,
                     filter_key=filter_key,
+                    **parser_kwargs,
                 )
             )
         return results[:limit] if limit else results

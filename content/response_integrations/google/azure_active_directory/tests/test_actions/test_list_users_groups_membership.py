@@ -13,14 +13,19 @@
 # limitations under the License.
 
 from __future__ import annotations
+
 from typing import Any
 from unittest.mock import MagicMock
-from soar_sdk.SiemplifyDataModel import EntityTypes
-from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
 
-from azure_active_directory.actions.ListUsersGroupsMembership import (
-    main,
+import pytest
+from soar_sdk.ScriptResult import (
+    EXECUTION_STATE_COMPLETED,
+    EXECUTION_STATE_FAILED,
+    EXECUTION_STATE_TIMEDOUT,
 )
+from soar_sdk.SiemplifyDataModel import EntityTypes
+
+from azure_active_directory.actions.ListUsersGroupsMembership import main
 from azure_active_directory.tests.conftest import (
     LegacyActionOutput,
     LegacyJsonResults,
@@ -30,6 +35,7 @@ from azure_active_directory.tests.core.product import AzureADProduct
 from azure_active_directory.tests.core.session import AzureADSession
 
 USER_EMAIL = "alice@contoso.com"
+MISSING_USER_EMAIL = "missing@contoso.com"
 GROUP_ID_1 = "group-id-111"
 GROUP_ID_2 = "group-id-222"
 _GROUP_1 = {
@@ -56,6 +62,20 @@ _GROUP_2 = {
 }
 
 
+def _set_default_params(action_params: dict[str, Any], **overrides: Any) -> None:
+    defaults = {
+        "User Name": None,
+        "Return Only Security Enabled Groups": False,
+        "Return Detailed Groups Information": False,
+        "Filter Key": "Select One",
+        "Filter Logic": None,
+        "Filter Value": None,
+        "Max Records To Return": 50,
+    }
+    defaults.update(overrides)
+    action_params.update(defaults)
+
+
 class TestListUsersGroupsMembership:
     def test_list_groups_for_entity_success(
         self,
@@ -73,13 +93,7 @@ class TestListUsersGroupsMembership:
         mock_siemplify.target_entities = [
             MockSiemplifyEntity(identifier=USER_EMAIL, entity_type=EntityTypes.USER)
         ]
-        action_params["User Name"] = None
-        action_params["Return Only Security Enabled Groups"] = False
-        action_params["Return Detailed Groups Information"] = False
-        action_params["Filter Key"] = "Select One"
-        action_params["Filter Logic"] = None
-        action_params["Filter Value"] = None
-        action_params["Max Records To Return"] = 50
+        _set_default_params(action_params)
 
         main()
 
@@ -87,7 +101,79 @@ class TestListUsersGroupsMembership:
         assert action_output.result_value is True
         assert "Successfully found groups" in action_output.output_message
         assert USER_EMAIL in action_output.output_message
-        assert json_results.json_results  # JSON result set
+        assert json_results.json_results == [
+            {
+                "Entity": USER_EMAIL,
+                "EntityResult": [
+                    {"id": GROUP_ID_1, "displayName": "Security Team"},
+                    {"id": GROUP_ID_2, "displayName": "Engineering"},
+                ],
+            }
+        ]
+        mock_siemplify.result.add_data_table.assert_called_once()
+        table_title, table_csv = mock_siemplify.result.add_data_table.call_args.args
+        assert table_title == f"{USER_EMAIL} Groups Memberships"
+        assert table_csv[0] == "Id,Display Name"
+
+    def test_list_groups_does_not_fetch_all_directory_groups(
+        self,
+        product: AzureADProduct,
+        script_session: AzureADSession,
+        action_output: LegacyActionOutput,
+        json_results: LegacyJsonResults,
+        mock_siemplify: MagicMock,
+        action_params: dict[str, Any],
+    ) -> None:
+        """Ensure action uses transitiveMemberOf and never enumerates v1.0/groups."""
+        product.add_group(GROUP_ID_1, _GROUP_1)
+        for idx in range(25):
+            product.add_group(
+                f"unrelated-group-{idx}",
+                {
+                    "id": f"unrelated-group-{idx}",
+                    "displayName": f"Unrelated Group {idx}",
+                    "description": "Tenant-wide group",
+                    "securityEnabled": True,
+                },
+            )
+        product.add_user_group_membership(USER_EMAIL, [GROUP_ID_1])
+        mock_siemplify.target_entities = [
+            MockSiemplifyEntity(identifier=USER_EMAIL, entity_type=EntityTypes.USER)
+        ]
+        _set_default_params(action_params)
+
+        main()
+
+        assert action_output.status == EXECUTION_STATE_COMPLETED
+        assert action_output.result_value is True
+        assert json_results.json_results == [
+            {
+                "Entity": USER_EMAIL,
+                "EntityResult": [
+                    {"id": GROUP_ID_1, "displayName": "Security Team"}
+                ],
+            }
+        ]
+
+        requested_urls = [
+            call.args[1] for call in script_session.request.call_args_list
+        ] + [call.args[0] for call in script_session.get.call_args_list]
+        post_urls = [call.args[0] for call in script_session.post.call_args_list]
+
+        membership_calls = [
+            call
+            for call in script_session.request.call_args_list
+            if "/transitiveMemberOf/microsoft.graph.group" in call.args[1]
+        ]
+        assert len(membership_calls) == 1
+        assert membership_calls[0].kwargs["headers"] == {
+            "ConsistencyLevel": "eventual"
+        }
+        assert "$select" in membership_calls[0].kwargs["params"]
+        assert not any(
+            url.rstrip("/").endswith("/v1.0/groups") for url in requested_urls
+        )
+        assert not any("/getMemberGroups" in url for url in post_urls)
 
     def test_list_groups_via_username_param(
         self,
@@ -102,19 +188,14 @@ class TestListUsersGroupsMembership:
         product.add_group(GROUP_ID_1, _GROUP_1)
         product.add_user_group_membership(USER_EMAIL, [GROUP_ID_1])
         mock_siemplify.target_entities = []
-        action_params["User Name"] = USER_EMAIL
-        action_params["Return Only Security Enabled Groups"] = False
-        action_params["Return Detailed Groups Information"] = False
-        action_params["Filter Key"] = "Select One"
-        action_params["Filter Logic"] = None
-        action_params["Filter Value"] = None
-        action_params["Max Records To Return"] = 50
+        _set_default_params(action_params, **{"User Name": USER_EMAIL})
 
         main()
 
         assert action_output.status == EXECUTION_STATE_COMPLETED
         assert action_output.result_value is True
         assert USER_EMAIL in action_output.output_message
+        assert len(json_results.json_results[0]["EntityResult"]) == 1
 
     def test_list_groups_no_groups_found(
         self,
@@ -128,13 +209,7 @@ class TestListUsersGroupsMembership:
         mock_siemplify.target_entities = [
             MockSiemplifyEntity(identifier=USER_EMAIL, entity_type=EntityTypes.USER)
         ]
-        action_params["User Name"] = None
-        action_params["Return Only Security Enabled Groups"] = False
-        action_params["Return Detailed Groups Information"] = False
-        action_params["Filter Key"] = "Select One"
-        action_params["Filter Logic"] = None
-        action_params["Filter Value"] = None
-        action_params["Max Records To Return"] = 50
+        _set_default_params(action_params)
 
         main()
 
@@ -155,13 +230,7 @@ class TestListUsersGroupsMembership:
         mock_siemplify.target_entities = [
             MockSiemplifyEntity(identifier=USER_EMAIL, entity_type=EntityTypes.USER)
         ]
-        action_params["User Name"] = None
-        action_params["Return Only Security Enabled Groups"] = False
-        action_params["Return Detailed Groups Information"] = False
-        action_params["Filter Key"] = "Select One"
-        action_params["Filter Logic"] = None
-        action_params["Filter Value"] = None
-        action_params["Max Records To Return"] = 50
+        _set_default_params(action_params)
 
         with product.fail_all_requests():
             main()
@@ -181,13 +250,7 @@ class TestListUsersGroupsMembership:
         mock_siemplify.target_entities = [
             MockSiemplifyEntity(identifier=USER_EMAIL, entity_type=EntityTypes.USER)
         ]
-        action_params["User Name"] = None
-        action_params["Return Only Security Enabled Groups"] = False
-        action_params["Return Detailed Groups Information"] = False
-        action_params["Filter Key"] = "Select One"
-        action_params["Filter Logic"] = None
-        action_params["Filter Value"] = None
-        action_params["Max Records To Return"] = 0
+        _set_default_params(action_params, **{"Max Records To Return": 0})
 
         main()
 
@@ -210,18 +273,316 @@ class TestListUsersGroupsMembership:
         mock_siemplify.target_entities = [
             MockSiemplifyEntity(identifier=USER_EMAIL, entity_type=EntityTypes.USER)
         ]
-        action_params["User Name"] = None
-        action_params["Return Only Security Enabled Groups"] = False
-        action_params["Return Detailed Groups Information"] = True
-        action_params["Filter Key"] = "Select One"
-        action_params["Filter Logic"] = None
-        action_params["Filter Value"] = None
-        action_params["Max Records To Return"] = 50
+        _set_default_params(
+            action_params, **{"Return Detailed Groups Information": True}
+        )
 
         main()
 
         assert action_output.status == EXECUTION_STATE_COMPLETED
         assert action_output.result_value is True
-        results = json_results.json_results
-        # The dict-to-json-result-dict wraps in {entity: [list_of_groups]}
-        assert results
+        entity_groups = json_results.json_results[0]["EntityResult"]
+        assert len(entity_groups) == 1
+        assert entity_groups[0]["id"] == GROUP_ID_1
+        assert entity_groups[0]["mailNickname"] == "secteam"
+        assert entity_groups[0]["securityEnabled"] is True
+        mock_siemplify.result.add_data_table.assert_called_once()
+        _, table_csv = mock_siemplify.result.add_data_table.call_args.args
+        assert "Security Enabled" in table_csv[0]
+        assert "Mail Nickname" in table_csv[0]
+
+    def test_list_groups_only_security_enabled(
+        self,
+        product: AzureADProduct,
+        _script_session: AzureADSession,
+        action_output: LegacyActionOutput,
+        json_results: LegacyJsonResults,
+        mock_siemplify: MagicMock,
+        action_params: dict[str, Any],
+    ) -> None:
+        """Test filtering to only security-enabled groups."""
+        product.add_group(GROUP_ID_1, _GROUP_1)
+        product.add_group(GROUP_ID_2, _GROUP_2)
+        product.add_user_group_membership(USER_EMAIL, [GROUP_ID_1, GROUP_ID_2])
+        mock_siemplify.target_entities = [
+            MockSiemplifyEntity(identifier=USER_EMAIL, entity_type=EntityTypes.USER)
+        ]
+        _set_default_params(
+            action_params, **{"Return Only Security Enabled Groups": True}
+        )
+
+        main()
+
+        assert action_output.status == EXECUTION_STATE_COMPLETED
+        assert action_output.result_value is True
+        assert json_results.json_results == [
+            {
+                "Entity": USER_EMAIL,
+                "EntityResult": [
+                    {"id": GROUP_ID_1, "displayName": "Security Team"}
+                ],
+            }
+        ]
+
+    @pytest.mark.parametrize(
+        ("filter_key", "filter_logic", "filter_value", "expected_ids"),
+        [
+            ("Group Display Name", "Equal", "Security Team", [GROUP_ID_1]),
+            ("Group Display Name", "Contains", "Engineer", [GROUP_ID_2]),
+            ("Group Description", "Equal", "Engineering group", [GROUP_ID_2]),
+            ("Group Description", "Contains", "Security", [GROUP_ID_1]),
+        ],
+    )
+    def test_list_groups_filtering(
+        self,
+        product: AzureADProduct,
+        _script_session: AzureADSession,
+        action_output: LegacyActionOutput,
+        json_results: LegacyJsonResults,
+        mock_siemplify: MagicMock,
+        action_params: dict[str, Any],
+        filter_key: str,
+        filter_logic: str,
+        filter_value: str,
+        expected_ids: list[str],
+    ) -> None:
+        """Test displayName and description filtering with Equal and Contains logic."""
+        product.add_group(GROUP_ID_1, _GROUP_1)
+        product.add_group(GROUP_ID_2, _GROUP_2)
+        product.add_user_group_membership(USER_EMAIL, [GROUP_ID_1, GROUP_ID_2])
+        mock_siemplify.target_entities = [
+            MockSiemplifyEntity(identifier=USER_EMAIL, entity_type=EntityTypes.USER)
+        ]
+        _set_default_params(
+            action_params,
+            **{
+                "Filter Key": filter_key,
+                "Filter Logic": filter_logic,
+                "Filter Value": filter_value,
+            },
+        )
+
+        main()
+
+        assert action_output.status == EXECUTION_STATE_COMPLETED
+        assert action_output.result_value is True
+        returned_ids = [
+            g["id"] for g in json_results.json_results[0]["EntityResult"]
+        ]
+        assert returned_ids == expected_ids
+
+    def test_list_groups_respects_limit_and_stops_early(
+        self,
+        product: AzureADProduct,
+        script_session: AzureADSession,
+        action_output: LegacyActionOutput,
+        json_results: LegacyJsonResults,
+        mock_siemplify: MagicMock,
+        action_params: dict[str, Any],
+    ) -> None:
+        """Test that limit caps results and stops pagination without extra requests."""
+        group_ids = []
+        for idx in range(10):
+            gid = f"grp-{idx}"
+            group_ids.append(gid)
+            product.add_group(
+                gid,
+                {
+                    "id": gid,
+                    "displayName": f"Group {idx}",
+                    "description": f"Desc {idx}",
+                    "securityEnabled": True,
+                },
+            )
+        product.add_user_group_membership(USER_EMAIL, group_ids)
+        mock_siemplify.target_entities = [
+            MockSiemplifyEntity(identifier=USER_EMAIL, entity_type=EntityTypes.USER)
+        ]
+        _set_default_params(action_params, **{"Max Records To Return": 3})
+
+        main()
+
+        assert action_output.status == EXECUTION_STATE_COMPLETED
+        assert action_output.result_value is True
+        entity_groups = json_results.json_results[0]["EntityResult"]
+        assert [g["id"] for g in entity_groups] == ["grp-0", "grp-1", "grp-2"]
+
+        membership_calls = [
+            call
+            for call in script_session.request.call_args_list
+            if "/transitiveMemberOf/microsoft.graph.group" in call.args[1]
+        ]
+        assert len(membership_calls) == 1
+
+    def test_list_groups_paginates_for_client_filter_match_on_later_page(
+        self,
+        product: AzureADProduct,
+        script_session: AzureADSession,
+        action_output: LegacyActionOutput,
+        json_results: LegacyJsonResults,
+        mock_siemplify: MagicMock,
+        action_params: dict[str, Any],
+    ) -> None:
+        """Test that client-side filtering continues across nextLink pages."""
+        group_ids = []
+        for idx in range(120):
+            gid = f"grp-{idx}"
+            group_ids.append(gid)
+            product.add_group(
+                gid,
+                {
+                    "id": gid,
+                    "displayName": "Target VIP Group" if idx == 115 else f"Group {idx}",
+                    "description": f"Desc {idx}",
+                    "securityEnabled": True,
+                },
+            )
+        product.add_user_group_membership(USER_EMAIL, group_ids)
+        mock_siemplify.target_entities = [
+            MockSiemplifyEntity(identifier=USER_EMAIL, entity_type=EntityTypes.USER)
+        ]
+        _set_default_params(
+            action_params,
+            **{
+                "Filter Key": "Group Display Name",
+                "Filter Logic": "Equal",
+                "Filter Value": "Target VIP Group",
+                "Max Records To Return": 5,
+            },
+        )
+
+        main()
+
+        assert action_output.status == EXECUTION_STATE_COMPLETED
+        assert action_output.result_value is True
+        assert json_results.json_results == [
+            {
+                "Entity": USER_EMAIL,
+                "EntityResult": [
+                    {"id": "grp-115", "displayName": "Target VIP Group"}
+                ],
+            }
+        ]
+        membership_calls = [
+            call
+            for call in script_session.request.call_args_list
+            if "/transitiveMemberOf/microsoft.graph.group" in call.args[1]
+        ]
+        assert len(membership_calls) == 2
+
+    def test_list_groups_partial_failure_when_user_not_found(
+        self,
+        product: AzureADProduct,
+        _script_session: AzureADSession,
+        action_output: LegacyActionOutput,
+        json_results: LegacyJsonResults,
+        mock_siemplify: MagicMock,
+        action_params: dict[str, Any],
+    ) -> None:
+        """Test partial success when one user exists and another returns 404."""
+        product.add_group(GROUP_ID_1, _GROUP_1)
+        product.add_user_group_membership(USER_EMAIL, [GROUP_ID_1])
+        product.mark_user_not_found(MISSING_USER_EMAIL)
+        mock_siemplify.target_entities = [
+            MockSiemplifyEntity(identifier=USER_EMAIL, entity_type=EntityTypes.USER),
+            MockSiemplifyEntity(
+                identifier=MISSING_USER_EMAIL, entity_type=EntityTypes.USER
+            ),
+        ]
+        _set_default_params(action_params)
+
+        main()
+
+        assert action_output.status == EXECUTION_STATE_COMPLETED
+        assert action_output.result_value is True
+        assert USER_EMAIL in action_output.output_message
+        assert MISSING_USER_EMAIL in action_output.output_message
+        assert "were not found" in action_output.output_message
+        assert len(json_results.json_results) == 1
+        assert json_results.json_results[0]["Entity"] == USER_EMAIL
+
+    def test_list_groups_empty_filter_value_appends_warning(
+        self,
+        product: AzureADProduct,
+        _script_session: AzureADSession,
+        action_output: LegacyActionOutput,
+        json_results: LegacyJsonResults,
+        mock_siemplify: MagicMock,
+        action_params: dict[str, Any],
+    ) -> None:
+        """Test warning message when Filter Key is selected without Filter Value."""
+        product.add_group(GROUP_ID_1, _GROUP_1)
+        product.add_user_group_membership(USER_EMAIL, [GROUP_ID_1])
+        mock_siemplify.target_entities = [
+            MockSiemplifyEntity(identifier=USER_EMAIL, entity_type=EntityTypes.USER)
+        ]
+        _set_default_params(
+            action_params,
+            **{
+                "Filter Key": "Group Display Name",
+                "Filter Logic": "Equal",
+                "Filter Value": None,
+            },
+        )
+
+        main()
+
+        assert action_output.status == EXECUTION_STATE_COMPLETED
+        assert action_output.result_value is True
+        assert 'parameter "Filter Value" has an empty value' in action_output.output_message
+        assert len(json_results.json_results[0]["EntityResult"]) == 1
+
+    def test_list_groups_select_one_with_filter_logic_fails(
+        self,
+        _product: AzureADProduct,
+        _script_session: AzureADSession,
+        action_output: LegacyActionOutput,
+        mock_siemplify: MagicMock,
+        action_params: dict[str, Any],
+    ) -> None:
+        """Test validation error when Filter Logic is set while Filter Key is Select One."""
+        mock_siemplify.target_entities = [
+            MockSiemplifyEntity(identifier=USER_EMAIL, entity_type=EntityTypes.USER)
+        ]
+        _set_default_params(
+            action_params,
+            **{
+                "Filter Key": "Select One",
+                "Filter Logic": "Equal",
+                "Filter Value": "Security",
+            },
+        )
+
+        main()
+
+        assert action_output.status == EXECUTION_STATE_FAILED
+        assert action_output.result_value is False
+        assert 'Filter Key' in action_output.output_message
+
+    def test_list_groups_execution_deadline_timeout(
+        self,
+        product: AzureADProduct,
+        script_session: AzureADSession,
+        action_output: LegacyActionOutput,
+        mock_siemplify: MagicMock,
+        action_params: dict[str, Any],
+    ) -> None:
+        """Test that action exits cleanly with TIMEDOUT when execution deadline passes."""
+        product.add_group(GROUP_ID_1, _GROUP_1)
+        product.add_user_group_membership(USER_EMAIL, [GROUP_ID_1])
+        mock_siemplify.target_entities = [
+            MockSiemplifyEntity(identifier=USER_EMAIL, entity_type=EntityTypes.USER)
+        ]
+        mock_siemplify.execution_deadline_unix_time_ms = 0
+        _set_default_params(action_params)
+
+        main()
+
+        assert action_output.status == EXECUTION_STATE_TIMEDOUT
+        assert action_output.result_value is False
+        membership_calls = [
+            call
+            for call in script_session.request.call_args_list
+            if "/transitiveMemberOf/microsoft.graph.group" in call.args[1]
+        ]
+        assert not membership_calls

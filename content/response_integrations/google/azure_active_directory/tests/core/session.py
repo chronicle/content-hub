@@ -116,13 +116,15 @@ class AzureADSession:
         path = parsed_url.path
 
         raw_params = kwargs.get("params", {})
-        parsed_params = {}
+        parsed_params = {
+            k: v[0] for k, v in parse_qs(parsed_url.query).items()
+        }
 
         if isinstance(raw_params, str):
             query_string = raw_params.split("?")[-1]
-            parsed_params = {k: v[0] for k, v in parse_qs(query_string).items()}
+            parsed_params.update({k: v[0] for k, v in parse_qs(query_string).items()})
         elif isinstance(raw_params, dict):
-            parsed_params = raw_params
+            parsed_params.update(raw_params)
 
         select_fields_str = parsed_params.get("$select")
         expand_fields_str = parsed_params.get("$expand")
@@ -143,6 +145,11 @@ class AzureADSession:
 
         if "/devices" in path:
             return self._handle_devices_request(parsed_params)
+
+        if "/transitiveMemberOf" in path:
+            return self._handle_transitive_member_of_request(
+                url, path, parsed_params, kwargs.get("headers") or {}
+            )
 
         if "/memberOf" in path:
             return self._handle_member_of_request(path, parsed_params)
@@ -253,6 +260,71 @@ class AzureADSession:
             return MockResponse({"value": members}, 200)
         except (ValueError, IndexError):
             return MockResponse({"value": []}, 200)
+
+    def _handle_transitive_member_of_request(
+        self, url: str, path: str, params: dict, headers: dict[str, Any]
+    ) -> MockResponse:
+        """Return a user's transitive group memberships with $filter, $select, $top, and nextLink."""
+        if headers.get("ConsistencyLevel") != "eventual":
+            return MockResponse(
+                {
+                    "error": {
+                        "code": "Request_UnsupportedQuery",
+                        "message": "ConsistencyLevel header must be set to eventual.",
+                    }
+                },
+                400,
+            )
+
+        parts = path.strip("/").split("/")
+        try:
+            users_idx = parts.index("users")
+            upn = unquote(parts[users_idx + 1])
+        except (ValueError, IndexError):
+            return MockResponse({"value": []}, 200)
+
+        if upn.lower() in self.product.not_found_users:
+            return MockResponse(
+                {"error": {"code": "Request_ResourceNotFound", "message": "User not found"}},
+                404,
+            )
+
+        group_ids = self.product.get_user_group_memberships(upn)
+        groups = [
+            {"@odata.type": "#microsoft.graph.group", **self.product.groups[gid]}
+            for gid in group_ids
+            if gid in self.product.groups
+        ]
+
+        filter_str = params.get("$filter", "")
+        if "securityEnabled eq true" in filter_str:
+            groups = [g for g in groups if g.get("securityEnabled") is True]
+
+        offset = int(params.get("$skiptoken", 0))
+        top_raw = params.get("$top")
+        top = int(top_raw) if top_raw is not None else len(groups)
+        page = groups[offset : offset + top] if top else groups[offset:]
+
+        select = params.get("$select")
+        if select:
+            select_fields = {f.strip() for f in select.split(",")} | {"@odata.type"}
+            page = [
+                {k: v for k, v in g.items() if k in select_fields}
+                for g in page
+            ]
+
+        payload: dict[str, Any] = {"value": page}
+        next_offset = offset + len(page)
+        if top and next_offset < len(groups):
+            base_url = url.split("?")[0]
+            next_params = [f"$skiptoken={next_offset}", f"$top={top}"]
+            if filter_str:
+                next_params.append(f"$filter={filter_str}")
+            if select:
+                next_params.append(f"$select={select}")
+            payload["@odata.nextLink"] = f"{base_url}?{'&'.join(next_params)}"
+
+        return MockResponse(payload, 200)
 
     def _handle_member_of_request(self, path: str, params: dict) -> MockResponse:
         """Check if a user is a member of a group (IsUserInGroup)."""

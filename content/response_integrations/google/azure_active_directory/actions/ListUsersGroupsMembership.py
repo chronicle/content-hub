@@ -13,17 +13,36 @@
 # limitations under the License.
 
 from __future__ import annotations
-from soar_sdk.SiemplifyAction import SiemplifyAction
-from soar_sdk.SiemplifyUtils import output_handler, convert_dict_to_json_result_dict
-from ..core.AzureADManager import AzureADManager
-from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
-from TIPCommon.extraction import extract_configuration_param, extract_action_param
-from TIPCommon.transformation import construct_csv
-from ..core.constants import FILTER_LOGIC_CONTAINS, FILTER_LOGIC_EQUALS, SELECT_ONE_FILTER_KEY, INTEGRATION_NAME, INTEGRATION_DISPLAY_NAME, LIST_USERS_GROUPS_MEMBERSHIPS_SCRIPT_NAME, GROUP_FILTER_KEYS_MAPPING, DEFAULT_API_ROOT, DEFAULT_LOGIN_API_ROOT
-from ..core.utils import convert_comma_separated_to_list
-from soar_sdk.SiemplifyDataModel import EntityTypes
-from ..core.utils import filter_items
 
+from soar_sdk.ScriptResult import (
+    EXECUTION_STATE_COMPLETED,
+    EXECUTION_STATE_FAILED,
+    EXECUTION_STATE_TIMEDOUT,
+)
+from soar_sdk.SiemplifyAction import SiemplifyAction
+from soar_sdk.SiemplifyDataModel import EntityTypes
+from soar_sdk.SiemplifyUtils import (
+    convert_dict_to_json_result_dict,
+    convert_unixtime_to_datetime,
+    output_handler,
+    unix_now,
+)
+from TIPCommon.extraction import extract_action_param, extract_configuration_param
+from TIPCommon.transformation import construct_csv
+
+from ..core.AzureADManager import AzureADManager
+from ..core.constants import (
+    DEFAULT_API_ROOT,
+    DEFAULT_LOGIN_API_ROOT,
+    FILTER_LOGIC_CONTAINS,
+    FILTER_LOGIC_EQUALS,
+    GROUP_FILTER_KEYS_MAPPING,
+    INTEGRATION_DISPLAY_NAME,
+    INTEGRATION_NAME,
+    LIST_USERS_GROUPS_MEMBERSHIPS_SCRIPT_NAME,
+    SELECT_ONE_FILTER_KEY,
+)
+from ..core.utils import convert_comma_separated_to_list
 
 SUPPORTED_ENTITY_TYPES = [EntityTypes.USER]
 
@@ -155,28 +174,29 @@ def main():
             else [entity.identifier for entity in suitable_entities]
         )
 
-        groups = {
-            item.id: item
-            for item in filter_items(
-                manager.get_list_of_all_groups(),
-                GROUP_FILTER_KEYS_MAPPING.get(filter_key),
-                filter_value,
-                filter_logic,
-            )
-        }
+        mapped_filter_key = GROUP_FILTER_KEYS_MAPPING.get(filter_key)
 
         for username in usernames:
+            if unix_now() >= siemplify.execution_deadline_unix_time_ms:
+                siemplify.LOGGER.error(
+                    f"Timed out. execution deadline "
+                    f"({convert_unixtime_to_datetime(siemplify.execution_deadline_unix_time_ms)}) has passed"
+                )
+                status = EXECUTION_STATE_TIMEDOUT
+                break
+
             siemplify.LOGGER.info(f"\nStarted processing entity: {username}")
 
             try:
-                user_groups_ids = manager.get_user_groups(
-                    username, only_security_enabled_groups, limit
+                user_groups = manager.get_user_groups_membership(
+                    username=username,
+                    only_security_enabled_groups=bool(only_security_enabled_groups),
+                    detailed_groups_information=bool(detailed_groups_information),
+                    filter_key=mapped_filter_key,
+                    filter_value=filter_value,
+                    filter_logic=filter_logic,
+                    limit=limit,
                 )
-                user_groups = [
-                    groups.get(user_groups_id)
-                    for user_groups_id in user_groups_ids
-                    if groups.get(user_groups_id)
-                ]
 
                 if user_groups:
                     json_results[username] = [
