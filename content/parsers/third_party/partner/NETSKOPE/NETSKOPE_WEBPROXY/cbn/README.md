@@ -18,20 +18,20 @@ JSON logs also populate the following UDM fields, which were previously only pop
 | Raw field | UDM field |
 | :--- | :--- |
 | `x-c-hostname` | `principal.hostname`, `principal.asset.hostname` |
-| `x-c-device-uid` | `principal.asset.asset_id` |
-| `x-c-os-version` | `principal.platform_version` |
-| `x-c-nsclient-version` | `metadata.product_version` |
-| `x-cs-process` | `principal.process.file.full_path` |
-| `x-cs-parent-process` | `principal.process.parent_process.file.full_path` |
+| `x-c-device-uid` | `principal.asset.assetId` |
+| `x-c-os-version` | `principal.platformVersion` |
+| `x-c-nsclient-version` | `metadata.productVersion` |
+| `x-cs-process` | `principal.process.file.fullPath` |
+| `x-cs-parent-process` | `principal.process.parentProcess.file.fullPath` |
 | `x-cs-pid` | `principal.process.pid` |
-| `x-cs-ppid` | `principal.process.parent_process.pid` |
+| `x-cs-ppid` | `principal.process.parentProcess.pid` |
 | `cs-dns` (fallback `cs-host`) | `target.hostname`, `target.asset.hostname` |
-| `x-c-latitude`, `x-c-longitude` | `principal.location.region_coordinates` |
-| `x-s-latitude`, `x-s-longitude` | `target.location.region_coordinates` |
+| `x-c-latitude`, `x-c-longitude` | `principal.location.regionCoordinates` |
+| `x-s-latitude`, `x-s-longitude` | `target.location.regionCoordinates` |
 
 ## Known limitations
 
 - Integers larger than 2^53 in JSON logs (`x-request-id`, `x-transaction-id`, `x-cs-page-id`) lose
   precision because JSON numbers are parsed as floating point values.
 - A category that appears in both `x-ssl-policy-categories` and `x-other-category` is added to
-  `security_result.category_details` twice.
+  `securityResult.categoryDetails` twice.
