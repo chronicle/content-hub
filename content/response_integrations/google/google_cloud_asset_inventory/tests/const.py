@@ -17,7 +17,7 @@ import os
 CONFIG_FILE_NAME = os.path.join(os.path.dirname(__file__), "config.json")
 DUMMY_CONTENT = {"status": "200"}
 RESOURCES_NAME = (
-    "//iam.googleapis.com/projects/matanhayun-test-project/"
+    "//iam.googleapis.com/projects/test-project/"
     "serviceAccounts/xxxxxx/keys/xxxxxx"
 )
 DEFAULT_VALUE = "Default Value"

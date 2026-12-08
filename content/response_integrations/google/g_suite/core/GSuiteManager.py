@@ -15,7 +15,6 @@
 # ============================================================================#
 # title           :GSuiteManager.py
 # description     :This Module contain all GSuite operations functionality
-# author          :gabriel.munits@siemplify.co (refactored)
 # date            :11-02-2020
 # python_version  :3.7
 # libraries       :requests
