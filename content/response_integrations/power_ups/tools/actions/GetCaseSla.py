@@ -18,11 +18,9 @@ import dataclasses
 import datetime
 from typing import TYPE_CHECKING
 
-import requests
 from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
 from soar_sdk.SiemplifyAction import SiemplifyAction
 from soar_sdk.SiemplifyUtils import convert_unixtime_to_datetime, output_handler
-from TIPCommon.exceptions import InternalJSONDecoderError
 from TIPCommon.extraction import extract_action_param
 from TIPCommon.rest.soar_api import get_case_overview_details
 
@@ -34,9 +32,16 @@ DATETIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 CASE_EXPAND_FIELDS: list[str] = ["sla"]
 PAUSED_STATUS_LABEL = "Paused"
 PAUSED_STATUS_KEY = "paused"
+LEGACY_PAUSED_STATUS = 4
 NO_SLA_STATUS_LABEL = "NoSla"
 NO_SLA_STATUS_KEYS = frozenset({"nosla", "no_sla"})
 LEGACY_NO_SLA_STATUS = 2
+BREACHED_STATUS_KEYS = frozenset({"passeddue", "passed_due"})
+LEGACY_BREACHED_STATUS = 0
+ACTIVE_STATUS_KEYS = frozenset({"opensla", "open_sla", "critical"})
+LEGACY_ACTIVE_STATUSES = frozenset({1, 3})
+NON_PAUSED_STATUS_KEYS = NO_SLA_STATUS_KEYS | BREACHED_STATUS_KEYS | ACTIVE_STATUS_KEYS
+LEGACY_NON_PAUSED_STATUSES = frozenset({LEGACY_NO_SLA_STATUS, LEGACY_BREACHED_STATUS}) | LEGACY_ACTIVE_STATUSES
 MS_PER_SECOND = 1000
 
 
@@ -91,11 +96,20 @@ def _is_paused_sla(sla_obj: SingleJson) -> bool:
         normalized = status.lower()
         if normalized == PAUSED_STATUS_KEY:
             return True
-        if normalized in NO_SLA_STATUS_KEYS:
+        if normalized in NON_PAUSED_STATUS_KEYS:
             return False
-    elif status == LEGACY_NO_SLA_STATUS:
+    elif status == LEGACY_PAUSED_STATUS:
+        return True
+    elif status in LEGACY_NON_PAUSED_STATUSES:
         return False
-    return _extract_remaining_time_ms(sla_obj) is not None
+    return (
+        _extract_valid_timestamp(
+            sla_obj.get("expirationTime"),
+            sla_obj.get("slaExpirationTime"),
+        )
+        is None
+        and _extract_remaining_time_ms(sla_obj) is not None
+    )
 
 
 def _extract_case_sla_details(case_data: SingleJson) -> _CaseSlaDetails:
@@ -110,6 +124,15 @@ def _extract_case_sla_details(case_data: SingleJson) -> _CaseSlaDetails:
     )
 
     for source_sla in (sla_data, stage_sla_data):
+        if _is_paused_sla(source_sla):
+            return _CaseSlaDetails(
+                sla_expiration=None,
+                critical_expiration=None,
+                expiration_status=PAUSED_STATUS_LABEL,
+                remaining_time_ms=_extract_remaining_time_ms(source_sla, min_value=0),
+                is_paused=True,
+            )
+
         active_sla = _extract_valid_timestamp(
             source_sla.get("expirationTime"),
             source_sla.get("slaExpirationTime"),
@@ -135,16 +158,6 @@ def _extract_case_sla_details(case_data: SingleJson) -> _CaseSlaDetails:
             remaining_time_ms=None,
             is_paused=False,
         )
-
-    for candidate_sla in (sla_data, stage_sla_data):
-        if _is_paused_sla(candidate_sla):
-            return _CaseSlaDetails(
-                sla_expiration=None,
-                critical_expiration=None,
-                expiration_status=PAUSED_STATUS_LABEL,
-                remaining_time_ms=_extract_remaining_time_ms(candidate_sla, min_value=0),
-                is_paused=True,
-            )
 
     return _CaseSlaDetails(
         sla_expiration=None,
@@ -214,17 +227,17 @@ def main() -> None:
     status = EXECUTION_STATE_COMPLETED
     result_value = True
 
-    siemplify.LOGGER.info("----------------- Main - Param init -----------------")
-    dt_format: str = extract_action_param(
-        siemplify,
-        param_name="DateTime Format",
-        default_value=DATETIME_FORMAT,
-        is_mandatory=False,
-        print_value=True,
-    )
-
-    siemplify.LOGGER.info("----------------- Main - Started -----------------")
     try:
+        siemplify.LOGGER.info("----------------- Main - Param init -----------------")
+        dt_format: str = extract_action_param(
+            siemplify,
+            param_name="DateTime Format",
+            default_value=DATETIME_FORMAT,
+            is_mandatory=False,
+            print_value=True,
+        )
+
+        siemplify.LOGGER.info("----------------- Main - Started -----------------")
         response = get_case_overview_details(
             chronicle_soar=siemplify,
             case_id=siemplify.case_id,
@@ -237,13 +250,7 @@ def main() -> None:
         output_message = _format_output_message(siemplify.case_id, sla_details, json_result)
         siemplify.LOGGER.info(output_message)
 
-    except (
-        requests.RequestException,
-        InternalJSONDecoderError,
-        ValueError,
-        TypeError,
-        KeyError,
-    ) as e:
+    except Exception as e:
         output_message = f'Error executing action "{ACTION_NAME}". Reason: {e}'
         result_value = False
         status = EXECUTION_STATE_FAILED
