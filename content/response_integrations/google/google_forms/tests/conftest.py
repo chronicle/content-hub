@@ -13,76 +13,28 @@
 # limitations under the License.
 
 from __future__ import annotations
-pytest_plugins = ("integration_testing.conftest",)
 
-import json
 from collections import namedtuple
+
 import cryptography.hazmat.primitives.serialization
 import google
 import pytest
-from pytest_mock import MockerFixture
+import soar_sdk  # noqa: F401
 from google.oauth2 import service_account
 
-from google_forms.core import GoogleFormsAuth, GoogleFormsManager
-from google_forms.tests.common import CONFIG_PATH
+from google_forms.core import GoogleFormsManager
 from google_forms.tests.core.product import GoogleForms
 from google_forms.tests.core.session import GoogleFormsSession
 from integration_testing.common import use_live_api
 from integration_testing.logger import Logger
 
+pytest_plugins = ("integration_testing.conftest",)
 
 STATUS_CODES = {
     "SUCCESS": {"status": 200},
 }
 
 # pylint: disable=redefined-outer-name
-
-
-@pytest.fixture(name="load_config")
-def fixture_load_config() -> dict[str, str | bool]:
-    """
-    Load integration configuration from config.json file and return it as a dictionary.
-
-    Returns:
-        dict[str, str | bool]: Configuration dictionary.
-    """
-    integration_config = {}
-    data = CONFIG_PATH.read_text(encoding="utf-8")
-
-    config = json.loads(data)
-
-    integration_config["service_account_json"] = config["Service Account JSON"]
-    integration_config["delegated_email"] = config["Delegated Email"]
-    integration_config["verify_ssl"] = config["Verify SSL"]
-
-    return integration_config
-
-
-@pytest.fixture(name="auth_manager")
-def fixture_auth_manager(
-    mocker: MockerFixture, load_config: dict[str, str | bool]
-) -> GoogleFormsAuth.GoogleFormsAuthManager:
-    """
-    Create an instance of GoogleFormsAuthManager.
-
-    Args:
-        load_config (dict[str, str | bool]): Loaded configuration.
-
-    Returns:
-        GoogleFormsAuthManager: Auth manager instance.
-    """
-
-    mock_credentials = mocker.create_autospec(service_account.Credentials)
-    mock_credentials.return_value = "mocked_token"
-
-    mocker.patch(
-        "google.oauth2.service_account.Credentials", return_value=mock_credentials
-    )
-    return GoogleFormsAuth.GoogleFormsAuthManager(
-        service_account_creds=load_config["service_account_json"],
-        delegated_email=load_config["delegated_email"],
-        verify_ssl=load_config["verify_ssl"],
-    )
 
 
 @pytest.fixture
@@ -119,12 +71,12 @@ def script_session(
 
 @pytest.fixture
 def api_manager(
-    script_session: MockerFixture.Mock,
+    script_session: GoogleFormsSession,
 ) -> GoogleFormsManager.GoogleFormsManager:
     """Return GoogleFormsManager instance.
 
     Args:
-        script_session (MockerFixture.Mock): A mocked session object used
+        script_session (GoogleFormsSession): A mocked session object used
             to simulate API requests and responses.
 
     Returns:

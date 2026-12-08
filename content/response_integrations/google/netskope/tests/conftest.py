@@ -14,13 +14,9 @@
 
 from __future__ import annotations
 
-import sys
 from unittest.mock import MagicMock
 
 import pytest
-import soar_sdk  # noqa: F401
-
-sys.stdout = sys.__stdout__
 
 
 @pytest.fixture(autouse=True)
