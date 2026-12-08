@@ -95,13 +95,8 @@ DEFAULT_FLARE_ACTION_BATCH_SIZE = 10
 DEFAULT_FLARE_PAGE_SIZE = 10
 # (connect timeout seconds, read timeout seconds) for outbound Flare HTTP.
 DEFAULT_HTTP_TIMEOUT = (10, 60)
-# SOAR SDK HTTP fallbacks (CaseFullDetails, closed-case lookups, etc.).
-DEFAULT_SDK_HTTP_TIMEOUT = (10, 60)
-# Closed-case search used by auto-remediate. Title is the case name, not rule_generator.
-SOAR_CASE_SEARCH_PATH = "external/v1/search/CaseSearchEverything"
-SOAR_CASE_DETAILS_PATH = "external/v1/cases/GetCaseFullDetails/{case_id}"
+# One Platform ListCases / GetCase caps used by auto-remediate.
 SOAR_SEARCH_PAGE_SIZE = 50
-SOAR_TIME_RANGE_MODIFIED = 1
 SOAR_DETAILS_GET_CAP = 25
 # Overlap when querying closed cases so SOAR indexing lag cannot drop a close
 # that happened near the previous checkpoint. Deduped via processed_alerts.
@@ -109,19 +104,15 @@ REMEDIATION_CLOSE_LOOKBACK_SECONDS = 300
 MAX_BACKFILL_RANGE_DAYS = 180
 MAX_FLARE_PAGE_SIZE = 10
 # Package / integration release version (keep defs in sync).
-INTEGRATION_VERSION = 2.15
+INTEGRATION_VERSION = 2.17
 # Sent on every Flare HTTP request (session default headers).
 USER_AGENT = f"Flare-Google-SecOps-SOAR/{INTEGRATION_VERSION}"
 
 # Jobs
-UPDATE_CASE_DESCRIPTION_SCRIPT_NAME = f"{INTEGRATION_NAME} - Update Case Description"
-UPDATE_CASE_DESCRIPTION_IDENTIFIER = "Flare_UpdateCaseDescription"
-TEST_UPDATE_CASE_DESCRIPTION_BY_FIELDS_SCRIPT_NAME = (
-    f"{INTEGRATION_NAME} - Test Update Case Description By Fields"
+FLARE_CASE_DESCRIPTION_JOB_SCRIPT_NAME = (
+    f"{INTEGRATION_NAME} - Flare Case Description Job"
 )
-TEST_UPDATE_CASE_DESCRIPTION_BY_FIELDS_IDENTIFIER = (
-    "Flare_TestUpdateCaseDescriptionByFields"
-)
+FLARE_CASE_DESCRIPTION_JOB_IDENTIFIER = "Flare_CaseDescriptionJob"
 CASES_SYNC_LIMIT = 50
 SEVERITY_OPTIONS = ("info", "low", "medium", "high", "critical")
 # Alert rule risks[] on GET /firework/v4/alerts/ (1 = info … 5 = critical).

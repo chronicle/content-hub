@@ -1,4 +1,4 @@
-"""Build Flare SecOps case descriptions (ungrouped Labels vs grouped playbook layout)."""
+"""Build Flare SecOps case descriptions (ungrouped Labels vs grouped layout)."""
 from __future__ import annotations
 
 import json
@@ -428,7 +428,7 @@ def alert_card_product_values(case_obj: Any) -> list[str]:
 def has_known_non_flare_product(case_obj: Any) -> bool:
     """True when alert cards already name a product and none of them are Flare.
 
-    Used to skip expensive involvedEvents fetches for Vega/other connectors.
+    Used to skip expensive involvedEvents fetches for non-Flare products.
     """
     values = alert_card_product_values(case_obj)
     if not values:
@@ -620,17 +620,17 @@ def _title_from_fields(fields: dict[str, Any], fallback: str = "") -> str:
 
 
 def build_ungrouped_description(fields: dict[str, Any], fallback_title: str = "") -> str:
-    """Ungrouped layout: MD title, then ``Label: value`` lines from field mapping."""
+    """Ungrouped layout: MD title, then ``Label: value`` lines from field mapping.
+
+    Only mapping Labels are included (e.g. Parent UID, View in Flare). Packaged
+    ``flare_uid`` / ``flare_url`` are not appended unless the event-type mapping
+    emits an equivalent Label.
+    """
     title = _title_from_fields(fields, fallback=fallback_title)
     labels = _labels_from_fields(fields)
     lines = [title, ""]
     for label, value in labels.items():
         lines.append(f"{label}: {value}")
-    # Always surface Flare pointers when present (even if not in MD Labels).
-    for key, header in (("flare_uid", "Flare UID"), ("flare_url", "Flare URL")):
-        text = _nonempty(fields.get(key))
-        if text and not any(line.startswith(f"{header}:") for line in lines):
-            lines.append(f"{header}: {text}")
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -642,8 +642,79 @@ def _field(fields: dict[str, Any], *keys: str) -> str:
     return ""
 
 
+_ALERT_RULE_KEYS = (
+    "alert_id",
+    "alert_name",
+    "alert_channel_id",
+    "alert_channel_name",
+    "alert_channel_type",
+    "search_types",
+    "risks",
+)
+
+
+def _has_fetch_via_alerts_fields(fields: dict[str, Any]) -> bool:
+    """True when any Fetch Via Alerts stamp is present on the event fields."""
+    return any(_nonempty(fields.get(key)) for key in _ALERT_RULE_KEYS)
+
+
+def _merge_csv_values(*values: Any) -> str:
+    """Join unique non-empty CSV tokens across values (order preserved)."""
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for value in values:
+        text = _nonempty(value)
+        if not text:
+            continue
+        for part in text.split(","):
+            token = part.strip()
+            if not token:
+                continue
+            key = token.casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            ordered.append(token)
+    return ", ".join(ordered)
+
+
+def merge_fields_for_grouped(event_fields: list[dict[str, Any]]) -> dict[str, Any]:
+    """Merge event maps for a grouped case description.
+
+    Shared case fields come from the first non-empty value. Alert-rule fields are
+    collected across every event (Fetch Via Alerts stamps them per finding).
+    """
+    merged: dict[str, Any] = {}
+    for candidate in event_fields:
+        if not isinstance(candidate, dict) or not candidate:
+            continue
+        if not merged:
+            merged = dict(candidate)
+            continue
+        for key, value in candidate.items():
+            if key in _ALERT_RULE_KEYS:
+                merged[key] = _merge_csv_values(merged.get(key), value)
+                continue
+            if not _nonempty(merged.get(key)) and _nonempty(value):
+                merged[key] = value
+    # Also pull alert-rule values that only exist on later maps when first was empty.
+    if not merged:
+        return {}
+    for key in _ALERT_RULE_KEYS:
+        if _nonempty(merged.get(key)):
+            continue
+        merged[key] = _merge_csv_values(
+            *(candidate.get(key) for candidate in event_fields if isinstance(candidate, dict))
+        )
+    return merged
+
+
 def build_grouped_description(alert_count: int, fields: dict[str, Any]) -> str:
-    """Grouped layout matching the Flare Case Description playbook."""
+    """Grouped case description: identifier header, event type, optional alert rules.
+
+    The Alert Rules block is included only when Fetch Via Alerts stamps are present
+    on the event fields (those fields are only packaged in that ingest mode).
+    """
     monitored = _field(fields, "DestinationHostName", "hostname")
     ident_name = _field(fields, "identifier_name")
     ident_id = _field(fields, "identifier_id")
@@ -652,11 +723,6 @@ def build_grouped_description(alert_count: int, fields: dict[str, Any]) -> str:
     count = max(int(alert_count or 0), 1)
 
     lines = [
-        (
-            f"This case groups {count} Flare alerts that share the same monitored "
-            "identifier, event type, and severity."
-        ),
-        "",
         f"Monitored Identifier: {monitored}",
         f"Identifier Name: {ident_name}",
         f"Identifier ID: {ident_id}",
@@ -664,18 +730,25 @@ def build_grouped_description(alert_count: int, fields: dict[str, Any]) -> str:
         "",
         f"Alert Count: {count}",
         "",
-        "Category:",
+        "Event Type:",
         category,
-        "",
-        "Alert Rules (set on Flare):",
-        f"Alert ID: {_field(fields, 'alert_id')}",
-        f"Alert Name: {_field(fields, 'alert_name')}",
-        f"Alert Channel ID: {_field(fields, 'alert_channel_id')}",
-        f"Alert Channel Name: {_field(fields, 'alert_channel_name')}",
-        f"Alert Channel Type: {_field(fields, 'alert_channel_type')}",
-        f"Search Types: {_field(fields, 'search_types')}",
-        f"Risks: {_field(fields, 'risks')}",
     ]
+    if _has_fetch_via_alerts_fields(fields):
+        lines.extend(
+            [
+                "",
+                "Fetch Via Alerts: enabled at ingest",
+                "",
+                "Alert Rules (set on Flare):",
+                f"Alert ID: {_field(fields, 'alert_id')}",
+                f"Alert Name: {_field(fields, 'alert_name')}",
+                f"Alert Channel ID: {_field(fields, 'alert_channel_id')}",
+                f"Alert Channel Name: {_field(fields, 'alert_channel_name')}",
+                f"Alert Channel Type: {_field(fields, 'alert_channel_type')}",
+                f"Search Types: {_field(fields, 'search_types')}",
+                f"Risks: {_field(fields, 'risks')}",
+            ]
+        )
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -686,15 +759,15 @@ def build_case_description(
     event_fields: list[dict[str, Any]],
     fallback_title: str = "",
 ) -> str:
-    """Choose grouped vs ungrouped text from the first usable event field map."""
-    fields: dict[str, Any] = {}
-    for candidate in event_fields:
-        if candidate:
-            fields = candidate
-            break
+    """Choose grouped vs ungrouped text from the event field maps."""
+    usable = [fields for fields in event_fields if isinstance(fields, dict) and fields]
+    if not usable:
+        return ""
     if grouped:
-        return build_grouped_description(alert_count, fields)
-    return build_ungrouped_description(fields, fallback_title=fallback_title)
+        return build_grouped_description(
+            alert_count, merge_fields_for_grouped(usable)
+        )
+    return build_ungrouped_description(usable[0], fallback_title=fallback_title)
 
 
 def _collect_alert_product_ids(case_obj: Any) -> list[str]:

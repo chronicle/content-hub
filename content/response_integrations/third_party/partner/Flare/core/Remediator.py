@@ -1,9 +1,10 @@
 """
 Auto-remediation sync: closed SOAR Flare cases → Flare remediate.
 
-Uses SOAR SDK only (no Google service account):
-  - Prefer high-level SiemplifyAction methods when present
-  - On connectors (SiemplifyBase), call the same SDK HTTP endpoints via session
+Uses Chronicle One Platform SOAR APIs via the connector session only
+(no Google service account, no SecOps API key / AppKey from the user):
+  - ListCases ``GET /cases`` (closed + products=Flare + updateTime window)
+  - GetCase / caseAlerts / involvedEvents:formatted for UID extraction
   - First run: record the current time and do not search older closed cases
   - Later runs: fetch closed since last_successful_check_timestamp
   - Flare remediate API uses a fixed batch size of 10
@@ -17,15 +18,18 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 from urllib.parse import quote, unquote
 
+from TIPCommon.rest.custom_types import HttpMethod
+from TIPCommon.rest.soar_api import validate_response
+from TIPCommon.rest.soar_platform_clients.api_client_factory import get_soar_client
+from TIPCommon.rest.soar_platform_clients.one_platform_soar_api import OnePlatformSoarApi
+from TIPCommon.utils import escape_odata_literal
+
 from .constants import (
     DEFAULT_FLARE_ACTION_BATCH_SIZE,
-    DEFAULT_SDK_HTTP_TIMEOUT,
+    PRODUCT_NAME,
     REMEDIATION_CLOSE_LOOKBACK_SECONDS,
-    SOAR_CASE_DETAILS_PATH,
-    SOAR_CASE_SEARCH_PATH,
     SOAR_DETAILS_GET_CAP,
     SOAR_SEARCH_PAGE_SIZE,
-    SOAR_TIME_RANGE_MODIFIED,
     VENDOR_NAME,
 )
 from .utils import (
@@ -355,25 +359,35 @@ def extract_flare_uids_from_obj(obj: Any, found: Optional[set] = None) -> set:
                     _extract_uids_from_event(event, found)
             elif isinstance(alert, dict):
                 # Alert with no nested events: allow explicit uid fields only.
-                    for key in (
-                        "product_log_id",
+                for key in (
+                    "product_log_id",
                     "productLogId",
-                        "flare_uid",
+                    "flare_uid",
                     "flareUid",
-                        "event_class_id",
-                        "EventClassId",
+                    "event_class_id",
+                    "EventClassId",
                     "eventClassId",
-                    ):
-                        if key in alert:
-                            _add_uid_string(alert.get(key), found)
-                    # Do NOT use alert.extensions.flare_uids — older merged
-                    # cases can carry oversized CSV lists from prior runs.
+                ):
+                    if key in alert:
+                        _add_uid_string(alert.get(key), found)
+                # Do NOT use alert.extensions.flare_uids — older merged
+                # cases can carry oversized CSV lists from prior runs.
 
         # If cyber_alerts events were thin, also try alerts_full_details.
         if not found and isinstance(obj, dict):
             nested = obj.get("alerts_full_details") or obj.get("alertsFullDetails")
             if nested is not None:
                 extract_flare_uids_from_obj(nested, found)
+
+    # One Platform involvedEvents:formatted (case-level list).
+    if isinstance(obj, dict):
+        for key in ("involvedEvents", "involved_events", "securityEventCards"):
+            involved = obj.get(key)
+            if isinstance(involved, list):
+                for event in involved:
+                    _extract_uids_from_event(event, found)
+
+    if found:
         return found
 
     # Fallback: treat payload as a single event/alert.
@@ -407,7 +421,14 @@ def _collect_ticket_ids(obj: Any) -> set:
 
     def walk(node: Any) -> None:
         if isinstance(node, dict):
-            for key in ("ticket_id", "TicketId", "ticketId"):
+            for key in (
+                "ticket_id",
+                "TicketId",
+                "ticketId",
+                # One Platform caseAlerts often expose the SOAR ticket as identifier.
+                "identifier",
+                "Identifier",
+            ):
                 value = node.get(key)
                 if value not in (None, ""):
                     found.add(str(value).strip())
@@ -430,6 +451,28 @@ def _to_list(value: Any) -> list:
     if isinstance(value, (tuple, set)):
         return list(value)
     return [value]
+
+
+def _list_row_is_closed(row: dict[str, Any]) -> bool:
+    """True when a ListCases row looks closed (for products-only fallback)."""
+    if "isClosed" in row:
+        return bool(row.get("isClosed"))
+    if "is_closed" in row:
+        return bool(row.get("is_closed"))
+    status = row.get("status")
+    if status is None:
+        return False
+    if isinstance(status, bool):
+        return status
+    if isinstance(status, (int, float)):
+        try:
+            from TIPCommon.data_models import CaseDataStatus
+
+            return int(status) == int(CaseDataStatus.CLOSED)
+        except Exception:
+            return int(status) == 2
+    text = str(status).strip().upper()
+    return text in {"CLOSED", "2", "CASE_STATUS_CLOSED", "CASE_DATA_STATE_CLOSED", "CLOSE"}
 
 
 def _case_is_flare(case_obj: Any, vendor_name: str = VENDOR_NAME) -> bool:
@@ -536,264 +579,240 @@ class SoarRemediator:
         return max(0, ms - lookback_ms)
 
     # ------------------------------------------------------------------
-    # SDK / HTTP helpers (works on SiemplifyAction and connector SiemplifyBase)
+    # Chronicle One Platform helpers (connector session — no SA JSON)
     # ------------------------------------------------------------------
 
-    def _sdk_address(
-        self,
-        provider_method: str,
-        *args,
-        fallback_path: str = "",
-    ) -> Optional[str]:
-        provider = getattr(self.siemplify, "address_provider", None)
-        method = (
-            getattr(provider, provider_method, None)
-            if provider is not None
-            else None
-        )
-        if callable(method):
-            try:
-                return method(*args)
-            except Exception as exc:
-                self._log("warning", "%s failed: %s", provider_method, exc)
-
-        api_root = getattr(self.siemplify, "API_ROOT", None)
-        if not api_root or not fallback_path:
-            return None
-        base = (
-            f"{str(api_root).rstrip('/')}/external/v1/sdk/{fallback_path}"
-        )
-        return (
-            f"{base}&format=snake"
-            if "?" in base
-            else f"{base}?format=snake"
-        )
-
-    def _sdk_request(
-        self,
-        method: str,
-        address: str,
-        payload: Optional[dict] = None,
-    ) -> Any:
-        session = getattr(self.siemplify, "session", None)
-        if session is None or not address:
-            return None
-        timeout = DEFAULT_SDK_HTTP_TIMEOUT
+    def _one_platform_client(self) -> Optional[OnePlatformSoarApi]:
+        """Return OnePlatformSoarApi using the connector/job session, or None."""
         try:
-            if method.upper() == "GET":
-                response = session.get(address, timeout=timeout)
-            else:
-                response = session.post(
-                    address, json=payload or {}, timeout=timeout
-                )
-        except TypeError:
-            # Some SOAR session wrappers do not accept timeout=.
-            if method.upper() == "GET":
-                response = session.get(address)
-            else:
-                response = session.post(address, json=payload or {})
-        validate = getattr(self.siemplify, "validate_siemplify_error", None)
-        if callable(validate):
-            validate(response)
-        else:
-            response.raise_for_status()
-        if not response.content:
+            client = get_soar_client(self.siemplify)
+        except Exception as exc:
+            self._log("warning", "get_soar_client failed: %s", exc)
             return None
-        return response.json()
+        if isinstance(client, OnePlatformSoarApi):
+            return client
+        self._log(
+            "warning",
+            "SOAR client is not OnePlatformSoarApi; auto-remediation requires "
+            "Chronicle One Platform (uses the connector session — no SA JSON "
+            "or SecOps API key).",
+        )
+        return None
 
-    def _load_case(self, case_id: Any) -> Any:
-        if case_id is None or case_id == "":
-            return None
+    def _environment_name(self) -> str:
+        try:
+            return str(
+                self.siemplify.context.connector_info.environment or ""
+            ).strip()
+        except Exception:
+            return ""
 
-        for method_name in ("get_case_by_id", "_get_case_by_id"):
-            method = getattr(self.siemplify, method_name, None)
-            if not callable(method):
+    def _list_closed_flare_cases(
+        self,
+        client: OnePlatformSoarApi,
+        since_ms: int,
+    ) -> list[dict]:
+        """ListCases: closed Flare cases updated after since_ms."""
+        env_raw = self._environment_name()
+        env = escape_odata_literal(env_raw)
+        product = escape_odata_literal(PRODUCT_NAME)
+        page_size = min(max(SOAR_SEARCH_PAGE_SIZE, SOAR_DETAILS_GET_CAP), 1000)
+
+        # Chronicle filter dialect + OData variants (same approach as the
+        # Flare Case Description Job, but status=CLOSED).
+        chronicle_filter = (
+            f"status='CLOSED' and environment='{env}' and updateTime > {since_ms} "
+            f"and anyContains(products.displayName,'{product}')"
+        )
+        odata_closed_int = (
+            f"updateTime gt {since_ms} and environment eq '{env}' "
+            f"and status eq 2 "
+            f"and products/any(p: p/displayName eq '{product}')"
+        )
+        odata_closed_enum = (
+            f"updateTime gt {since_ms} and environment eq '{env}' "
+            f"and status eq 'CLOSED' "
+            f"and products/any(p: p/displayName eq '{product}')"
+        )
+        odata_products_only = (
+            f"updateTime gt {since_ms} and environment eq '{env}' "
+            f"and products/any(p: p/displayName eq '{product}')"
+        )
+
+        def _odata_endpoint(filter_expr: str) -> str:
+            return (
+                f"/cases?$filter={quote(filter_expr, safe='')}"
+                f"&$select=id,updateTime,status"
+                f"&$expand=products,tags"
+                f"&pageSize={page_size}&$orderBy=updateTime%20asc"
+            )
+
+        attempts: list[tuple[str, str, bool]] = [
+            (
+                "ListCases filter= products+CLOSED",
+                (
+                    f"/cases?filter={quote(chronicle_filter, safe='')}"
+                    f"&pageSize={page_size}&orderBy={quote('updateTime asc', safe='')}"
+                    f"&expand=products"
+                ),
+                True,
+            ),
+            (
+                "ListCases $filter products/any + status eq 2 (CLOSED)",
+                _odata_endpoint(odata_closed_int),
+                True,
+            ),
+            (
+                "ListCases $filter products/any + status eq 'CLOSED'",
+                _odata_endpoint(odata_closed_enum),
+                True,
+            ),
+            (
+                "ListCases $filter products/any (no status; client keep closed)",
+                _odata_endpoint(odata_products_only),
+                False,
+            ),
+        ]
+
+        closed_http_ok_empty = False
+        last_error: Exception | None = None
+        for _label, endpoint, closed_authoritative in attempts:
+            if not closed_authoritative and closed_http_ok_empty:
                 continue
             try:
-                return method(case_id)
+                rows = client._paginate_results(endpoint, "cases")
+                if rows is None:
+                    rows = []
+                if rows:
+                    if not closed_authoritative:
+                        rows = [
+                            row
+                            for row in rows
+                            if isinstance(row, dict) and _list_row_is_closed(row)
+                        ]
+                    count = len(rows)
+                    self._log(
+                        "info",
+                        "Found %s closed Flare case(s)%s.",
+                        count,
+                        f" in {env_raw}" if env_raw else "",
+                    )
+                    return list(rows)
+                if closed_authoritative:
+                    closed_http_ok_empty = True
             except Exception as exc:
-                self._log("warning", "%s(%s) failed: %s", method_name, case_id, exc)
+                last_error = exc
 
-        # Connector / SiemplifyBase fallback: CaseFullDetails HTTP API
-        address = self._sdk_address(
-            "provide_get_case_full_details_address",
-            case_id,
-            False,
-            fallback_path=f"CaseFullDetails/{quote(str(case_id), safe='')}/false",
-        )
-        if not address:
-            return None
+        if last_error is not None and not closed_http_ok_empty:
+            self._log(
+                "warning",
+                "Could not look up closed Flare cases. The next run will try again. %s",
+                last_error,
+            )
+        else:
+            self._log(
+                "info",
+                "No closed Flare cases to remediate%s.",
+                f" in {env_raw}" if env_raw else "",
+            )
+        return []
+
+    def _fetch_involved_events(
+        self,
+        client: OnePlatformSoarApi,
+        case_id: str,
+    ) -> list:
         try:
-            return self._sdk_request("GET", address)
-        except Exception as exc:
-            self._log("warning", "CaseFullDetails(%s) failed: %s", case_id, exc)
-            return None
-
-    def _case_ids_for_ticket(self, ticket_id: str) -> list:
-        method = getattr(self.siemplify, "get_cases_by_ticket_id", None)
-        if callable(method):
-            try:
-                return _to_list(method(ticket_id))
-            except Exception as exc:
-                self._log("warning", "get_cases_by_ticket_id(%s) failed: %s", ticket_id, exc)
-
-        # Connector fallback: GetCasesByFilter with ticked_ids_free_search
-        address = self._sdk_address(
-            "provide_get_cases_by_filter_address",
-            fallback_path="GetCasesByFilter",
-        )
-        if not address:
-            return []
-        payload = {
-            "ticked_ids_free_search": ticket_id,
-            "environments": [],
-            "case_ids_free_search": "",
-            "products": [],
-            "analysts": [],
-            "status": [],
-            "tags": [],
-            "start_time_unix_time_in_ms": -1,
-            "end_time_unix_time_in_ms": -1,
-            "case_names": [],
-            "priorities": [],
-            "wall_data_free_search": "",
-            "stages": [],
-            "networks": [],
-            "case_types": [],
-            "entities_free_search": "",
-        }
-        try:
-            return _to_list(self._sdk_request("POST", address, payload))
+            response = client._make_request(
+                HttpMethod.GET,
+                f"/cases/{case_id}/caseAlerts/-/involvedEvents:formatted",
+            )
+            validate_response(response, validate_json=True)
+            payload = response.json()
         except Exception as exc:
             self._log(
                 "warning",
-                "GetCasesByFilter(ticket=%s) failed: %s",
-                ticket_id,
+                "Case %s: One Platform involvedEvents fetch failed: %s",
+                case_id,
                 exc,
             )
             return []
 
-    def _alerts_for_case(self, case_id: Any) -> Any:
-        """Load alert payloads for a case when CaseFullDetails is thin."""
-        address = self._sdk_address(
-            "provide_get_alerts_full_details_address",
-            case_id,
-            False,
-            fallback_path=(
-                f"AlertsFullDetails/{quote(str(case_id), safe='')}/false"
-            ),
+        if isinstance(payload, list):
+            return payload
+        if isinstance(payload, dict):
+            events = (
+                payload.get("events")
+                or payload.get("securityEventCards")
+                or payload.get("involvedEvents")
+                or []
+            )
+            return events if isinstance(events, list) else []
+        return []
+
+    def _normalize_one_platform_case(
+        self,
+        overview: dict,
+        involved_events: list,
+    ) -> dict:
+        """Shape One Platform case/alerts/events for existing UID/ticket helpers."""
+        merged = dict(overview)
+        alerts = (
+            overview.get("alertCards")
+            or overview.get("caseAlerts")
+            or overview.get("alerts")
+            or overview.get("cyberAlerts")
+            or []
         )
-        if not address:
-            return None
+        if not isinstance(alerts, list):
+            alerts = []
+        # Prefer a shallow copy so we can attach events without mutating client cache.
+        normalized_alerts = []
+        for alert in alerts:
+            if isinstance(alert, dict):
+                normalized_alerts.append(dict(alert))
+            else:
+                normalized_alerts.append(alert)
+        if involved_events:
+            for alert in normalized_alerts:
+                if isinstance(alert, dict) and not (
+                    alert.get("securityEvents")
+                    or alert.get("events")
+                    or alert.get("securityEventCards")
+                ):
+                    alert["securityEvents"] = list(involved_events)
+            merged["involvedEvents"] = list(involved_events)
+        merged["alerts"] = normalized_alerts
+        merged["cyberAlerts"] = normalized_alerts
+        merged["alertCards"] = normalized_alerts
+        return merged
+
+    def _load_case_one_platform(
+        self,
+        client: OnePlatformSoarApi,
+        case_id: str,
+    ) -> dict:
+        """Load GetCase + caseAlerts + involvedEvents for UID extraction."""
+        if not case_id:
+            return {}
         try:
-            return self._sdk_request("GET", address)
-        except Exception:
-            # Classic path is GET; some tenants expose POST AlertFullDetails only.
-            return None
-
-    def _enrich_case_payload(self, case_id: Any, case_obj: Any) -> Any:
-        """Ensure case payload includes events/UIDs when possible."""
-        if case_obj is None:
-            return None
-        if extract_flare_uids_from_obj(case_obj):
-            return case_obj
-        alerts = self._alerts_for_case(case_id)
-        if alerts is None:
-            return case_obj
-        if isinstance(case_obj, dict):
-            merged = dict(case_obj)
-            merged["alerts_full_details"] = alerts
-            return merged
-        return {"case": case_obj, "alerts_full_details": alerts}
-
-    def _cases_from_ticket_id(self, ticket_id: str) -> list:
-        cases = []
-        for case_id in self._case_ids_for_ticket(ticket_id):
-            case_obj = self._enrich_case_payload(case_id, self._load_case(case_id))
-            if case_obj is not None:
-                cases.append((str(case_id), case_obj))
-        return cases
-
-    def _ticket_ids_closed_since(self, ts_ms: int) -> list:
-        method = getattr(
-            self.siemplify,
-            "get_alerts_ticket_ids_from_cases_closed_since_timestamp",
-            None,
-        )
-        if callable(method):
-            try:
-                return _to_list(method(ts_ms, self.rule_generator))
-            except Exception as exc:
-                self._log("warning", "Closed-case ticket lookup failed: %s", exc)
-
-        address = self._sdk_address(
-            "provide_close_case_alerts_ticket_ids_address",
-            fallback_path="GetAlertsTicketIdsFromCasesClosedSinceTimestamp",
-        )
-        if not address:
-            return []
-        payload = {
-            "time_stamp_unix_ms": str(ts_ms),
-            "rule_generator": self.rule_generator,
-            "include_dismissed_alerts": False,
-        }
-        try:
-            return _to_list(self._sdk_request("POST", address, payload))
+            client.params.case_id = case_id
+            # Expand tags/products when the overview path supports it.
+            client.params.case_expand = "tags,products"
+            client.params.alert_expand = None
+            overview = client.get_case_overview_details()
         except Exception as exc:
-            self._log("warning", "Closed-case ticket HTTP lookup failed: %s", exc)
-            return []
-
-    def _closed_case_ids(self, start_time: Optional[datetime]) -> list:
-        ts_ms = self._query_start_ms(start_time)
-        # Always pass start_time_from explicitly — SDK defaults to last 30 days and
-        # can silently drop older cases even when filtering by close_time.
-        # Do not filter by tags server-side — Flare matching is done after load
-        # via vendor/tags/UID heuristics (case_tags can vary by platform).
-        kwargs = {
-            "status": "CLOSE",
-            "start_time_from_unix_time_in_ms": _EPOCH_MS,
-            "close_time_from_unix_time_in_ms": ts_ms,
-            "sort_by": "CLOSE_TIME",
-            "sort_order": "DESC",
-            "max_results": 1000,
-        }
-
-        method = getattr(self.siemplify, "get_cases_ids_by_filter", None)
-        if callable(method):
-            try:
-                return _to_list(
-                    method(
-                        kwargs["status"],
-                        start_time_from_unix_time_in_ms=kwargs[
-                            "start_time_from_unix_time_in_ms"
-                        ],
-                        close_time_from_unix_time_in_ms=kwargs[
-                            "close_time_from_unix_time_in_ms"
-                        ],
-                        sort_by=kwargs["sort_by"],
-                        sort_order=kwargs["sort_order"],
-                        max_results=kwargs["max_results"],
-                    )
-                )
-            except TypeError:
-                try:
-                    return _to_list(method("CLOSE"))
-                except Exception as exc:
-                    self._log("warning", "get_cases_ids_by_filter failed: %s", exc)
-            except Exception as exc:
-                self._log("warning", "get_cases_ids_by_filter failed: %s", exc)
-
-        address = self._sdk_address(
-            "provide_get_cases_ids_by_filter_address",
-            fallback_path="GetCasesIdByFilter",
-        )
-        if not address:
-            return []
-        try:
-            return _to_list(self._sdk_request("POST", address, kwargs))
-        except Exception as exc:
-            self._log("warning", "GetCasesIdByFilter HTTP lookup failed: %s", exc)
-            return []
+            self._log(
+                "warning",
+                "One Platform GetCase overview failed for case %s: %s",
+                case_id,
+                exc,
+            )
+            overview = {}
+        if not isinstance(overview, dict):
+            overview = {}
+        events = self._fetch_involved_events(client, case_id)
+        return self._normalize_one_platform_case(overview, events)
 
     def _remember_tickets(self, tickets: Optional[list]) -> None:
         """Keep ticket ids this connector packaged so later closes can be matched."""
@@ -823,111 +842,29 @@ class SoarRemediator:
             return False
         return bool(self._ticket_ids_in(case_obj) & tracked)
 
-    def _api_root(self) -> str:
-        return str(
-            getattr(self.siemplify, "API_ROOT", "")
-            or getattr(self.siemplify, "api_root", "")
-            or ""
-        ).rstrip("/")
-
     def _search_closed_cases(self, start_time: Optional[datetime]) -> list:
-        """Closed cases since the baseline. Does not filter by rule_generator."""
+        """Closed Flare cases since the baseline via One Platform ListCases."""
         since_ms = self._query_start_ms(start_time)
-        until_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
-        session = getattr(self.siemplify, "session", None)
-        root = self._api_root()
-        if session is not None and root:
-            return self._search_closed_cases_rest(session, root, since_ms, until_ms)
-        loaded = []
-        for case_id in self._closed_case_ids(start_time):
-            case_obj = self._enrich_case_payload(case_id, self._load_case(case_id))
-            if isinstance(case_obj, dict):
-                loaded.append(case_obj)
-            if len(loaded) >= SOAR_DETAILS_GET_CAP:
-                break
-        return loaded
-
-    def _search_closed_cases_rest(self, session, root: str, since_ms: int, until_ms: int) -> list:
-        url = f"{root}/{SOAR_CASE_SEARCH_PATH}?format=camel"
-        payload = {
-            "isCaseClosed": True,
-            "title": VENDOR_NAME,
-            "startTime": datetime.fromtimestamp(
-                max(0, since_ms) / 1000, tz=timezone.utc
-            ).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
-            "endTime": datetime.fromtimestamp(
-                max(0, until_ms) / 1000, tz=timezone.utc
-            ).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
-            "timeRangeFilter": SOAR_TIME_RANGE_MODIFIED,
-            "pageSize": SOAR_SEARCH_PAGE_SIZE,
-            "requestedPage": 0,
-        }
-        try:
-            environment = str(
-                self.siemplify.context.connector_info.environment or ""
-            ).strip()
-        except Exception:
-            environment = ""
-        if environment:
-            payload["environments"] = [environment]
-        try:
-            response = session.post(url, json=payload, timeout=DEFAULT_SDK_HTTP_TIMEOUT)
-            response.raise_for_status()
-            body = response.json() if callable(getattr(response, "json", None)) else {}
-        except Exception as exc:
-            self._log("warning", "Closed-case SOAR search failed: %s", exc)
+        client = self._one_platform_client()
+        if client is None:
             return []
-        if isinstance(body, list):
-            rows = body
-        elif isinstance(body, dict):
-            rows = body.get("results") or body.get("Results") or []
-        else:
-            rows = []
-        cases = []
+
+        rows = self._list_closed_flare_cases(client, since_ms)
+        cases: list = []
         for row in rows:
             if not isinstance(row, dict):
                 continue
-            case_id = row.get("id") or row.get("Id") or row.get("caseId")
+            case_id = row.get("id") or row.get("caseId") or row.get("case_id")
+            if case_id in (None, ""):
+                continue
+            details = self._load_case_one_platform(client, str(case_id))
             merged = dict(row)
-            # Search rows are often thin (title/status only). Always load
-            # CaseFullDetails so multi-alert cyberAlerts/securityEvents are present.
-            if case_id:
-                details = self._load_case_rest(session, root, str(case_id))
-                if isinstance(details, dict) and details:
-                    merged.update(details)
-                enriched = self._enrich_case_payload(case_id, merged)
-                if isinstance(enriched, dict):
-                    merged = enriched
-            if not (
-                merged.get("ticket_id")
-                or merged.get("TicketId")
-                or merged.get("ticketId")
-                or merged.get("alerts")
-                or merged.get("cyberAlerts")
-                or merged.get("cyber_alerts")
-                or merged.get("events")
-                or merged.get("securityEvents")
-                or extract_flare_uids_from_obj(merged)
-            ):
-                # Still keep the row when tracking might match later via enrich.
-                if not case_id:
-                    continue
+            if details:
+                merged.update(details)
             cases.append(merged)
             if len(cases) >= SOAR_DETAILS_GET_CAP:
                 break
         return cases
-
-    def _load_case_rest(self, session, root: str, case_id: str) -> dict:
-        path = SOAR_CASE_DETAILS_PATH.format(case_id=quote(str(case_id), safe=""))
-        url = f"{root}/{path}?format=camel"
-        try:
-            response = session.get(url, timeout=DEFAULT_SDK_HTTP_TIMEOUT)
-            response.raise_for_status()
-            payload = response.json() if callable(getattr(response, "json", None)) else {}
-        except Exception as exc:
-            self._log("warning", "GetCaseFullDetails failed for case %s: %s", case_id, exc)
-            return {}
-        return payload if isinstance(payload, dict) else {}
 
     def fetch_closed_flare_cases(self, start_time: Optional[datetime]) -> list:
         """Return tracked closed cases. Untracked closes are ignored."""

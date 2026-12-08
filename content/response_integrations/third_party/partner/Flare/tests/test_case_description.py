@@ -21,6 +21,7 @@ from ..core.case_description import (
     is_grouped_case,
     matches_integration_name,
     matches_vendor_product_fields,
+    merge_fields_for_grouped,
     parse_details_event,
     product_ids_from_flare_case,
     product_ids_from_flare_case_by_fields,
@@ -174,17 +175,17 @@ def test_known_non_flare_product_skips_without_events() -> None:
     case = SimpleNamespace(
         alerts=[
             SimpleNamespace(
-                device_vendor="Vega",
-                device_product="Vega",
+                device_vendor="OtherProduct",
+                device_product="OtherProduct",
                 identifier="v1",
                 ticket_id="tv",
             )
         ],
         tags=[],
-        products=["Vega"],
+        products=["OtherProduct"],
         id_=30,
     )
-    assert alert_card_product_values(case) == ["Vega"]
+    assert alert_card_product_values(case) == ["OtherProduct"]
     assert has_known_non_flare_product(case) is True
     assert is_flare_case_by_fields(case) is False
 
@@ -192,7 +193,7 @@ def test_known_non_flare_product_skips_without_events() -> None:
 def test_flare_rule_generator_prefix_match() -> None:
     assert is_flare_rule_generator("Flare-Exposed service-1") is True
     assert is_flare_rule_generator("Flare - No Title-2") is True
-    assert is_flare_rule_generator("Microsoft Defender") is False
+    assert is_flare_rule_generator("OtherProduct Rule") is False
     assert is_flare_rule_generator("") is False
 
     flare_case = SimpleNamespace(
@@ -206,7 +207,12 @@ def test_flare_rule_generator_prefix_match() -> None:
         id_=40,
     )
     other_case = SimpleNamespace(
-        alerts=[SimpleNamespace(rule_generator="Vega Sync", device_product="Vega")],
+        alerts=[
+            SimpleNamespace(
+                rule_generator="OtherProduct Sync",
+                device_product="OtherProduct",
+            )
+        ],
         id_=41,
     )
     assert alert_rule_generators(flare_case) == ["Flare-leaked credential-1"]
@@ -248,10 +254,44 @@ def test_ungrouped_description_uses_md_title_and_labels() -> None:
     assert description.startswith(expected_title + "\n")
     for label in map_event_type_fields(event):
         assert f"{label}:" in description
-    assert "Flare UID:" in description or payload.get("flare_uid") in description
+    # Packaged flare_uid / flare_url are scaffolding — not forced into the MD text.
+    assert "Flare UID:" not in description
+    assert "Flare URL:" not in description
 
 
-def test_grouped_description_matches_playbook_layout() -> None:
+def test_ungrouped_description_keeps_mapping_parent_uid_for_chat_message() -> None:
+    event = {
+        "metadata": {
+            "uid": (
+                "chat_message/telegram_bot/1/2/"
+                "dffbead1012788103af2d7eac549ced449fe7c3c"
+            ),
+            "type": "chat_message",
+            "severity": "low",
+            "flare_url": (
+                "https://app.flare.io/#/chat_message/telegram_bot/1/2/"
+                "dffbead1012788103af2d7eac549ced449fe7c3c"
+            ),
+        },
+        "event_type": "chat_message",
+        "data": {
+            "content": "Anyone have fresh logs?",
+            "actor": {"name": "example_actor"},
+            "context": {"conversation_name": "example-leaks-chat"},
+            "posted_at": "2026-11-15T21:44:00Z",
+            "was_forwarded": False,
+            "parent_context": {"parent_uid": "parent/event/uid"},
+        },
+    }
+    payload = build_event_dict(event, 1, 1, tenant_id=1)
+    description = build_ungrouped_description(payload)
+    assert "Parent UID: parent/event/uid" in description
+    assert "Flare UID:" not in description
+    assert "Flare URL:" not in description
+    assert payload.get("flare_uid") not in description.split("Parent UID:")[0]
+
+
+def test_grouped_description_layout_with_fetch_via_alerts() -> None:
     fields = {
         "DestinationHostName": "testbench.qa.flared.io",
         "identifier_name": "testbench",
@@ -267,11 +307,72 @@ def test_grouped_description_matches_playbook_layout() -> None:
         "risks": "low",
     }
     text = build_grouped_description(3, fields)
-    assert "This case groups 3 Flare alerts" in text
-    assert "Monitored Identifier: testbench.qa.flared.io" in text
-    assert "Category:\nservice" in text
+    assert "This case groups" not in text
+    assert text.startswith("Monitored Identifier: testbench.qa.flared.io\n")
+    assert "Event Type:\nservice" in text
+    assert "Fetch Via Alerts: enabled at ingest" in text
+    assert "Alert Rules (set on Flare):" in text
     assert "Alert ID: alert-1" in text
     assert "Alert Count: 3" in text
+    assert "Search Types: service" in text
+
+
+def test_grouped_description_omits_alert_rules_without_fetch_via_alerts() -> None:
+    fields = {
+        "DestinationHostName": "testbench.qa.flared.io",
+        "identifier_name": "testbench",
+        "identifier_id": "23077811",
+        "severity": "low",
+        "event_type": "service",
+    }
+    text = build_grouped_description(3, fields)
+    assert "Fetch Via Alerts:" not in text
+    assert "Alert Rules (set on Flare):" not in text
+    assert "Alert ID:" not in text
+    assert "Search Types:" not in text
+    assert "Alert Count: 3" in text
+    assert "Event Type:\nservice" in text
+
+
+def test_grouped_description_merges_alert_rules_across_events() -> None:
+    first = {
+        "DestinationHostName": "testbench.qa.flared.io",
+        "identifier_name": "testbench",
+        "identifier_id": "23077811",
+        "severity": "high",
+        "event_type": "service",
+        "alert_id": "alert-1",
+        "alert_name": "Exposed services",
+        "alert_channel_id": "ch-1",
+        "alert_channel_name": "Email",
+        "alert_channel_type": "email",
+        "search_types": "service",
+        "risks": "high",
+    }
+    second = {
+        "DestinationHostName": "testbench.qa.flared.io",
+        "event_type": "service",
+        "alert_id": "alert-2",
+        "alert_name": "Critical services",
+        "alert_channel_id": "ch-2",
+        "alert_channel_name": "Slack",
+        "alert_channel_type": "slack",
+        "search_types": "service, domain",
+        "risks": "critical",
+    }
+    merged = merge_fields_for_grouped([first, second])
+    text = build_case_description(
+        grouped=True,
+        alert_count=25,
+        event_fields=[first, second],
+    )
+    assert merged["alert_id"] == "alert-1, alert-2"
+    assert "Alert Count: 25" in text
+    assert "Fetch Via Alerts: enabled at ingest" in text
+    assert "Alert ID: alert-1, alert-2" in text
+    assert "Alert Name: Exposed services, Critical services" in text
+    assert "Alert Channel Name: Email, Slack" in text
+    assert "Search Types: service, domain" in text
 
 
 def test_build_case_description_switches_on_grouped_flag() -> None:
@@ -288,7 +389,11 @@ def test_build_case_description_switches_on_grouped_flag() -> None:
         event_fields=[payload],
     )
     assert ungrouped.startswith(_title(event))
-    assert "This case groups 2 Flare alerts" in grouped
+    assert "This case groups" not in grouped
+    assert "Alert Count: 2" in grouped
+    assert grouped.startswith("Monitored Identifier:")
+    assert "Fetch Via Alerts:" not in grouped
+    assert "Alert Rules (set on Flare):" not in grouped
 
 
 def test_flatten_event_card_fields_and_parse_details() -> None:

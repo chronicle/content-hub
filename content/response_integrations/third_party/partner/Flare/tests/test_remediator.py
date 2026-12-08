@@ -201,7 +201,65 @@ class TestTrackedCloseSync:
         assert result["new_checkpoint_saved"]
 
 
+class TestOnePlatformDiscovery:
+    def test_search_closed_cases_uses_list_cases_and_get_case(self) -> None:
+        remediator = _remediator(
+            {"last_successful_check_timestamp": "2026-11-01T00:00:00Z"}
+        )
+        client = Mock()
+        client._paginate_results.return_value = [
+            {"id": "148121", "status": "CLOSED", "updateTime": 1}
+        ]
+        client.get_case_overview_details.return_value = {
+            "id": "148121",
+            "alertCards": [
+                {
+                    "identifier": TICKET,
+                    "extensions": {"FlareUid": UID},
+                }
+            ],
+        }
+
+        remediator._one_platform_client = Mock(return_value=client)
+        remediator._environment_name = Mock(return_value="Default Environment")
+        remediator._fetch_involved_events = Mock(
+            return_value=[
+                {"_rawDataFields": {"flare_uid": UID, "product_log_id": UID}}
+            ]
+        )
+
+        cases = remediator._search_closed_cases(
+            remediator.get_query_start_time()
+        )
+
+        assert len(cases) == 1
+        assert cases[0]["id"] == "148121"
+        assert TICKET in remediator._ticket_ids_in(cases[0])
+        assert UID in extract_flare_uids_from_obj(cases[0])
+        client._paginate_results.assert_called()
+        client.get_case_overview_details.assert_called_once()
+
+    def test_search_closed_cases_returns_empty_without_one_platform(self) -> None:
+        remediator = _remediator(
+            {"last_successful_check_timestamp": "2026-11-01T00:00:00Z"}
+        )
+        remediator._one_platform_client = Mock(return_value=None)
+
+        assert remediator._search_closed_cases(remediator.get_query_start_time()) == []
+
+
 class TestUidExtraction:
+    def test_extracts_uids_from_involved_events(self) -> None:
+        case = {
+            "id": 148121,
+            "involvedEvents": [
+                {"_rawDataFields": {"flare_uid": UID}},
+            ],
+            "alertCards": [{"identifier": TICKET}],
+        }
+
+        assert extract_flare_uids_from_obj(case) == {UID}
+
     def test_extracts_uids_from_every_cyber_alert_security_event(self) -> None:
         uid_a = "listing/dark_web/example/1"
         uid_b = "leaked_credential/stealer/example/2"

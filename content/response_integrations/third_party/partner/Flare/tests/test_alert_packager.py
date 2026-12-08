@@ -355,7 +355,7 @@ def test_create_alerts_sets_name_and_description(monkeypatch) -> None:
     assert len(alerts) == 1
     alert = alerts[0]
     assert alert.name == event["data"]["title"]
-    assert alert.rule_generator == f"{VENDOR_NAME}-{event['data']['title']}"
+    assert alert.rule_generator == f"{VENDOR_NAME}-{event['data']['title']}-1"
     assert alert.source_system_url == event["metadata"]["flare_url"]
     assert alert.source_rule_identifier == event["metadata"]["uid"]
     assert alert.alert_metadata == {}

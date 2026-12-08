@@ -1,4 +1,4 @@
-"""Test job — case description via One Platform ListCases (Flare products).
+"""Case description job via One Platform ListCases (Flare products).
 
 Discovery (Chronicle / One Platform — not legacy get_cases_ids_by_filter):
 1. ListCases ``/cases`` with server-side filters:
@@ -33,8 +33,13 @@ from ..core.case_description import (
     product_ids_from_flare_case_by_fields,
 )
 from ..core.case_description_job import CaseDescriptionSyncJob
+from ..core.description_watermark import (
+    compute_frontier,
+    is_recently_patched,
+    sort_candidates,
+)
 
-# Cap how many ListCases hits we pull before stopping (Flare-filtered).
+# Cap how many ListCases hits we request per page (Flare-filtered).
 _CANDIDATE_SCAN_MULTIPLIER = 20
 
 
@@ -153,22 +158,23 @@ def _list_row_is_closed(row: dict[str, Any]) -> bool | None:
     return None
 
 
-class TestUpdateCaseDescriptionByFields(CaseDescriptionSyncJob):
+class FlareCaseDescriptionJob(CaseDescriptionSyncJob):
     """Discover open Flare cases via ListCases products filter, then update descriptions."""
 
     def __init__(self) -> None:
         super().__init__(
-            job_name=constants.TEST_UPDATE_CASE_DESCRIPTION_BY_FIELDS_SCRIPT_NAME,
-            context_identifier=constants.TEST_UPDATE_CASE_DESCRIPTION_BY_FIELDS_IDENTIFIER,
+            job_name=constants.FLARE_CASE_DESCRIPTION_JOB_SCRIPT_NAME,
+            context_identifier=constants.FLARE_CASE_DESCRIPTION_JOB_IDENTIFIER,
             tags_identifiers=[],
         )
         self.sync_limit = constants.CASES_SYNC_LIMIT
         self.product_alerts_limit = 0
-        # Max updateTime seen on ListCases / overview this run (for watermark).
+        # Max updateTime seen on ListCases (incl. closed) for empty-open advance.
         self._discovery_max_update_ms = 0
         # True when an open-status ListCases call succeeded (even with 0 rows).
         self._list_cases_open_query_ok = False
         self._candidate_update_ms: dict[str, int] = {}
+        self._sorted_open_candidates: list[tuple[str, int]] = []
 
     def _case_matches(self, job_case: JobCase) -> bool:
         if _case_has_flare_rule_generator(job_case):
@@ -304,37 +310,38 @@ class TestUpdateCaseDescriptionByFields(CaseDescriptionSyncJob):
         ]
 
         open_http_ok_empty = False
-        for label, endpoint, open_authoritative in attempts:
+        last_error: Exception | None = None
+        for _label, endpoint, open_authoritative in attempts:
             # Open-less fallbacks only when every open-status attempt errored.
             if not open_authoritative and open_http_ok_empty:
-                self.logger.info(
-                    f"Skipping discovery attempt ({label}): an open-status "
-                    "ListCases already succeeded with 0 rows."
-                )
                 continue
             try:
-                self.logger.info(
-                    f"Discovery attempt ({label}): ListCases Flare product="
-                    f"{constants.PRODUCT_NAME!r}, environment={env_raw!r}, "
-                    f"updateTime > {start_ms}, pageSize={page_size}."
-                )
                 rows = client._paginate_results(endpoint, "cases")
                 if rows is None:
                     rows = []
-                self.logger.info(
-                    f"Discovery attempt ({label}) returned {len(rows)} case row(s)."
-                )
                 if rows:
                     if open_authoritative:
                         self._list_cases_open_query_ok = True
+                    where = f" in {env_raw}" if env_raw else ""
+                    self.logger.info(
+                        f"Found {len(rows)} open Flare case(s){where}."
+                    )
                     return list(rows)
                 if open_authoritative:
                     # Successful empty open query — do not fall through to closed lists.
                     open_http_ok_empty = True
                     self._list_cases_open_query_ok = True
             except Exception as exc:
-                self.logger.warn(f"Discovery attempt ({label}) failed: {exc}")
+                last_error = exc
 
+        if last_error is not None and not open_http_ok_empty:
+            self.logger.warn(
+                "Could not look up open Flare cases. "
+                f"The next run will try again. {last_error}"
+            )
+        else:
+            where = f" in {env_raw}" if env_raw else ""
+            self.logger.info(f"No open Flare cases to update{where}.")
         return []
 
     def _list_cases_timestamp_fallback(self) -> list[dict[str, Any]]:
@@ -363,7 +370,7 @@ class TestUpdateCaseDescriptionByFields(CaseDescriptionSyncJob):
             return []
 
     def _note_discovery_update_ms(self, update_ms: int) -> None:
-        """Track the newest ListCases/overview updateTime for watermark advance."""
+        """Track the newest ListCases/overview updateTime for empty-open advance."""
         try:
             value = int(update_ms or 0)
         except (TypeError, ValueError):
@@ -371,32 +378,12 @@ class TestUpdateCaseDescriptionByFields(CaseDescriptionSyncJob):
         if value > int(self._discovery_max_update_ms or 0):
             self._discovery_max_update_ms = value
 
-    def _advance_watermark_past_discovery(self) -> None:
-        """Move last-success past closed-only ListCases hits so runs do not stall.
-
-        BaseSyncJob only advances from ``sorted_modified_ids`` (selected open cases).
-        When every Flare hit is closed, that list is empty and the same
-        ``updateTime gt last_run`` window is re-queried forever. Bump
-        ``current_run_latest_timestamp_ms`` from discovery max updateTime instead.
-        """
-        max_seen = int(self._discovery_max_update_ms or 0)
-        last_run = int(self.last_run_time or 0)
-        if max_seen <= last_run:
-            return
-        self.current_run_latest_timestamp_ms = max_seen
-        self.logger.info(
-            "Advancing watermark past discovery window: "
-            f"{last_run} → {max_seen} (no open Flare selected; "
-            "avoids re-fetching the same closed ListCases page)."
-        )
-
     def _fetch_candidate_case_ids(self) -> list[str]:
-        """Return Flare-focused candidate case IDs from ListCases."""
+        """Return open Flare candidate case IDs sorted by updateTime (client-side)."""
         self._discovery_max_update_ms = int(self.last_run_time or 0)
         self._list_cases_open_query_ok = False
-        scan_cap = max(self.sync_limit * _CANDIDATE_SCAN_MULTIPLIER, self.sync_limit)
+        self._sorted_open_candidates = []
         rows = self._list_cases_flare_one_platform()
-        used_products_filter = bool(rows) or self._list_cases_open_query_ok
         if not rows and not self._list_cases_open_query_ok:
             rows = self._list_cases_timestamp_fallback()
         elif not rows and self._list_cases_open_query_ok:
@@ -405,11 +392,10 @@ class TestUpdateCaseDescriptionByFields(CaseDescriptionSyncJob):
                 "skipping timestamp fallback (no open Flare in window)."
             )
 
-        ordered: list[str] = []
+        open_rows: list[tuple[str, int]] = []
         seen: set[str] = set()
         skipped_closed_from_list = 0
-        # Case id -> ListCases updateTime (preferred watermark source).
-        self._candidate_update_ms: dict[str, int] = {}
+        self._candidate_update_ms = {}
         for row in rows:
             if not isinstance(row, dict):
                 continue
@@ -426,11 +412,9 @@ class TestUpdateCaseDescriptionByFields(CaseDescriptionSyncJob):
             if not key or key in seen:
                 continue
             seen.add(key)
-            ordered.append(key)
+            open_rows.append((key, update_ms))
             if update_ms:
                 self._candidate_update_ms[key] = update_ms
-            if len(ordered) >= scan_cap:
-                break
 
         # Do NOT re-inject processed_items here. That pulls older open Flare case
         # IDs back every run (outside the updateTime window), fills sync_limit,
@@ -449,50 +433,63 @@ class TestUpdateCaseDescriptionByFields(CaseDescriptionSyncJob):
             for key in stale_pending:
                 self.processed_items.pop(key, None)
 
-        mode = (
-            "ListCases server-side products=Flare"
-            if used_products_filter
-            else "timestamp list + client-side Flare filter"
-        )
-        self.logger.info(
-            f"Fetched {len(ordered)} candidate case id(s) via {mode} "
-            f"(want up to {self.sync_limit} open Flare"
-            + (
-                f"; skipped {skipped_closed_from_list} closed from ListCases status"
-                if skipped_closed_from_list
-                else ""
-            )
-            + ")."
-        )
-        if ordered:
-            preview = ", ".join(ordered[:25])
-            suffix = "…" if len(ordered) > 25 else ""
-            self.logger.info(f"Candidate case ids (preview): [{preview}]{suffix}")
-        elif skipped_closed_from_list:
+        self._sorted_open_candidates = sort_candidates(open_rows)
+        ordered = [case_id for case_id, _ in self._sorted_open_candidates]
+        if skipped_closed_from_list and not ordered:
             self.logger.info(
-                f"ListCases returned only closed Flare rows "
-                f"({skipped_closed_from_list}); no open candidates to load."
+                f"Skipped {skipped_closed_from_list} closed Flare case(s)."
             )
         return ordered
 
     def _get_cases_to_sync(self) -> list[JobCase]:
-        """Load ListCases Flare candidates and keep open Flare cases only."""
+        """Load sorted ListCases candidates; defer overflow past sync_limit."""
         final_prepared_cases: list[JobCase] = []
         final_prepared_ids: list[tuple[str, int]] = []
         selected_flare_ids: list[str] = []
         skipped_non_flare_ids: list[str] = []
         skipped_closed_ids: list[str] = []
         skipped_no_ids: list[str] = []
-        inspected = 0
+        skipped_recently_patched_ids: list[str] = []
+        examined_for_frontier: list[tuple[str, int]] = []
+        deferred_for_frontier: list[tuple[str, int]] = []
         total_alerts_accumulated = 0
 
-        for case_id in self._fetch_candidate_case_ids():
+        candidate_ids = self._fetch_candidate_case_ids()
+        candidate_index = {
+            case_id: update_ms for case_id, update_ms in self._sorted_open_candidates
+        }
+
+        for position, case_id in enumerate(candidate_ids):
+            list_update_ms = int(candidate_index.get(str(case_id), 0) or 0)
+            patched_at = (self._patched_case_ms or {}).get(str(case_id))
+            if patched_at and is_recently_patched(list_update_ms, patched_at):
+                skipped_recently_patched_ids.append(str(case_id))
+                examined_for_frontier.append((str(case_id), list_update_ms))
+                self.logger.info(
+                    f"Case {case_id}: SKIP recently patched by us "
+                    f"(updateTime={list_update_ms}, patched_at={patched_at}; "
+                    "does not count toward sync_limit)."
+                )
+                continue
+
             if len(final_prepared_cases) >= self.sync_limit:
+                # Remaining candidates (including current) are deferred.
+                for deferred_id in candidate_ids[position:]:
+                    deferred_ms = int(candidate_index.get(str(deferred_id), 0) or 0)
+                    deferred_patched = (self._patched_case_ms or {}).get(str(deferred_id))
+                    if deferred_patched and is_recently_patched(
+                        deferred_ms, deferred_patched
+                    ):
+                        skipped_recently_patched_ids.append(str(deferred_id))
+                        examined_for_frontier.append((str(deferred_id), deferred_ms))
+                        continue
+                    deferred_for_frontier.append((str(deferred_id), deferred_ms))
                 self.logger.info(
                     f"Reached sync_limit={self.sync_limit} open Flare cases; "
-                    "stopping candidate scan."
+                    f"deferring {len(deferred_for_frontier)} remaining candidate(s)."
                 )
                 break
+
             try:
                 case_details = get_case_overview_details(
                     self.soar_job,
@@ -500,15 +497,16 @@ class TestUpdateCaseDescriptionByFields(CaseDescriptionSyncJob):
                     case_expand=["tags"],
                     alert_expand=["ClosureDetails"],
                 )
-                inspected += 1
                 modification_time = int(
                     getattr(case_details, "modification_time_unix_time_ms", 0) or 0
                 )
                 self._note_discovery_update_ms(modification_time)
+                watermark_ms = max(modification_time, list_update_ms)
 
                 if getattr(case_details, "is_closed", False):
                     skipped_closed_ids.append(str(case_id))
                     self.processed_items.pop(str(case_id), None)
+                    examined_for_frontier.append((str(case_id), watermark_ms))
                     self.logger.info(
                         f"Case {case_id}: SKIP closed "
                         "(does not count toward sync_limit)."
@@ -526,10 +524,19 @@ class TestUpdateCaseDescriptionByFields(CaseDescriptionSyncJob):
                             "Processing anyway to ensure progress."
                         )
                     else:
+                        # Treat current + remaining as deferred (alert budget).
+                        deferred_for_frontier.append((str(case_id), watermark_ms))
+                        for deferred_id in candidate_ids[position + 1 :]:
+                            deferred_ms = int(
+                                candidate_index.get(str(deferred_id), 0) or 0
+                            )
+                            deferred_for_frontier.append(
+                                (str(deferred_id), deferred_ms)
+                            )
                         self.logger.info(
                             "Alert limit reached "
                             f"({total_alerts_accumulated}/{self.product_alerts_limit}). "
-                            "Stopping candidate scan."
+                            f"Deferring {len(deferred_for_frontier)} candidate(s)."
                         )
                         break
 
@@ -551,6 +558,7 @@ class TestUpdateCaseDescriptionByFields(CaseDescriptionSyncJob):
                 elif has_known_non_flare_product(job_case):
                     skipped_non_flare_ids.append(str(case_id))
                     self.processed_items.pop(str(case_id), None)
+                    examined_for_frontier.append((str(case_id), watermark_ms))
                     self.logger.info(
                         f"Case {case_id}: SKIP non-Flare product — "
                         f"rule_generators={rule_generators}, products={products}."
@@ -559,6 +567,7 @@ class TestUpdateCaseDescriptionByFields(CaseDescriptionSyncJob):
                 elif rule_generators:
                     skipped_non_flare_ids.append(str(case_id))
                     self.processed_items.pop(str(case_id), None)
+                    examined_for_frontier.append((str(case_id), watermark_ms))
                     self.logger.info(
                         f"Case {case_id}: SKIP non-Flare rule_generator — "
                         f"rule_generators={rule_generators}, products={products}."
@@ -574,6 +583,7 @@ class TestUpdateCaseDescriptionByFields(CaseDescriptionSyncJob):
                 if not incident_ids:
                     skipped_no_ids.append(str(case_id))
                     self.processed_items.pop(str(case_id), None)
+                    examined_for_frontier.append((str(case_id), watermark_ms))
                     self.logger.info(
                         f"Case {case_id}: SKIP — not resolved as Flare with ids "
                         f"(rule_generators={rule_generators}, products={products})."
@@ -584,10 +594,7 @@ class TestUpdateCaseDescriptionByFields(CaseDescriptionSyncJob):
                 # Description job does not need long-lived processed_items tracking;
                 # keeping IDs caused the same open cases to be re-queued every run.
                 self.processed_items.pop(str(case_id), None)
-                watermark_ms = max(
-                    modification_time,
-                    int((getattr(self, "_candidate_update_ms", {}) or {}).get(str(case_id), 0) or 0),
-                )
+                examined_for_frontier.append((str(case_id), watermark_ms))
                 final_prepared_cases.append(job_case)
                 final_prepared_ids.append((str(case_id), watermark_ms))
                 selected_flare_ids.append(str(case_id))
@@ -601,51 +608,54 @@ class TestUpdateCaseDescriptionByFields(CaseDescriptionSyncJob):
                     f"Could not process case {case_id}. Skipping. Error: {e}"
                 )
 
-        # BaseSyncJob saves sorted_modified_ids[-1][1] — must be ascending by time.
-        final_prepared_ids.sort(key=lambda item: item[1])
-        self.sorted_modified_ids = final_prepared_ids
-        if final_prepared_ids:
-            # Never move the watermark backwards (regression re-opens the whole window).
-            max_selected = int(final_prepared_ids[-1][1] or 0)
+        # Closed-only discovery: treat discovery max as examined so watermark moves.
+        if not examined_for_frontier and not deferred_for_frontier:
+            max_seen = int(self._discovery_max_update_ms or 0)
             last_run = int(self.last_run_time or 0)
-            if max_selected < last_run:
-                self.logger.warn(
-                    "Selected-case watermark "
-                    f"{max_selected} is older than last_run {last_run}; "
-                    "keeping last_run to avoid re-processing loop."
-                )
-                self.current_run_latest_timestamp_ms = last_run
-                self.sorted_modified_ids = []
-            else:
-                self.current_run_latest_timestamp_ms = max_selected
-        else:
-            self._advance_watermark_past_discovery()
-        self.logger.info(
-            "Open Flare-only selection complete: "
-            f"selected_flare_case_ids={selected_flare_ids} "
-            f"(count={len(selected_flare_ids)}); "
-            f"inspected={inspected}; "
-            f"skipped_closed_ids={skipped_closed_ids} "
-            f"(count={len(skipped_closed_ids)}); "
-            f"skipped_non_flare_ids={skipped_non_flare_ids} "
-            f"(count={len(skipped_non_flare_ids)}); "
-            f"skipped_no_product_ids={skipped_no_ids}."
+            if max_seen > last_run:
+                examined_for_frontier.append(("__discovery__", max_seen))
+
+        last_run = int(self.last_run_time or 0)
+        frontier = compute_frontier(
+            last_run,
+            examined_for_frontier,
+            deferred_for_frontier,
+            list(self._failed_case_update_ms.items()),
         )
-        if selected_flare_ids:
-            self.logger.info(
-                "Loading description updates for open Flare cases only: "
-                + ", ".join(selected_flare_ids)
+        # Cap prepared ids so BaseSyncJob sorted_modified_ids[-1] stays safe.
+        capped_prepared_ids = [
+            (case_id, min(int(ts or 0), frontier)) for case_id, ts in final_prepared_ids
+        ]
+        capped_prepared_ids.sort(key=lambda item: (item[1], item[0]))
+        self.sorted_modified_ids = capped_prepared_ids
+        self._examined_case_update_ms = examined_for_frontier
+        self._deferred_case_update_ms = deferred_for_frontier
+        self._descriptions_deferred = len(deferred_for_frontier)
+        self.current_run_latest_timestamp_ms = frontier
+
+        parts = [f"Updating descriptions on {len(selected_flare_ids)} Flare case(s)."]
+        if deferred_for_frontier:
+            parts.append(
+                f"{len(deferred_for_frontier)} more will be picked up on the next run."
             )
-        else:
-            self.logger.info(
-                "No open Flare cases selected this run "
-                f"(ListCases products={constants.PRODUCT_NAME!r} / field checks)."
+        if skipped_recently_patched_ids:
+            parts.append(
+                f"Skipped {len(skipped_recently_patched_ids)} already updated this cycle."
             )
+        if skipped_closed_ids:
+            parts.append(f"Skipped {len(skipped_closed_ids)} closed case(s).")
+        if skipped_non_flare_ids or skipped_no_ids:
+            parts.append(
+                f"Skipped {len(skipped_non_flare_ids) + len(skipped_no_ids)} non-Flare case(s)."
+            )
+        if not selected_flare_ids and not deferred_for_frontier:
+            parts = ["No open Flare cases selected for a description update."]
+        self.logger.info(" ".join(parts))
         return final_prepared_cases
 
 
 def main() -> None:
-    TestUpdateCaseDescriptionByFields().start()
+    FlareCaseDescriptionJob().start()
 
 
 if __name__ == "__main__":
