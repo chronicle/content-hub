@@ -174,13 +174,13 @@ class KnownHostsPolicy(paramiko.MissingHostKeyPolicy):
 
 def _split_known_hosts_entries(known_hosts_text: str) -> list[tuple[int, str]]:
     """Split single-line comma-separated known_hosts entries."""
-    if "\n" in known_hosts_text or "\r" in known_hosts_text:
+    remaining = known_hosts_text.strip()
+    if "\n" in remaining or "\r" in remaining:
         raise FileOperationError(
             "Invalid Known Hosts: entries must be comma-separated on a single line; "
             "newlines are not supported."
         )
     chunks: list[tuple[int, str]] = []
-    remaining = known_hosts_text.strip()
     while remaining:
         match = KNOWN_HOSTS_KEY_END_COMMA_PATTERN.match(
             remaining
@@ -203,7 +203,8 @@ def parse_known_hosts(known_hosts_text: str) -> list[HostKeyEntry]:
         normalized = re.sub(r"[ \t]+", " ", entry_text)
         tokens = normalized.split(" ")
         if len(tokens) >= 6 and any(
-            token in KNOWN_HOST_KEY_TYPES for token in tokens[3:]
+            tokens[i] in KNOWN_HOST_KEY_TYPES and len(tokens[i + 1]) > 50
+            for i in range(4, len(tokens) - 1)
         ):
             raise FileOperationError(
                 f"Invalid Known Hosts entry {entry_num}: multiple entries must be separated by commas."

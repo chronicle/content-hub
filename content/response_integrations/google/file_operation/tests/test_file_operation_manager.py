@@ -33,6 +33,7 @@ from file_operation.core.FileOperationManager import (
     KnownHostsPolicy,
     UnknownHostKeyError,
     create_file_operation_manager,
+    parse_known_hosts,
 )
 
 
@@ -186,6 +187,16 @@ def test_trailing_comment_with_comma_is_preserved(
 
     assert ssh_client._policy.matching_keys("10.0.0.1") == [sample_rsa_key]
     assert ssh_client._policy.matching_keys("10.0.0.2") == [other_rsa_key]
+
+
+def test_single_entry_with_trailing_newline_and_key_type_in_comment(
+    sample_rsa_key: paramiko.RSAKey,
+) -> None:
+    """Trailing newline and comments mentioning a key type name do not false-positive."""
+    raw = f"10.0.0.1 {_openssh_pubkey(sample_rsa_key)} backup ssh-ed25519 key\n"
+    entries = parse_known_hosts(raw)
+    assert len(entries) == 1
+    assert entries[0].key == sample_rsa_key
 
 
 def test_double_spaces_and_hashed_hostnames_are_supported(
