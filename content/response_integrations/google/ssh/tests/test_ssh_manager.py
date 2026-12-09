@@ -492,6 +492,20 @@ def test_known_hosts_supports_trailing_comment_with_comma(
     assert manager.client._policy.matching_keys("10.0.0.2") == [other_rsa_key]
 
 
+def test_known_hosts_supports_trailing_comment_with_key_type_word(
+    sample_rsa_key: paramiko.RSAKey,
+) -> None:
+    """Trailing comments mentioning a key type name do not false-positive (BUG-8 / KH-18e)."""
+    known_hosts = (
+        f"10.0.0.1 {_openssh_pubkey(sample_rsa_key)} replaced the old ssh-ed25519 key\n"
+    )
+    manager = SshManager("10.0.0.1", "user", "pass", known_hosts=known_hosts)
+    with mock.patch.object(manager.client, "connect"):
+        manager._create_ssh_client()
+
+    assert manager.client._policy.matching_keys("10.0.0.1") == [sample_rsa_key]
+
+
 def test_known_hosts_supports_double_spaces_and_hashed_hostnames(
     sample_rsa_key: paramiko.RSAKey,
 ) -> None:
