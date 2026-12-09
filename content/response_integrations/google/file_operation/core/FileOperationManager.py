@@ -24,13 +24,25 @@
 #              IMPORTS               #
 # =====================================
 from __future__ import annotations
-import os
-import shutil
-import zipfile
-import tarfile
+
+import base64
+import binascii
 import datetime
-import paramiko
+import hmac
+import os
+import re
+import shutil
+import tarfile
 import uuid
+import zipfile
+from typing import TYPE_CHECKING
+
+import paramiko
+from paramiko.hostkeys import HostKeyEntry, HostKeys, InvalidHostKey
+from TIPCommon.extraction import extract_configuration_param
+
+if TYPE_CHECKING:
+    from soar_sdk.SiemplifyAction import SiemplifyAction
 
 
 # =====================================
@@ -42,6 +54,34 @@ TIME_STAMP_FORMAT = "{:%Y%m%d_%H%M%S_%f}"
 SSH_PORT = 22
 ZIP_SSH_COMMAND = "zip -r {0} {1} -i '{2}'"
 TAR_SSH_COMMAND = "find {0} -name '{1}' | tar -P -cf {2} -T -"
+INTEGRATION_IDENTIFIER = "FileOperation"
+
+KNOWN_HOST_KEY_TYPES = (
+    "ssh-ed25519",
+    "ecdsa-sha2-nistp256",
+    "ecdsa-sha2-nistp384",
+    "ecdsa-sha2-nistp521",
+    "ssh-rsa",
+    "ssh-dss",
+    "sk-ssh-ed25519@openssh.com",
+    "sk-ecdsa-sha2-nistp256@openssh.com",
+)
+_KNOWN_KEY_TYPES_REGEX = "|".join(re.escape(k) for k in KNOWN_HOST_KEY_TYPES)
+# Maps OpenSSH known_hosts key types to the corresponding Paramiko negotiation
+# algorithms (OpenSSH 8.8+ disables legacy SHA-1 ssh-rsa and negotiates RSA via
+# rsa-sha2-512 / rsa-sha2-256).
+HOST_KEY_ALGORITHM_MAP: dict[str, tuple[str, ...]] = {
+    "ssh-rsa": ("rsa-sha2-512", "rsa-sha2-256", "ssh-rsa"),
+}
+HASHED_HOST_SALT_LENGTH = 20
+# Split comma-separated entries either immediately after the 3rd field
+# (<hosts> <key_type> <base64_key>, ...) or after a trailing comment when
+# followed by a new '<hosts> <known_key_type> <key>' entry, preserving commas
+# inside OpenSSH host aliases and inside trailing comments.
+KNOWN_HOSTS_KEY_END_COMMA_PATTERN = re.compile(r"^(\S+\s+\S+\s+[^,\s]+),(.*)$")
+KNOWN_HOSTS_COMMENT_COMMA_PATTERN = re.compile(
+    rf"^(\S+\s+\S+\s+\S+\s+.*?),(?=\s*\S+\s+(?:{_KNOWN_KEY_TYPES_REGEX})\s+\S)(.*)$"
+)
 
 
 # =====================================
@@ -55,35 +95,262 @@ class FileOperationError(Exception):
     pass
 
 
+class UnknownHostKeyError(paramiko.SSHException):
+    """Raised when a remote SSH/SFTP server is not in Known Hosts or offers no matching key algorithm."""
+
+
+SSH_KNOWN_HOSTS_ERRORS = (
+    FileOperationError,
+    paramiko.BadHostKeyException,
+    UnknownHostKeyError,
+)
+
+
+def _validate_hashed_hostname(hostname: str, entry_num: int) -> None:
+    """Validate an OpenSSH HMAC-SHA1 hashed hostname (|1|<salt>|<hash>)."""
+    parts = hostname.split("|")
+    if len(parts) != 4 or parts[0] != "" or parts[1] != "1":
+        raise FileOperationError(
+            f"Invalid Known Hosts entry {entry_num}: invalid hashed hostname '{hostname}'."
+        )
+    try:
+        salt = base64.b64decode(parts[2], validate=True)
+        digest = base64.b64decode(parts[3], validate=True)
+    except (binascii.Error, ValueError) as err:
+        raise FileOperationError(
+            f"Invalid Known Hosts entry {entry_num}: invalid base64 in hashed hostname '{hostname}': {err}"
+        ) from err
+    if len(salt) != HASHED_HOST_SALT_LENGTH or len(digest) != HASHED_HOST_SALT_LENGTH:
+        raise FileOperationError(
+            f"Invalid Known Hosts entry {entry_num}: hashed hostname '{hostname}' must have a 20-byte salt and hash."
+        )
+
+
+def _entry_matches_hostname(hostname: str, entry: HostKeyEntry) -> bool:
+    """Return True if an OpenSSH HostKeyEntry matches the target server_hostkey_name."""
+    for entry_host in entry.hostnames:
+        if entry_host == hostname:
+            return True
+        if (
+            entry_host.startswith("|1|")
+            and not hostname.startswith("|1|")
+            and hmac.compare_digest(HostKeys.hash_host(hostname, entry_host), entry_host)
+        ):
+            return True
+    return False
+
+
+class KnownHostsPolicy(paramiko.MissingHostKeyPolicy):
+    """Verify remote SSH/SFTP host keys against all configured Known Hosts entries.
+
+    Supports multiple keys of the same type per host (key rollover) and avoids
+    Paramiko's single-key-type lookup pitfalls with OpenSSH 8.8+ rsa-sha2-* negotiation.
+    """
+
+    def __init__(self, entries: list[HostKeyEntry]) -> None:
+        self._entries = entries
+
+    def matching_keys(self, hostname: str) -> list[paramiko.PKey]:
+        """Return all configured host keys matching the given server_hostkey_name."""
+        return [
+            entry.key
+            for entry in self._entries
+            if entry.key is not None and _entry_matches_hostname(hostname, entry)
+        ]
+
+    def missing_host_key(
+        self,
+        ssh_client: paramiko.SSHClient,
+        hostname: str,
+        key: paramiko.PKey,
+    ) -> None:
+        expected_keys = self.matching_keys(hostname)
+        if not expected_keys:
+            raise UnknownHostKeyError(f"Server {hostname!r} not found in known_hosts")
+        if any(key == expected_key for expected_key in expected_keys):
+            return
+        raise paramiko.BadHostKeyException(hostname, key, expected_keys[0])
+
+
+def _split_known_hosts_entries(known_hosts_text: str) -> list[tuple[int, str]]:
+    """Split single-line comma-separated known_hosts entries."""
+    if "\n" in known_hosts_text or "\r" in known_hosts_text:
+        raise FileOperationError(
+            "Invalid Known Hosts: entries must be comma-separated on a single line; "
+            "newlines are not supported."
+        )
+    chunks: list[tuple[int, str]] = []
+    remaining = known_hosts_text.strip()
+    while remaining:
+        match = KNOWN_HOSTS_KEY_END_COMMA_PATTERN.match(
+            remaining
+        ) or KNOWN_HOSTS_COMMENT_COMMA_PATTERN.match(remaining)
+        if match:
+            entry_text = match.group(1).strip()
+            if entry_text:
+                chunks.append((len(chunks) + 1, entry_text))
+            remaining = match.group(2).strip()
+        else:
+            chunks.append((len(chunks) + 1, remaining))
+            break
+    return chunks
+
+
+def parse_known_hosts(known_hosts_text: str) -> list[HostKeyEntry]:
+    """Parse comma-separated OpenSSH known_hosts entries into HostKeyEntry objects."""
+    entries: list[HostKeyEntry] = []
+    for entry_num, entry_text in _split_known_hosts_entries(known_hosts_text):
+        normalized = re.sub(r"[ \t]+", " ", entry_text)
+        tokens = normalized.split(" ")
+        if len(tokens) >= 6 and any(
+            token in KNOWN_HOST_KEY_TYPES for token in tokens[3:]
+        ):
+            raise FileOperationError(
+                f"Invalid Known Hosts entry {entry_num}: multiple entries must be separated by commas."
+            )
+        try:
+            entry = HostKeyEntry.from_line(normalized, entry_num)
+        except (paramiko.SSHException, InvalidHostKey, ValueError) as err:
+            raise FileOperationError(
+                f"Invalid Known Hosts entry {entry_num}: {err}"
+            ) from err
+        if entry is None:
+            raise FileOperationError(
+                f"Invalid Known Hosts entry {entry_num}: unable to parse host key."
+            )
+        for hostname in entry.hostnames:
+            if hostname.startswith("|"):
+                _validate_hashed_hostname(hostname, entry_num)
+        entries.append(entry)
+    return entries
+
+
 class FileOperationManager:
     """
     Responsible for all file operations functionality
     """
 
-    def _get_server_ssh_session(self, server_ip, username, password):
+    def __init__(self, known_hosts: str | None = None) -> None:
+        self.known_hosts = (
+            known_hosts.strip()
+            if isinstance(known_hosts, str) and known_hosts.strip()
+            else None
+        )
+
+    @staticmethod
+    def _server_hostkey_name(server_ip: str, port: int = SSH_PORT) -> str:
+        """Return the OpenSSH known_hosts lookup name for the target server and port."""
+        if port == paramiko.config.SSH_PORT:
+            return server_ip
+        return f"[{server_ip}]:{port}"
+
+    def _configure_host_key_policy(
+        self,
+        ssh_client: paramiko.SSHClient,
+        server_ip: str,
+        port: int = SSH_PORT,
+    ) -> dict[str, list[str]] | None:
+        """Configure SSH host key verification policy before connecting.
+
+        Loads entries from integration-level known_hosts and enforces
+        KnownHostsPolicy when configured; preserves backward-compatible
+        AutoAddPolicy fallback when omitted.
+        """
+        host_keys = ssh_client.get_host_keys()
+        host_keys.clear()
+
+        if self.known_hosts:
+            entries = parse_known_hosts(self.known_hosts)
+            if not entries:
+                raise FileOperationError(
+                    "Invalid Known Hosts: no valid host key entries found."
+                )
+            policy = KnownHostsPolicy(entries)
+            ssh_client.set_missing_host_key_policy(policy)
+
+            matching_keys = policy.matching_keys(
+                self._server_hostkey_name(server_ip, port)
+            )
+            if not matching_keys:
+                return None
+
+            allowed_algorithms: set[str] = set()
+            for key in matching_keys:
+                key_name = key.get_name()
+                allowed_algorithms.update(
+                    HOST_KEY_ALGORITHM_MAP.get(key_name, (key_name,))
+                )
+            disabled_keys = [
+                alg
+                for alg in paramiko.Transport._preferred_keys
+                if alg not in allowed_algorithms
+            ]
+            return {"keys": disabled_keys} if disabled_keys else None
+
+        # Backward-compatible fallback when no known_hosts entries are configured.
+        ssh_client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        return None
+
+    def _get_server_ssh_session(self, server_ip, username, password, port=SSH_PORT):
         """
         Create SSH session to remote server
         :param server_ip: {string}
         :param username: {string}
         :param password: {string}
+        :param port: {int} SSH port (defaults to 22)
         :return: {object} paramiko SSHClient
         """
         ssh_client = paramiko.client.SSHClient()
-        ssh_client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-        ssh_client.connect(server_ip, SSH_PORT, username, password)
+        disabled_algorithms = self._configure_host_key_policy(
+            ssh_client, server_ip, port
+        )
+        connect_kwargs = {
+            "port": port,
+            "username": username,
+            "password": password,
+        }
+        if disabled_algorithms:
+            connect_kwargs["disabled_algorithms"] = disabled_algorithms
+        try:
+            ssh_client.connect(server_ip, **connect_kwargs)
+        except paramiko.SSHException as err:
+            if (
+                disabled_algorithms
+                and "no acceptable host key" in str(err).lower()
+            ):
+                raise UnknownHostKeyError(
+                    f"Host key for server {self._server_hostkey_name(server_ip, port)!r} does not match: "
+                    "server offered no key matching the configured Known Hosts algorithms."
+                ) from err
+            raise
         return ssh_client
 
-    def _get_server_sftp_ssesion(self, server_ip, username, password):
+    def _get_server_sftp_ssesion(self, server_ip, username, password, port=SSH_PORT):
         """
-        Create SSH ssesion to remote server
+        Create SSH ssesion to remote server using the configured host key policy.
         :param server_ip: {string} server address
         :param username: {string}
         :param password: {string}
+        :param port: {int} SSH port (defaults to 22)
         :return: {object} sftp client object (paramiko data model)
         """
-        transport = paramiko.Transport(server_ip, SSH_PORT)
-        transport.connect(username=username, password=password)
-        return paramiko.SFTPClient.from_transport(transport)
+        ssh_client = self._get_server_ssh_session(server_ip, username, password, port)
+        try:
+            sftp_client = ssh_client.open_sftp()
+        except Exception:
+            ssh_client.close()
+            raise
+
+        original_close = sftp_client.close
+
+        def _close_with_ssh() -> None:
+            try:
+                original_close()
+            finally:
+                ssh_client.close()
+
+        sftp_client.close = _close_with_ssh
+        return sftp_client
 
     def _join_unix_path(self, path, file_name):
         # Remove redundant '/' if necessary
@@ -338,5 +605,21 @@ class FileOperationManager:
         :return:
         """
         sftp_client = self._get_server_sftp_ssesion(server_ip, username, password)
-        file_content = sftp_client.open(remote_file_path, mode="rb")
-        return file_content.read()
+        try:
+            with sftp_client.open(remote_file_path, mode="rb") as file_content:
+                return file_content.read()
+        finally:
+            sftp_client.close()
+
+
+def create_file_operation_manager(
+    siemplify: SiemplifyAction,
+) -> FileOperationManager:
+    """Build a FileOperationManager with integration-level Known Hosts configuration."""
+    known_hosts = extract_configuration_param(
+        siemplify,
+        provider_name=INTEGRATION_IDENTIFIER,
+        param_name="Known Hosts",
+        default_value="",
+    )
+    return FileOperationManager(known_hosts=known_hosts)
