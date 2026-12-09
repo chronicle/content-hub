@@ -41,8 +41,8 @@ from ..core.mapping import (
     collect_label_tags,
     is_graphql_alert_id,
     pending_case_tags,
-    stale_vega_ai_verdict_tags,
-    vega_ai_verdict_tag,
+    stale_vega_verdict_tags,
+    vega_verdict_tag,
 )
 from ..core.severity_sync import (
     case_priority_sync_direction,
@@ -737,7 +737,7 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
         incident: SingleJson,
         alert_records: list[SingleJson] | None = None,
     ) -> None:
-        """Create/assign SecOps case tags from Vega incident + alert labels + AI verdict."""
+        """Create/assign SecOps case tags from Vega incident + alert labels + verdict."""
         if alert_records is None:
             alert_records = self._fetch_alert_records(self._signal_ids_for_case(job_case, incident))
         existing = self._case_tag_names(job_case)
@@ -745,15 +745,15 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
         # Keep the integration tag so SyncAlerts still finds the case next run.
         if constants.SYNC_ALERTS_TAG not in {name.casefold() for name in wanted}:
             wanted = [constants.SYNC_ALERTS_TAG, *wanted]
-        ai_tag = vega_ai_verdict_tag(incident)
-        if ai_tag:
-            wanted = [*wanted, ai_tag]
+        verdict_tag = vega_verdict_tag(incident)
+        if verdict_tag:
+            wanted = [*wanted, verdict_tag]
         pending = pending_case_tags(wanted, existing)
         case_id = int(job_case.case_detail.id_)
-        for tag in stale_vega_ai_verdict_tags(existing, ai_tag):
+        for tag in stale_vega_verdict_tags(existing, verdict_tag):
             try:
                 remove_case_tag(chronicle_soar=self.soar_job, case_id=case_id, tag=tag)
-                self.logger.info(f"Removed stale AI verdict tag on case {case_id}: {tag}.")
+                self.logger.info(f"Removed stale Vega verdict tag on case {case_id}: {tag}.")
             except Exception as exc:
                 self.logger.warn(f"Unable to remove tag {tag!r} on case {case_id}: {exc}")
         if not pending:

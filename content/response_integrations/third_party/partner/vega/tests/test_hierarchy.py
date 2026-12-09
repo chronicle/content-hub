@@ -31,10 +31,10 @@ from core.mapping import (
     related_incident_ref,
     set_soar_meta,
     soar_meta,
-    stale_vega_ai_verdict_tags,
+    stale_vega_verdict_tags,
     stub_to_alert,
     tags_from_events,
-    vega_ai_verdict_tag,
+    vega_verdict_tag,
 )
 from core.sync_targets import extract_sync_targets
 
@@ -309,14 +309,14 @@ def test_pending_case_tags_skips_existing_and_duplicates() -> None:
     ) == ["malware", "c2"]
 
 
-def test_vega_ai_verdict_tag_replace() -> None:
-    assert vega_ai_verdict_tag({"verdict": "MALICIOUS"}) == "Vega AI: MALICIOUS"
-    assert vega_ai_verdict_tag({}) == ""
-    assert stale_vega_ai_verdict_tags(
-        ["Vega", "Vega AI: SUSPICIOUS", "malware"],
-        "Vega AI: MALICIOUS",
-    ) == ["Vega AI: SUSPICIOUS"]
-    assert stale_vega_ai_verdict_tags(["Vega AI: MALICIOUS"], "Vega AI: MALICIOUS") == []
+def test_vega_verdict_tag_replace() -> None:
+    assert vega_verdict_tag({"verdict": "MALICIOUS"}) == "Vega Verdict: MALICIOUS"
+    assert vega_verdict_tag({}) == ""
+    assert stale_vega_verdict_tags(
+        ["Vega", "Vega Verdict: SUSPICIOUS", "malware"],
+        "Vega Verdict: MALICIOUS",
+    ) == ["Vega Verdict: SUSPICIOUS"]
+    assert stale_vega_verdict_tags(["Vega Verdict: MALICIOUS"], "Vega Verdict: MALICIOUS") == []
 
 
 def test_related_incident_ref() -> None:

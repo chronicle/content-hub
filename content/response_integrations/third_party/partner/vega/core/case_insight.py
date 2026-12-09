@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import json
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -33,7 +34,7 @@ def _display_or_na(value: Any) -> str:
     return _insight_value(value)
 
 
-def _ai_verdict_text(record: SingleJson) -> str:
+def _verdict_text(record: SingleJson) -> str:
     verdict = str(record.get("verdict") or "").strip()
     reasoning = str(record.get("verdictReasoning") or "").strip()
     if verdict and reasoning:
@@ -204,12 +205,14 @@ def build_incident_insight(
 
     incident_id = str(record.get("vegaUniqueIncidentId") or record.get("id") or record.get("incidentId") or "").strip()
     link = str(record.get("link") or record.get("href") or "").strip()
-    # shortcut: Vega API exposes one verdict; map it as AI Verdict until analyst verdict exists
-    ai_verdict = _ai_verdict_text(record)
+    # shortcut: Vega API exposes one verdict field; no separate analyst verdict yet
+    verdict = _verdict_text(record)
 
+    created = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
     body_parts: list[str] = [
+        f"<strong>Insight Created: </strong>{created}<br/>",
         f"<strong>Vega Incident ID: </strong>{_display_or_na(incident_id)}<br/>",
-        f"<strong>Vega Verdict: </strong>{_display_or_na(ai_verdict)}<br/>",
+        f"<strong>Vega Verdict: </strong>{_display_or_na(verdict)}<br/>",
         f"<strong>Vega Investigation Status: </strong>{_display_or_na(record.get('investigationStatus'))}<br/>",
         f"<strong>Vega User Status: </strong>{_display_or_na(record.get('userStatus'))}<br/>",
         f"<strong>Vega Signals: </strong>{html.escape(f'{total} total, {in_case} in case')}<br/>",

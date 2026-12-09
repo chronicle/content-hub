@@ -70,6 +70,7 @@ def test_build_incident_insight_key_value_labels() -> None:
         alert_records=[{"id": "a1", "href": "https://vega.io/alerts/a1"}],
     )
     assert "<strong>Vega Incident ID: </strong>INC-1" in insight
+    assert insight.index("Insight Created: </strong>") < insight.index("Vega Incident ID:")
     assert "<strong>Vega Verdict: </strong>MALICIOUS" in insight
     assert "<strong>Vega Signals: </strong>312 total, 30 in case" in insight
     assert "<ol>" in insight

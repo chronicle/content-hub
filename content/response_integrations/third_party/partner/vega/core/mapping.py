@@ -19,7 +19,7 @@ from .constants import (
     SOAR_ALERT_TYPE_ALERT,
     SOAR_ALERT_TYPE_INCIDENT,
     SOAR_META_KEY,
-    VEGA_AI_VERDICT_TAG_PREFIX,
+    VEGA_VERDICT_TAG_PREFIX,
     VENDOR_NAME,
 )
 
@@ -217,7 +217,7 @@ def incident_grouping_id(incident_id: str, related: bool = False, batch: int | N
 
 def signal_ticket_id(incident_id: str, alert_id: str) -> str:
     """display_id / ticket_id for a signal in an incident case."""
-    return f"{VENDOR_NAME}:incident:{incident_id}:signal:{alert_id}"
+    return f"{VENDOR_NAME}:incident:{incident_id}:signal:{alert_id}:Test 310"
 
 
 def signal_rule_generator(rank: int, signal_name: str) -> str:
@@ -436,17 +436,17 @@ def pending_case_tags(names: list[str], existing: list[str] | set[str] | None = 
     return pending
 
 
-def vega_ai_verdict_tag(record: SingleJson) -> str:
-    """SecOps case tag ``Vega AI: <verdict>`` from the Vega incident verdict."""
+def vega_verdict_tag(record: SingleJson) -> str:
+    """SecOps case tag ``Vega Verdict: <verdict>`` from the Vega incident verdict."""
     verdict = str((record or {}).get("verdict") or "").strip()
     if not verdict:
         return ""
-    return f"{VEGA_AI_VERDICT_TAG_PREFIX}{verdict}"
+    return f"{VEGA_VERDICT_TAG_PREFIX}{verdict}"
 
 
-def stale_vega_ai_verdict_tags(existing: list[str] | set[str] | None, wanted: str = "") -> list[str]:
-    """Existing ``Vega AI: …`` tags that are not the current wanted tag."""
-    prefix = VEGA_AI_VERDICT_TAG_PREFIX.casefold()
+def stale_vega_verdict_tags(existing: list[str] | set[str] | None, wanted: str = "") -> list[str]:
+    """Existing ``Vega Verdict: …`` tags that are not the current wanted tag."""
+    prefix = VEGA_VERDICT_TAG_PREFIX.casefold()
     wanted_key = str(wanted or "").strip().casefold()
     stale: list[str] = []
     for name in existing or []:

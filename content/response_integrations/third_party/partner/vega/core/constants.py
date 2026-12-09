@@ -58,7 +58,7 @@ SYNC_RESOLVED_STATUS = "RESOLVED"
 SYNC_ALERTS_SCRIPT_NAME: str = f"{INTEGRATION_NAME} - Sync Alerts"
 SYNC_ALERTS_IDENTIFIER: str = "Vega_SyncAlerts"
 SYNC_ALERTS_TAG = "Vega"
-VEGA_AI_VERDICT_TAG_PREFIX = "Vega AI: "
+VEGA_VERDICT_TAG_PREFIX = "Vega Verdict: "
 # Case context: first Sync Alerts touch populated case priority from Vega.
 CASE_PRIORITY_SEEDED_CONTEXT_KEY = "vega_case_priority_seeded"
 CASE_ASSIGNEE_SEEDED_CONTEXT_KEY = "vega_case_assignee_seeded"
