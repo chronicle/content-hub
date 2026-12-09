@@ -70,6 +70,13 @@ class UnknownHostKeyError(paramiko.SSHException):
     """Raised when a remote SSH server is not in Known Hosts or offers no matching key algorithm."""
 
 
+SSH_KNOWN_HOSTS_ERRORS = (
+    SymantecBlueCoatProxySGException,
+    paramiko.BadHostKeyException,
+    UnknownHostKeyError,
+)
+
+
 def _validate_hashed_hostname(hostname: str, entry_num: int) -> None:
     """Validate an OpenSSH HMAC-SHA1 hashed hostname (|1|<salt>|<hash>)."""
     parts = hostname.split("|")

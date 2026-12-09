@@ -21,7 +21,10 @@ from TIPCommon import (
     extract_action_param,
     flat_dict_to_csv,
 )
-from ..core.SymantecBlueCoatProxySGManager import SymantecBlueCoatProxySGManager
+from ..core.SymantecBlueCoatProxySGManager import (
+    SSH_KNOWN_HOSTS_ERRORS,
+    SymantecBlueCoatProxySGManager,
+)
 from ..core.SymantecBlueCoatProxySGExceptions import SymantecBlueCoatProxySGURLError
 from ..core.constants import (
     INTEGRATION_NAME,
@@ -137,6 +140,8 @@ def main():
 
                     successful_entities.append(entity)
 
+            except SSH_KNOWN_HOSTS_ERRORS:
+                raise
             except Exception as e:
                 siemplify.LOGGER.error(
                     f"Failed processing entity: {entity.identifier}: Error is: {e}"

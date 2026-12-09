@@ -17,7 +17,10 @@ from soar_sdk.SiemplifyUtils import output_handler, convert_dict_to_json_result_
 from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
 from soar_sdk.SiemplifyAction import SiemplifyAction
 from TIPCommon import extract_configuration_param
-from ..core.SymantecBlueCoatProxySGManager import SymantecBlueCoatProxySGManager
+from ..core.SymantecBlueCoatProxySGManager import (
+    SSH_KNOWN_HOSTS_ERRORS,
+    SymantecBlueCoatProxySGManager,
+)
 from ..core.constants import (
     INTEGRATION_NAME,
     INTEGRATION_DISPLAY_NAME,
@@ -110,6 +113,8 @@ def main():
                     }
                     not_found_entities.append(entity)
 
+            except SSH_KNOWN_HOSTS_ERRORS:
+                raise
             except Exception as e:
                 siemplify.LOGGER.error(
                     f"Failed processing entity: {entity.identifier}: Error is: {e}"
