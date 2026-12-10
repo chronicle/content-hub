@@ -16,16 +16,22 @@ from __future__ import annotations
 
 import os
 import pathlib
+import shutil
 import stat
 import tarfile
+import tempfile
 import zipfile
 from typing import Any
 
 from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
 from soar_sdk.SiemplifyAction import SiemplifyAction
 from soar_sdk.SiemplifyUtils import output_handler
+from TIPCommon.extraction import extract_action_param
+
+from ..core.AttachmentsManager import extract_zip_with_7z
 
 DEST_DIR = "/opt/siemplify/siemplify_server/Scripting/FileUtilities/Extract"
+ZIP_ENCRYPTED_FLAG = 0x1
 
 
 def validate_destination_path(
@@ -96,20 +102,87 @@ def safe_extract_tar(
             tar.extractall(root)
 
 
+def _get_supported_zip_compressions() -> frozenset[int]:
+    """Return ZIP compression methods supported by the runtime's zipfile module.
+
+    Returns:
+        Set of supported zipfile compression constants.
+    """
+    supported = {zipfile.ZIP_STORED}
+    if zipfile.zlib is not None:
+        supported.add(zipfile.ZIP_DEFLATED)
+    if zipfile.bz2 is not None:
+        supported.add(zipfile.ZIP_BZIP2)
+    if zipfile.lzma is not None:
+        supported.add(zipfile.ZIP_LZMA)
+
+    return frozenset(supported)
+
+
+def _reject_extracted_links(output_dir: pathlib.Path) -> None:
+    """Reject any symbolic links created inside output_dir.
+
+    Args:
+        output_dir: Directory where archive members were extracted.
+
+    Raises:
+        ValueError: If any extracted entry is a symbolic link.
+    """
+    for dirpath, dirnames, filenames in os.walk(output_dir):
+        for name in dirnames + filenames:
+            if os.path.islink(os.path.join(dirpath, name)):
+                raise ValueError(f"Archive links are not allowed: '{name}'")
+
+
+def _extract_zip_via_7z_staged(
+    archive_path: str | pathlib.Path,
+    root: pathlib.Path,
+    password: str | None,
+) -> None:
+    """Extract a ZIP archive with 7z into a staging directory before moving it to root.
+
+    Args:
+        archive_path: Path to the ZIP archive.
+        root: Canonical target extraction directory.
+        password: Password of the archive, if it is encrypted.
+
+    Raises:
+        ValueError: If any extracted entry is a symbolic link.
+        RuntimeError: If 7z extraction fails.
+    """
+    stage_parent = root.parent if os.access(root.parent, os.W_OK) else None
+    with tempfile.TemporaryDirectory(dir=stage_parent, prefix=".extract_") as temp_dir:
+        stage_dir = pathlib.Path(temp_dir)
+        extract_zip_with_7z(str(archive_path), str(stage_dir), password)
+        _reject_extracted_links(stage_dir)
+        root.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(stage_dir, root, dirs_exist_ok=True, copy_function=shutil.move)
+
+
 def safe_extract_zip(
     archive_path: str | pathlib.Path,
     output_dir: str | pathlib.Path,
+    password: str | None = None,
 ) -> None:
     """Safely extracts a ZIP archive after validating all members.
+
+    Falls back to the 7z CLI binary if the zipfile module does not support the
+    compression or encryption of the archive, for example WinZip AES or LZMA
+    when the runtime lacks the lzma module.
 
     Args:
         archive_path: Path to the ZIP archive.
         output_dir: Target directory for extraction.
+        password: Password of the archive, if it is encrypted.
 
     Raises:
         ValueError: If any member escapes destination or contains links.
+        RuntimeError: If the archive cannot be extracted, for example because
+            of a wrong or missing password.
     """
     root = pathlib.Path(output_dir).resolve()
+    supported_compressions = _get_supported_zip_compressions()
+    use_7z_fallback = False
 
     with zipfile.ZipFile(archive_path, "r") as zf:
         for member in zf.infolist():
@@ -118,12 +191,26 @@ def safe_extract_zip(
 
             validate_destination_path(member.filename, root)
 
-        zf.extractall(root)
+            if not member.is_dir() and (member.flag_bits & ZIP_ENCRYPTED_FLAG) and not password:
+                raise RuntimeError(f"File {member.filename!r} is encrypted, password required for extraction")
+
+            if not member.is_dir() and member.compress_type not in supported_compressions:
+                use_7z_fallback = True
+
+        if not use_7z_fallback:
+            try:
+                zf.extractall(root, pwd=password.encode() if password else None)
+            except NotImplementedError:
+                use_7z_fallback = True
+
+    if use_7z_fallback:
+        _extract_zip_via_7z_staged(archive_path, root, password)
 
 
 def safe_unpack_archive(
     archive_path: str | pathlib.Path,
     output_dir: str | pathlib.Path,
+    password: str | None = None,
 ) -> None:
     """Extract an archive file safely by inspecting and validating all members.
 
@@ -132,14 +219,17 @@ def safe_unpack_archive(
     Args:
         archive_path: Path to the archive file.
         output_dir: Destination directory.
+        password: Password of the archive. Used for ZIP archives only.
 
     Raises:
         ValueError: If format is unsupported or malicious members are detected.
+        RuntimeError: If a ZIP archive cannot be extracted, for example
+            because of a wrong or missing password.
     """
     if tarfile.is_tarfile(archive_path):
         safe_extract_tar(archive_path, output_dir)
     elif zipfile.is_zipfile(archive_path):
-        safe_extract_zip(archive_path, output_dir)
+        safe_extract_zip(archive_path, output_dir, password)
     else:
         raise ValueError(f"Unsupported or invalid archive format: '{archive_path}'")
 
@@ -178,6 +268,15 @@ def main() -> None:
     archives = [
         archive.strip() for archive in raw_archives.split(",") if archive.strip()
     ]
+    password = extract_action_param(
+        siemplify,
+        param_name="Archive Password",
+        default_value=None,
+        input_type=str,
+        is_mandatory=False,
+        print_value=False,
+        remove_whitespaces=False,
+    )
 
     dest_root = pathlib.Path(DEST_DIR).resolve()
     status = EXECUTION_STATE_COMPLETED
@@ -217,7 +316,7 @@ def main() -> None:
                     )
                     failed_files.append(archive)
                     continue
-            safe_unpack_archive(archive, output_dir)
+            safe_unpack_archive(archive, output_dir, password)
             files = path_to_dict(output_dir)
             files_w_path = [
                 os.path.join(output_dir, f)

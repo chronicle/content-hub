@@ -13,29 +13,31 @@
 # limitations under the License.
 
 from __future__ import annotations
-from soar_sdk.SiemplifyUtils import output_handler
+
+from soar_sdk.ScriptResult import EXECUTION_STATE_FAILED
 from soar_sdk.SiemplifyAction import SiemplifyAction
-from ..core.SalesforceManager import SalesforceManager
+from soar_sdk.SiemplifyUtils import output_handler
+
+from ..core.utils import create_salesforce_manager
 
 
 @output_handler
-def main():
+def main() -> None:
     siemplify = SiemplifyAction()
-    configurations = siemplify.get_configuration("Salesforce")
-    server_addr = configurations["Api Root"]
-    username = configurations["Username"]
-    password = configurations["Password"]
-    token = configurations["Token"]
-    verify_ssl = configurations.get("Verify SSL", "False").lower() == "true"
 
-    salesforce_manager = SalesforceManager(
-        username, password, token, server_addr=server_addr, verify_ssl=verify_ssl
-    )
-
-    salesforce_manager.test_connectivity()
+    try:
+        salesforce_manager = create_salesforce_manager(siemplify)
+        salesforce_manager.test_connectivity()
+    except Exception as err:
+        siemplify.LOGGER.exception(err)
+        siemplify.end(
+            f"Failed to connect to the Salesforce server! Error is {err}",
+            "false",
+            EXECUTION_STATE_FAILED,
+        )
+        return
 
     output_message = "Successfully connected."
-
     siemplify.end(output_message, "true")
 
 
