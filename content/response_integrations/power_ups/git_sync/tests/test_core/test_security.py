@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import base64
+from collections.abc import Callable
 import hashlib
 from unittest import mock
 
@@ -93,7 +94,7 @@ def test_ssh_connection_accepts_matching_md5_fingerprint(
 def test_ssh_connection_rejects_mismatched_fingerprint(
     sample_rsa_key: paramiko.RSAKey,
     other_rsa_key: paramiko.RSAKey,
-    fingerprint_fn: object,
+    fingerprint_fn: Callable[[paramiko.PKey], str],
 ) -> None:
     """AlwaysVerifyPolicy raises SSHException when the fingerprint does not match."""
     logger = mock.MagicMock()
