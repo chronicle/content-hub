@@ -657,14 +657,11 @@ class SiemplifyParamikoSSHVendor:
 
         # Handle host key verification based on whether git_server_fingerprint is provided
         if self.git_server_fingerprint:
-            client.get_host_keys().clear() # FORCE unknown host behavior
+            client.get_host_keys().clear()  # FORCE unknown host behavior
             client.set_missing_host_key_policy(AlwaysVerifyPolicy(self))
-
         else:
-            self.siemplify_logger.warn("No fingerprint provided - using insecure mode")
-
-            # Legacy mode: keep existing insecure behavior
-            client.set_missing_host_key_policy(paramiko.client.AutoAddPolicy())
+            client.load_system_host_keys()
+            client.set_missing_host_key_policy(paramiko.client.RejectPolicy())
 
         client.connect(**connection_kwargs)
         channel = client.get_transport().open_session()
@@ -672,7 +669,7 @@ class SiemplifyParamikoSSHVendor:
         if protocol_version is None or protocol_version == 2:
             channel.set_environment_variable(name="GIT_PROTOCOL", value="version=2")
 
-        self.siemplify_logger.error(f"Successfully connected to {host}")
+        self.siemplify_logger.info(f"Successfully connected to {host}")
 
         channel.exec_command(command)
 
