@@ -34,6 +34,13 @@ from soar_sdk.SiemplifyUtils import output_handler
 from ..core import EmailParserRouting, EmailUtilitiesManager
 from ..core.IpLocation import DbIpCity
 
+FROM_HEADER_MISSING_REASON = 'The "From" header is missing from the provided headers'
+FROM_DOMAIN_NOT_FOUND_REASON = 'No domain could be extracted from the "From" header'
+DOMAIN_CHECKS_SKIPPED_MESSAGE = (
+    "{reason}, so the domain based checks (SPF, DMARC, MX and DNSSEC) were skipped. "
+    "The relay, DKIM and ARC analysis was still performed."
+)
+
 
 def ip_in_subnetwork(ip_address, subnetwork):
     """Returns True if the given IP address belongs to the
@@ -153,6 +160,9 @@ def getAuthVal(a, data, rex=r"(\w+)\b"):
 
 
 def return_domain(email):
+    if not email or not isinstance(email, str):
+        return None
+
     f_domain = re.search("<(.*?)>", email)
 
     if f_domain:
@@ -337,10 +347,13 @@ def buildResult(header, siemplify):
         "Date": coalesce(header, "date"),
     }
     result["FromDomain"] = return_domain(result["From"])
+    has_from_domain = result["FromDomain"] is not None
 
-    ext = tldextract.extract(result["FromDomain"])
-
-    result["FromParentDomain"] = f"{ext.domain}.{ext.suffix}"
+    if has_from_domain:
+        ext = tldextract.extract(result["FromDomain"])
+        result["FromParentDomain"] = f"{ext.domain}.{ext.suffix}"
+    else:
+        result["FromParentDomain"] = None
     result["MFromDomain"] = return_domain(coalesce(header, "return-path", "from"))
     try:
         dmarc_sig = coalesce(header, "authentication-results")
@@ -357,10 +370,13 @@ def buildResult(header, siemplify):
             result["SPFDomain"] = res.group(1)
     except Exception:
         pass
-    domain_check = checkdmarc.check_domains(
-        [result["FromDomain"]],
-        include_tag_descriptions=True,
-    )
+    if has_from_domain:
+        domain_check = checkdmarc.check_domains(
+            [result["FromDomain"]],
+            include_tag_descriptions=True,
+        )
+    else:
+        domain_check = {}
     result["SPF"] = domain_check.get("spf")
     result["DMARC"] = domain_check.get("dmarc")
     result["MX"] = domain_check.get("mx")
@@ -411,6 +427,11 @@ def buildResult(header, siemplify):
     except Exception:
         pass
 
+    if not has_from_domain:
+        result["SPF"] = {"Auth": False}
+        result["StrongSPF"] = False
+        return result
+
     try:
         result["SPF"]["Auth"] = ip_check(result["SourceServerIP"], result["FromDomain"])
     except Exception:
@@ -443,6 +464,11 @@ def main(siemplify):
     h = json.loads(headers_json)
 
     headers_res = buildResult(h, siemplify)
+    if headers_res["FromDomain"] is None:
+        reason = FROM_HEADER_MISSING_REASON
+        if headers_res["From"]:
+            reason = FROM_DOMAIN_NOT_FOUND_REASON
+        output_message = DOMAIN_CHECKS_SKIPPED_MESSAGE.format(reason=reason)
     # print(json.dumps(headers_res, indent=4, sort_keys=True, default=str))
     siemplify.result.add_result_json(headers_res)
     siemplify.result.add_json("Headers", headers_res)
