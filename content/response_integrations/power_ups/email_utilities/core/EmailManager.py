@@ -55,7 +55,7 @@ from TIPCommon.rest.soar_api import add_attachment_to_case_wall, create_entity
 from tld import get_fld
 from urlextract import URLExtract
 
-from . import EmailParserRouting, OleId
+from . import EmailParserDecode, EmailParserRouting, OleId
 from .EmailUtilitiesManager import (
     extract_valid_ips_from_body,
     fix_malformed_eml_content,
@@ -1372,7 +1372,7 @@ class EMLParser:
                     )
 
                 try:
-                    data = payload[0].as_bytes()
+                    data = EmailParserDecode.as_bytes_without_refolding(payload[0])
                 except UnicodeEncodeError:
                     data = payload[0].as_bytes(policy=email.policy.compat32)
 
