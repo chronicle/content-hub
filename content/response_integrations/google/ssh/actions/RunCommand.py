@@ -13,26 +13,29 @@
 # limitations under the License.
 
 from __future__ import annotations
-from soar_sdk.SiemplifyUtils import output_handler
+
+from soar_sdk.ScriptResult import EXECUTION_STATE_FAILED
 from soar_sdk.SiemplifyAction import SiemplifyAction
-from ..core.SshManager import SshManager
+from soar_sdk.SiemplifyUtils import output_handler
+
+from ..core.SshManager import SSH_KNOWN_HOSTS_ERRORS, create_ssh_manager
 
 
 @output_handler
 def main():
     siemplify = SiemplifyAction()
-    server = siemplify.parameters.get("Remote Server")
-    username = siemplify.parameters.get("Remote Username")
-    password = siemplify.parameters.get("Remote Password")
-    port = (
-        int(siemplify.parameters.get("Remote Port"))
-        if siemplify.parameters.get("Remote Port")
-        else 22
-    )
-    ssh_wrapper = SshManager(server, username, password, port)
+    ssh_wrapper = create_ssh_manager(siemplify)
 
     command = siemplify.parameters["Command"]
-    status_code, output, error = ssh_wrapper.run_command(command)
+    try:
+        status_code, output, error = ssh_wrapper.run_command(command)
+    except SSH_KNOWN_HOSTS_ERRORS as err:
+        siemplify.end(
+            f'Error executing action "Run Command". Reason: {err}',
+            "False",
+            EXECUTION_STATE_FAILED,
+        )
+        return
     json_results = {}
     if status_code == 0:
         results = "True"
