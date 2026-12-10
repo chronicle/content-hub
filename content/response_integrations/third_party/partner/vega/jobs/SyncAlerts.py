@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import time
 from typing import TYPE_CHECKING, Any
@@ -39,8 +40,8 @@ from ..core.comment_sync import (
     iter_case_comments_to_vega,
     iter_vega_comments_to_case,
 )
+from ..core.label_sync import next_baseline, parse_baseline, plan_label_sync
 from ..core.mapping import (
-    collect_label_tags,
     incident_alert_stubs,
     is_graphql_alert_id,
     pending_case_tags,
@@ -147,6 +148,9 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
         self._insight_ms_by_case: dict[str, int] = {}
         self._top_signal_records: list[SingleJson] = []
         self._vega_close_reason_mapping: dict[str, str] | None = None
+        # Label sync: org labels (casefold name → id) and the "Google SecOps" category id, loaded on first need.
+        self._vega_label_ids: dict[str, str] | None = None
+        self._label_category_id: str | None = None
         self._deadline: float | None = None
 
     def _init_api_clients(self) -> None:
@@ -223,6 +227,8 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
         self._case_overview_cache = {}
         self._insight_ms_by_case = {}
         self._top_signal_records = []
+        self._vega_label_ids = None
+        self._label_category_id = None
 
     def _time_up(self) -> bool:
         return self._deadline is not None and time.monotonic() >= self._deadline
@@ -324,6 +330,8 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
                 if incident:
                     self._case_vega_cache[case_id] = {"incident": incident, "incident_id": candidate}
                     break
+            else:
+                self._case_vega_cache[case_id] = {"incident": {}, "incident_id": ""}
         self.logger.info(f"Preloaded Vega data for {len(cases)} case(s): {len(incident_ids)} incident id(s).")
         self._preload_top_signal_hrefs(cases)
 
@@ -403,6 +411,7 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
                     from_timestamp=self.last_run_time,
                 )
                 self.map_product_data_to_case(job_case=job_case)
+                self.sync_labels(job_case)
                 self.sync_comments(job_case)
                 self.sync_severity(job_case)
                 self.sync_assignee(job_case)
@@ -679,7 +688,7 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
             total_signals = signals_in_case
         self._sync_case_description(job_case, incident)
         self._sync_case_insight(job_case, incident, signals_in_case, total_signals)
-        self._sync_vega_label_tags(job_case, incident)
+        self._sync_vega_tags(job_case, incident)
 
     def _case_tag_names(self, job_case: JobCase) -> list[str]:
         names: list[str] = []
@@ -692,13 +701,11 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
                 names.append(name)
         return names
 
-    def _sync_vega_label_tags(self, job_case: JobCase, incident: SingleJson) -> None:
-        """Create/assign SecOps case tags from Vega incident labels + verdict (never alert labels)."""
+    def _sync_vega_tags(self, job_case: JobCase, incident: SingleJson) -> None:
+        """Keep the "Vega" tag and the current "Vega Verdict:" tag; labels sync in ``sync_labels``."""
         existing = self._case_tag_names(job_case)
-        wanted = collect_label_tags(incident)
         # Keep the integration tag so SyncAlerts still finds the case next run.
-        if constants.SYNC_ALERTS_TAG not in {name.casefold() for name in wanted}:
-            wanted = [constants.SYNC_ALERTS_TAG, *wanted]
+        wanted = [constants.SYNC_ALERTS_TAG]
         verdict_tag = vega_verdict_tag(incident)
         if verdict_tag:
             wanted = [*wanted, verdict_tag]
@@ -711,13 +718,12 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
             except Exception as exc:
                 self.logger.warn(f"Unable to remove tag {tag!r} on case {case_id}: {exc}")
         if not pending:
-            self.logger.info(f"No new Vega label tags for case {job_case.case_detail.id_}.")
             return
         try:
             add_tags_to_case_in_bulk(self.soar_job, [case_id], pending)
-            self.logger.info(f"Added {len(pending)} Vega label tag(s) on case {case_id}: {', '.join(pending)}.")
+            self.logger.info(f"Added Vega tag(s) on case {case_id}: {', '.join(pending)}.")
         except Exception as exc:
-            self.logger.warn(f"Unable to add Vega label tags on case {case_id}: {exc}")
+            self.logger.warn(f"Unable to add Vega tags on case {case_id}: {exc}")
 
     def _update_case_description(self, case_id: int, description: str) -> None:
         change_case_description(self.soar_job, case_id, description)
@@ -831,13 +837,134 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
     def _is_status_sync_enabled(self) -> bool:
         return bool(getattr(self.params, constants.STATUS_BIDIRECTIONAL_PARAM_ATTR, True))
 
+    def _is_labels_sync_enabled(self) -> bool:
+        return bool(getattr(self.params, constants.LABELS_BIDIRECTIONAL_PARAM_ATTR, True))
+
+    def sync_labels(self, job_case: JobCase) -> None:
+        """Case tags ↔ Vega incident labels; removals are found against the last synced set."""
+        if not self.manager or not self._is_labels_sync_enabled() or job_case.case_detail.is_closed:
+            return
+        if not is_incident_case_for_priority(str(job_case.case_detail.name or "")):
+            return
+        incident, incident_id = self._resolve_case_incident(job_case)
+        graphql_id = str((incident or {}).get("id") or incident_id).strip()
+        if not incident or not graphql_id:
+            return
+        case_id = int(job_case.case_detail.id_)
+        vega_ids: dict[str, str] = {}
+        vega_names: list[str] = []
+        for item in incident.get("labels") or []:
+            name = str((item or {}).get("name") or "").strip() if isinstance(item, dict) else ""
+            if name:
+                vega_names.append(name)
+                vega_ids.setdefault(name.casefold(), str(item.get("id") or ""))
+        previous = parse_baseline(
+            self.soar_job.get_context_property(
+                context_type=1,
+                identifier=str(case_id),
+                property_key=constants.CASE_LABELS_SYNCED_CONTEXT_KEY,
+            )
+        )
+        plan = plan_label_sync(vega_names, self._case_tag_names(job_case), previous)
+        failed: list[str] = []
+
+        if plan.add_to_secops:
+            try:
+                add_tags_to_case_in_bulk(self.soar_job, [case_id], plan.add_to_secops)
+                self.logger.info(f"Vega labels → case {case_id} tags: {', '.join(plan.add_to_secops)}.")
+            except Exception as exc:
+                self.logger.warn(f"Unable to add Vega label tags on case {case_id}: {exc}")
+                failed.extend(plan.add_to_secops)
+        for tag in plan.remove_from_secops:
+            try:
+                remove_case_tag(chronicle_soar=self.soar_job, case_id=case_id, tag=tag)
+                self.logger.info(f"Removed tag {tag!r} on case {case_id} (label removed in Vega).")
+            except Exception as exc:
+                self.logger.warn(f"Unable to remove tag {tag!r} on case {case_id}: {exc}")
+                failed.append(tag)
+        if plan.add_to_vega:
+            failed.extend(self._attach_vega_labels(graphql_id, plan.add_to_vega))
+        label_ids = [vega_ids[name.casefold()] for name in plan.remove_from_vega if vega_ids.get(name.casefold())]
+        if label_ids:
+            try:
+                self.manager.modify_incident_labels(graphql_id, label_ids, "REMOVE")
+                self.logger.info(
+                    f"Removed Vega label(s) on incident {graphql_id} (tag removed in SecOps): "
+                    f"{', '.join(plan.remove_from_vega)}."
+                )
+            except Exception as exc:
+                self.logger.warn(f"Unable to remove Vega labels on incident {graphql_id}: {exc}")
+                failed.extend(plan.remove_from_vega)
+
+        baseline = next_baseline(plan, previous, failed)
+        if previous is not None and {n.casefold() for n in baseline} == {n.casefold() for n in previous}:
+            return
+        try:
+            self.soar_job.set_context_property(
+                context_type=1,
+                identifier=str(case_id),
+                property_key=constants.CASE_LABELS_SYNCED_CONTEXT_KEY,
+                property_value=json.dumps(baseline),
+            )
+        except Exception as exc:
+            self.logger.warn(f"Unable to store synced labels on case {case_id}: {exc}")
+
+    def _attach_vega_labels(self, graphql_id: str, names: list[str]) -> list[str]:
+        """Attach labels by name (creating missing ones); returns the names that failed."""
+        failed: list[str] = []
+        label_ids: list[str] = []
+        for name in names:
+            try:
+                label_ids.append(self._vega_label_id(name))
+            except Exception as exc:
+                self.logger.warn(f"Unable to find or create Vega label {name!r}: {exc}")
+                failed.append(name)
+        if not label_ids:
+            return failed
+        try:
+            self.manager.modify_incident_labels(graphql_id, label_ids, "ATTACH")
+            self.logger.info(f"Case tags → Vega incident {graphql_id} labels: {', '.join(names)}.")
+        except Exception as exc:
+            self.logger.warn(f"Unable to attach Vega labels on incident {graphql_id}: {exc}")
+            return list(names)
+        return failed
+
+    def _vega_label_id(self, name: str) -> str:
+        """Org label id by name (case-insensitive); creates it in the "Google SecOps" category if missing."""
+        if self._vega_label_ids is None:
+            self._vega_label_ids = {
+                str(row.get("name") or "").strip().casefold(): str(row.get("id") or "")
+                for row in self.manager.list_labels()
+            }
+        key = name.casefold()
+        if not self._vega_label_ids.get(key):
+            created = self.manager.create_label(name, constants.LABEL_SYNC_COLOR, self._label_sync_category_id())
+            if not created.get("id"):
+                raise VegaValidationException(f"createLabelPublic returned no id for {name!r}.")
+            self._vega_label_ids[key] = str(created["id"])
+            self.logger.info(f"Created Vega label {name!r} in category {constants.LABEL_SYNC_CATEGORY_NAME!r}.")
+        return self._vega_label_ids[key]
+
+    def _label_sync_category_id(self) -> str:
+        if self._label_category_id is None:
+            wanted = constants.LABEL_SYNC_CATEGORY_NAME.casefold()
+            row = next(
+                (r for r in self.manager.list_label_categories() if str(r.get("name") or "").strip().casefold() == wanted),
+                None,
+            ) or self.manager.create_label_category(constants.LABEL_SYNC_CATEGORY_NAME)
+            if not row.get("id"):
+                raise VegaValidationException("createLabelCategoryPublic returned no id.")
+            self._label_category_id = str(row["id"])
+        return self._label_category_id
+
     def _resolve_case_incident(self, job_case: JobCase) -> tuple[SingleJson, str]:
         """Return (incident, incident_id) from cache or a targeted fetch."""
-        cached = self._case_vega_cache.get(str(job_case.case_detail.id_)) or {}
-        incident: SingleJson = cached.get("incident") or {}
-        incident_id = str(cached.get("incident_id") or "")
-        if incident:
-            if not incident_id:
+        case_id = str(job_case.case_detail.id_)
+        if case_id in self._case_vega_cache:
+            cached = self._case_vega_cache[case_id] or {}
+            incident: SingleJson = cached.get("incident") or {}
+            incident_id = str(cached.get("incident_id") or "")
+            if incident and not incident_id:
                 incident_id = str(
                     incident.get("id")
                     or incident.get("vegaUniqueIncidentId")
@@ -852,13 +979,15 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
             try:
                 fetched = self.manager.get_incidents_by_ids(incident_ids)
             except Exception as exc:
-                self.logger.warn(f"Unable to fetch Vega incident for case {job_case.case_detail.id_}: {exc}")
+                self.logger.warn(f"Unable to fetch Vega incident for case {case_id}: {exc}")
                 fetched = {}
             for candidate in incident_ids:
                 incident = fetched.get(str(candidate)) or {}
                 if incident:
                     self._store_incident(incident)
+                    self._case_vega_cache[case_id] = {"incident": incident, "incident_id": str(candidate)}
                     return incident, str(candidate)
+        self._case_vega_cache[case_id] = {"incident": {}, "incident_id": ""}
         return {}, ""
 
     def _is_case_comments_seeded(self, case_id: int | str) -> bool:

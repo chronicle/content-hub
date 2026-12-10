@@ -23,6 +23,8 @@ from .alert_events_parse import (
 from .constants import (
     ALERT_EVENTS_ID_BATCH,
     ALERT_EVENTS_PAGE_SIZE,
+    CREATE_LABEL_CATEGORY_MUTATION,
+    CREATE_LABEL_MUTATION,
     DEFAULT_HTTP_TIMEOUT,
     GET_ALERT_EVENTS_QUERY,
     GET_ALERT_LINKS_QUERY,
@@ -31,8 +33,12 @@ from .constants import (
     GET_INCIDENTS_QUERY,
     GRAPHQL_PAGE_SIZE,
     INCIDENT_ID_LOOKUP_BATCH,
+    INCIDENT_ID_LOOKUP_FROM,
+    LIST_LABEL_CATEGORIES_QUERY,
+    LIST_LABELS_QUERY,
     LOGIN_PATH,
     MAX_EVENTS_PER_ALERT,
+    MODIFY_OBJECT_LABELS_MUTATION,
     MSG_BAD_REQUEST,
     MSG_FORBIDDEN,
     MSG_INVALID_ACCESS_KEY,
@@ -1020,7 +1026,8 @@ class VegaManager:
 
         def _fetch(var_key: str, batch: list[str]) -> list[SingleJson]:
             try:
-                return self.get_incidents({var_key: batch}, max_records=len(batch)) or []
+                variables = {var_key: batch, "from": INCIDENT_ID_LOOKUP_FROM}
+                return self.get_incidents(variables, max_records=len(batch)) or []
             except VegaBadRequestException as exc:
                 self._log(
                     "warn",
@@ -1089,6 +1096,39 @@ class VegaManager:
         if errors:
             message = errors[0].get("message") if isinstance(errors[0], dict) else str(errors[0])
             raise VegaException(message or "updateIncidents failed.")
+        return envelope
+
+    def list_labels(self) -> list[SingleJson]:
+        rows = self.graphql(LIST_LABELS_QUERY).get("listLabels") or []
+        return [row for row in rows if isinstance(row, dict)]
+
+    def create_label(self, name: str, color: str, category_id: str = "") -> SingleJson:
+        payload: SingleJson = {"name": name, "color": color}
+        if category_id:
+            payload["categoryId"] = category_id
+        return self.graphql(CREATE_LABEL_MUTATION, {"input": payload}).get("createLabelPublic") or {}
+
+    def list_label_categories(self) -> list[SingleJson]:
+        rows = self.graphql(LIST_LABEL_CATEGORIES_QUERY).get("listLabelCategories") or []
+        return [row for row in rows if isinstance(row, dict)]
+
+    def create_label_category(self, name: str) -> SingleJson:
+        data = self.graphql(CREATE_LABEL_CATEGORY_MUTATION, {"input": {"name": name}})
+        return data.get("createLabelCategoryPublic") or {}
+
+    def modify_incident_labels(self, incident_id: str, label_ids: list[str], action: str) -> SingleJson:
+        """ATTACH or REMOVE labels on one incident (max 100 label ids per call)."""
+        payload = {
+            "objectIds": [incident_id],
+            "objectType": "INCIDENT",
+            "labelIds": list(label_ids),
+            "action": action,
+        }
+        envelope = self.graphql(MODIFY_OBJECT_LABELS_MUTATION, {"input": payload}).get("modifyObjectLabels") or {}
+        errors = envelope.get("userErrors") or []
+        if errors:
+            message = errors[0].get("message") if isinstance(errors[0], dict) else str(errors[0])
+            raise VegaException(message or "modifyObjectLabels failed.")
         return envelope
 
     def resolve_alerts(self, alert_ids: list[str]) -> SingleJson:

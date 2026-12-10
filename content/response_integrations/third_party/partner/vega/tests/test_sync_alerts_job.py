@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -154,7 +155,7 @@ def test_time_budget_saves_watermark_at_last_finished_case() -> None:
     job._get_cases_to_sync = lambda: job_cases
     synced: list[str] = []
     job.map_product_data_to_case = lambda job_case: synced.append(job_case.case_detail.id_)
-    job.sync_comments = job.sync_severity = job.sync_assignee = job.sync_status = lambda _c: None
+    job.sync_labels = job.sync_comments = job.sync_severity = job.sync_assignee = job.sync_status = lambda _c: None
     # Budget runs out after two cases finish.
     job._time_up = lambda: len(synced) >= 2
     saved: dict = {}
@@ -164,3 +165,78 @@ def test_time_budget_saves_watermark_at_last_finished_case() -> None:
 
     assert synced == ["1", "2"]
     assert saved == {"ids": [("1", 10), ("2", 20)], "ok": True}
+
+
+class _LabelManager:
+    def __init__(self) -> None:
+        self.calls: list[tuple] = []
+
+    def list_labels(self) -> list[dict]:
+        self.calls.append(("list_labels",))
+        return [{"id": "lbl-existing", "name": "Existing"}]
+
+    def list_label_categories(self) -> list[dict]:
+        self.calls.append(("list_label_categories",))
+        return []
+
+    def create_label_category(self, name: str) -> dict:
+        self.calls.append(("create_label_category", name))
+        return {"id": "cat-1", "name": name}
+
+    def create_label(self, name: str, color: str, category_id: str) -> dict:
+        self.calls.append(("create_label", name, color, category_id))
+        return {"id": f"lbl-{name}"}
+
+    def modify_incident_labels(self, incident_id: str, label_ids: list[str], action: str) -> dict:
+        self.calls.append(("modify", incident_id, sorted(label_ids), action))
+        return {}
+
+
+def test_sync_labels_both_ways_with_removals(monkeypatch) -> None:
+    job = _job()
+    job.manager = _LabelManager()
+    job._params = SimpleNamespace(**{"labels(_bidirectional)": True})
+    job._vega_label_ids = None
+    job._label_category_id = None
+    store = {"vega_case_labels_synced": '["Kept", "GoneInVega", "GoneInSecOps"]'}
+    job._soar_job = SimpleNamespace(
+        get_context_property=lambda **k: store.get(k["property_key"]),
+        set_context_property=lambda **k: store.__setitem__(k["property_key"], k["property_value"]),
+    )
+    secops_calls: list[tuple] = []
+    monkeypatch.setattr(job_module, "add_tags_to_case_in_bulk", lambda _s, ids, tags: secops_calls.append(("add", tags)))
+    monkeypatch.setattr(job_module, "remove_case_tag", lambda **k: secops_calls.append(("remove", k["tag"])))
+    incident = {
+        "id": "inc-1",
+        "labels": [
+            {"id": "lbl-kept", "name": "Kept"},
+            {"id": "lbl-secops-gone", "name": "GoneInSecOps"},
+            {"id": "lbl-new-vega", "name": "NewInVega"},
+        ],
+    }
+    job._case_vega_cache = {"7": {"incident": incident, "incident_id": "inc-1"}}
+    tags = ["Vega", "Vega Verdict: BENIGN", "Kept", "GoneInVega", "NewInSecOps", "Existing"]
+    job_case = SimpleNamespace(
+        case_detail=SimpleNamespace(id_="7", name="Incident X", is_closed=False, tags=[{"name": t} for t in tags])
+    )
+
+    job.sync_labels(job_case)
+
+    assert secops_calls == [("add", ["NewInVega"]), ("remove", "GoneInVega")]
+    assert job.manager.calls == [
+        ("list_labels",),
+        ("list_label_categories",),
+        ("create_label_category", "Google SecOps"),
+        ("create_label", "NewInSecOps", "BLUE", "cat-1"),
+        ("modify", "inc-1", ["lbl-NewInSecOps", "lbl-existing"], "ATTACH"),
+        ("modify", "inc-1", ["lbl-secops-gone"], "REMOVE"),
+    ]
+    assert sorted(json.loads(store["vega_case_labels_synced"])) == ["Existing", "Kept", "NewInSecOps", "NewInVega"]
+
+
+def test_sync_labels_off_does_nothing() -> None:
+    job = _job()
+    job.manager = _LabelManager()
+    job._params = SimpleNamespace(**{"labels(_bidirectional)": False})
+    job.sync_labels(SimpleNamespace(case_detail=SimpleNamespace(id_="7", name="X", is_closed=False)))
+    assert job.manager.calls == []

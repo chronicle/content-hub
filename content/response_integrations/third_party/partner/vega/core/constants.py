@@ -67,10 +67,14 @@ CASE_COMMENTS_SEEDED_CONTEXT_KEY = "vega_case_comments_seeded"
 CASE_INSIGHT_INCIDENT_UPDATED_MS_KEY = "vega_case_insight_incident_updated_ms"
 # Set when Sync Alerts pushes SecOps close → Vega RESOLVED; blocks echo close back.
 CASE_STATUS_CLOSED_FROM_SECOPS_CONTEXT_KEY = "vega_case_status_closed_from_secops"
+# JSON list of label names both sides held after the last label sync (removal detection).
+CASE_LABELS_SYNCED_CONTEXT_KEY = "vega_case_labels_synced"
+LABEL_SYNC_CATEGORY_NAME = "Google SecOps"
+LABEL_SYNC_COLOR = "BLUE"
 CASES_SYNC_LIMIT = 50
 # Sync Alerts stops starting new work after this, so it saves its watermark
 # before SecOps kills the job (PythonProcess timeout, ~1229s on current tenants).
-SYNC_JOB_TIME_BUDGET_SECONDS = 300
+SYNC_JOB_TIME_BUDGET_SECONDS = 900
 # Soft cap for Sync Alerts time-window getIncidents(updatedFrom) discovery.
 VEGA_SYNC_RECENT_MAX = 1000
 # getIncidents(incidentIds / vegaIncidentIds) batch size for Sync Alerts.
@@ -108,6 +112,7 @@ RELATED_BATCH_VERSION = 6
 # getAlerts(alertIds) needs a time bound; related alerts can be older than the
 # ingest window, so ID lookups use this createdAt/updatedAt floor.
 ALERT_ID_LOOKUP_FROM = "2015-01-01T00:00:00.000Z"
+INCIDENT_ID_LOOKUP_FROM = "2024-01-01T00:00:00.000Z"
 PYTHON_PROCESS_TIMEOUT_DEFAULT = "930"
 
 INTEGRATION_VERSION = 4
@@ -155,6 +160,7 @@ SEVERITY_BIDIRECTIONAL_PARAM_ATTR = "severity(_bidirectional)"
 ASSIGNEE_BIDIRECTIONAL_PARAM_ATTR = "assignee(_bidirectional)"
 COMMENTS_BIDIRECTIONAL_PARAM_ATTR = "comments(_bidirectional)"
 STATUS_BIDIRECTIONAL_PARAM_ATTR = "status(_bidirectional)"
+LABELS_BIDIRECTIONAL_PARAM_ATTR = "labels(_bidirectional)"
 # Job UI "Vega Close Reason Mapping" → camel_to_snake_case.
 VEGA_CLOSE_REASON_MAPPING_PARAM_ATTR = "vega_close_reason_mapping"
 DEFAULT_VEGA_CLOSE_REASON_MAPPING_JSON = (
@@ -469,6 +475,31 @@ mutation UpdateIncidentsStatus($input: UpdateIncidentsInput!) {
   updateIncidents(input: $input) {
     incidents { incidentId investigationStatus userStatus }
     errors { code message }
+  }
+}
+""".strip()
+
+LIST_LABELS_QUERY = "query ListLabels { listLabels { id categoryId name color usageCount } }"
+
+CREATE_LABEL_MUTATION = """
+mutation CreateLabelPublic($input: CreateLabelPublicInput!) {
+  createLabelPublic(input: $input) { id categoryId name color usageCount }
+}
+""".strip()
+
+LIST_LABEL_CATEGORIES_QUERY = "query ListLabelCategories { listLabelCategories { id name } }"
+
+CREATE_LABEL_CATEGORY_MUTATION = """
+mutation CreateLabelCategoryPublic($input: CreateLabelCategoryPublicInput!) {
+  createLabelCategoryPublic(input: $input) { id name }
+}
+""".strip()
+
+MODIFY_OBJECT_LABELS_MUTATION = """
+mutation ModifyObjectLabels($input: ModifyObjectLabelsInput!) {
+  modifyObjectLabels(input: $input) {
+    objectIds objectType labelIds action
+    userErrors { code message path }
   }
 }
 """.strip()
