@@ -68,6 +68,9 @@ CASE_INSIGHT_INCIDENT_UPDATED_MS_KEY = "vega_case_insight_incident_updated_ms"
 # Set when Sync Alerts pushes SecOps close → Vega RESOLVED; blocks echo close back.
 CASE_STATUS_CLOSED_FROM_SECOPS_CONTEXT_KEY = "vega_case_status_closed_from_secops"
 CASES_SYNC_LIMIT = 50
+# Sync Alerts stops starting new work after this, so it saves its watermark
+# before SecOps kills the job (PythonProcess timeout, ~1229s on current tenants).
+SYNC_JOB_TIME_BUDGET_SECONDS = 300
 # Soft cap for Sync Alerts time-window getIncidents(updatedFrom) discovery.
 VEGA_SYNC_RECENT_MAX = 1000
 # getIncidents(incidentIds / vegaIncidentIds) batch size for Sync Alerts.
@@ -248,6 +251,37 @@ query GetAlerts(
       skills { id name version }
       actors { field values }
       targets { field values }
+      href
+    }
+    total
+    limit
+    offset
+    error { code message }
+  }
+}
+""".strip()
+
+# Light getAlerts by id for Sync Alerts insight Top Signals links (id + href only).
+GET_ALERT_LINKS_QUERY = """
+query GetAlertLinks(
+  $alertIds: [ID!],
+  $vegaAlertIds: [String!],
+  $from: Time,
+  $updatedFrom: Time,
+  $limit: Int,
+  $offset: Int
+) {
+  getAlerts(
+    alertIds: $alertIds,
+    vegaAlertIds: $vegaAlertIds,
+    from: $from,
+    updatedFrom: $updatedFrom,
+    limit: $limit,
+    offset: $offset
+  ) {
+    alerts {
+      id
+      vegaAlertId
       href
     }
     total

@@ -3,19 +3,22 @@
 from __future__ import annotations
 
 import re
+import time
 from typing import TYPE_CHECKING, Any
 
 from soar_sdk.SiemplifyDataModel import InsightSeverity, InsightType
 from soar_sdk.SiemplifyUtils import unix_now
 from TIPCommon.base.job.base_sync_job import BaseSyncJob
 from TIPCommon.base.job.job_case import JobCase
+from TIPCommon.base.utils import merge_ids_by_timestamp
+from TIPCommon.consts import COMMENTS_MODIFICATION_TIME_FILTER
+from TIPCommon.exceptions import BaseSyncJobException
 from TIPCommon.rest.soar_api import (
     add_tags_to_case_in_bulk,
     change_case_description,
     get_case_close_comment,
     get_case_overview_details,
     remove_case_tag,
-    set_alert_priority,
 )
 from TIPCommon.soar_ops import get_users_profile_cards_with_pagination
 
@@ -28,7 +31,6 @@ from ..core.assignee_sync import (
 from ..core.case_insight import (
     build_case_description,
     build_incident_insight,
-    extract_signal_id_from_ticket,
     incident_ids_from_soar_alert,
     should_write_incident_insight,
 )
@@ -39,18 +41,18 @@ from ..core.comment_sync import (
 )
 from ..core.mapping import (
     collect_label_tags,
+    incident_alert_stubs,
     is_graphql_alert_id,
     pending_case_tags,
+    rank_signals,
     stale_vega_verdict_tags,
     vega_verdict_tag,
 )
 from ..core.severity_sync import (
     case_priority_sync_direction,
-    index_vega_alerts,
     is_incident_case_for_priority,
     priority_to_severity,
     record_updated_ms,
-    severity_sync_direction,
     severity_to_priority,
 )
 from ..core.status_sync import (
@@ -65,7 +67,7 @@ from ..core.status_sync import (
     vega_user_status_means_closed,
     vega_user_status_means_open,
 )
-from ..core.sync_bulk import alert_related_incident_ids, incident_index_keys, ms_to_iso
+from ..core.sync_bulk import incident_index_keys, ms_to_iso
 from ..core.exceptions import VegaValidationException
 from ..core.utils import parse_int_in_range, parse_iso_timestamp, to_graphql_enum
 from ..core.VegaManager import VegaClientConfig, VegaManager
@@ -138,9 +140,14 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
         self.manager: VegaManager | None = None
         # Run-level Vega payloads: bulk fetch once, reuse for tags + severity.
         self._vega_incident_by_id: dict[str, SingleJson] = {}
-        self._vega_alert_by_id: dict[str, SingleJson] = {}
         self._case_vega_cache: dict[str, SingleJson] = {}
+        # SecOps case overviews loaded once per run (dedup + sync share them); None = load failed.
+        self._case_overview_cache: dict[str, Any] = {}
+        # Insight watermark per case (read once in preload) and the run's top-signal href rows.
+        self._insight_ms_by_case: dict[str, int] = {}
+        self._top_signal_records: list[SingleJson] = []
         self._vega_close_reason_mapping: dict[str, str] | None = None
+        self._deadline: float | None = None
 
     def _init_api_clients(self) -> None:
         self.manager = VegaManager(
@@ -212,8 +219,29 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
 
     def _reset_vega_run_cache(self) -> None:
         self._vega_incident_by_id = {}
-        self._vega_alert_by_id = {}
         self._case_vega_cache = {}
+        self._case_overview_cache = {}
+        self._insight_ms_by_case = {}
+        self._top_signal_records = []
+
+    def _time_up(self) -> bool:
+        return self._deadline is not None and time.monotonic() >= self._deadline
+
+    def _case_overview(self, case_id: str) -> Any:
+        """SecOps case overview, loaded at most once per run. None when it cannot be loaded."""
+        case_id = str(case_id)
+        if case_id not in self._case_overview_cache:
+            try:
+                self._case_overview_cache[case_id] = get_case_overview_details(
+                    self.soar_job,
+                    case_id,
+                    case_expand=["tags"],
+                    alert_expand=["ClosureDetails"],
+                )
+            except Exception as exc:
+                self.logger.warn(f"Unable to load overview for case {case_id}: {exc}")
+                self._case_overview_cache[case_id] = None
+        return self._case_overview_cache[case_id]
 
     def _store_incident(self, record: SingleJson) -> None:
         if not isinstance(record, dict):
@@ -221,29 +249,8 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
         for key in incident_index_keys(record):
             self._vega_incident_by_id[key] = record
 
-    def _store_alert(self, record: SingleJson) -> None:
-        if not isinstance(record, dict):
-            return
-        for key in ("id", "vegaAlertId"):
-            value = str(record.get(key) or "").strip()
-            if value:
-                self._vega_alert_by_id[value] = record
-
     def _lookup_incident(self, incident_id: str) -> SingleJson:
         return self._vega_incident_by_id.get(str(incident_id or "").strip()) or {}
-
-    def _alerts_for_ids(self, alert_ids: list[str]) -> list[SingleJson]:
-        rows: list[SingleJson] = []
-        seen: set[str] = set()
-        for alert_id in alert_ids:
-            row = self._vega_alert_by_id.get(str(alert_id or "").strip())
-            if not row:
-                continue
-            key = str(row.get("id") or row.get("vegaAlertId") or alert_id).strip()
-            if key and key not in seen:
-                seen.add(key)
-                rows.append(row)
-        return rows
 
     def _recent_window_variables(self) -> SingleJson:
         last_run = int(self.last_run_time or 0)
@@ -282,29 +289,8 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
         self.logger.info(f"Loaded {len(rows)} recently updated Vega incident(s) for sync discovery.")
         return [row for row in rows if isinstance(row, dict)]
 
-    def _fetch_recent_vega_alerts(self) -> list[SingleJson]:
-        """One time-window getAlerts(updatedFrom) for product-side discovery."""
-        if not self.manager:
-            return []
-        max_records = self._recent_max_records()
-        try:
-            rows = self.manager.get_alerts(self._recent_window_variables(), max_records=max_records) or []
-        except Exception as exc:
-            self.logger.warn(f"Unable to fetch recently updated Vega alerts: {exc}")
-            return []
-        if len(rows) >= max_records:
-            self.logger.warn(
-                f"Vega recent-alert pull hit soft cap ({max_records}); "
-                "remaining updates defer to the next run."
-            )
-        for row in rows:
-            if isinstance(row, dict):
-                self._store_alert(row)
-        self.logger.info(f"Loaded {len(rows)} recently updated Vega alert(s) for sync discovery.")
-        return [row for row in rows if isinstance(row, dict)]
-
     def _preload_batch_vega_data(self, cases: list[JobCase]) -> None:
-        """One incident + one alert lookup for the whole sync batch."""
+        """One incident lookup, plus one top-signal href lookup, for the whole sync batch."""
         if not self.manager or not cases:
             return
         incident_ids: list[str] = []
@@ -331,85 +317,144 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
                     self._store_incident(record)
                     self._vega_incident_by_id[str(key)] = record
 
-        # Collect signal ids first (parser strips legacy `` Test N`` ticket junk).
-        alert_ids: list[str] = []
-        seen_alerts: set[str] = set()
-        case_signal_ids: dict[str, list[str]] = {}
         for job_case in cases:
             case_id = str(job_case.case_detail.id_)
-            incident: SingleJson = {}
             for candidate in case_incident_ids.get(case_id) or []:
                 incident = self._lookup_incident(candidate)
                 if incident:
+                    self._case_vega_cache[case_id] = {"incident": incident, "incident_id": candidate}
                     break
-            signals = self._signal_ids_for_case(job_case, incident)
-            case_signal_ids[case_id] = signals
-            for alert_id in signals:
-                if alert_id not in seen_alerts:
-                    seen_alerts.add(alert_id)
-                    alert_ids.append(alert_id)
+        self.logger.info(f"Preloaded Vega data for {len(cases)} case(s): {len(incident_ids)} incident id(s).")
+        self._preload_top_signal_hrefs(cases)
 
-        missing_alerts = [item for item in alert_ids if item not in self._vega_alert_by_id]
-        if missing_alerts:
-            for row in self._fetch_alert_records(missing_alerts):
-                self._store_alert(row)
-
-        # Post-fix: ticket incident id rejected / stale → resolve via alert → relatedIncidents.
-        unresolved_incident_ids: list[str] = []
-        seen_unresolved: set[str] = set()
+    def _preload_top_signal_hrefs(self, cases: list[JobCase]) -> None:
+        """One getAlerts for the top-signal links of every insight this run will write."""
+        signal_ids: list[str] = []
         for job_case in cases:
-            case_id = str(job_case.case_detail.id_)
-            if any(self._lookup_incident(c) for c in (case_incident_ids.get(case_id) or [])):
+            if job_case.case_detail.is_closed:
                 continue
-            for alert_id in case_signal_ids.get(case_id) or []:
-                alert_row = self._vega_alert_by_id.get(alert_id) or {}
-                for related_id in alert_related_incident_ids(alert_row):
-                    if related_id not in self._vega_incident_by_id and related_id not in seen_unresolved:
-                        seen_unresolved.add(related_id)
-                        unresolved_incident_ids.append(related_id)
-                    case_incident_ids.setdefault(case_id, [])
-                    if related_id not in case_incident_ids[case_id]:
-                        case_incident_ids[case_id].append(related_id)
-        if unresolved_incident_ids:
-            self.logger.info(
-                f"Resolving {len(unresolved_incident_ids)} incident id(s) via alert relatedIncidents "
-                "(legacy ticket / rejected incident id post-fix)."
-            )
-            try:
-                fetched = self.manager.get_incidents_by_ids(unresolved_incident_ids)
-            except Exception as exc:
-                self.logger.warn(f"Unable to fetch related incidents for post-fix: {exc}")
-                fetched = {}
-            for key, record in (fetched or {}).items():
-                if isinstance(record, dict):
-                    self._store_incident(record)
-                    self._vega_incident_by_id[str(key)] = record
-
-        for job_case in cases:
             case_id = str(job_case.case_detail.id_)
-            incident: SingleJson = {}
-            incident_id = ""
-            for candidate in case_incident_ids.get(case_id) or []:
-                incident = self._lookup_incident(candidate)
-                if incident:
-                    incident_id = candidate
-                    break
-            signal_ids = case_signal_ids.get(case_id) or self._signal_ids_for_case(job_case, incident)
-            self._case_vega_cache[case_id] = {
-                "incident": incident,
-                "incident_id": incident_id,
-                "alerts": self._alerts_for_ids(signal_ids),
+            incident = (self._case_vega_cache.get(case_id) or {}).get("incident") or {}
+            if not incident:
+                continue
+            last_ms = self._insight_watermark_ms(case_id)
+            self._insight_ms_by_case[case_id] = last_ms
+            if not should_write_incident_insight(_incident_updated_ms(incident), last_ms):
+                continue
+            # Same ranking and limit as the insight's Top Signals list.
+            for stub in rank_signals(incident_alert_stubs(incident), 10):
+                signal_ids.append(str(stub.get("alertId") or stub.get("id") or "").strip())
+        signal_ids = [item for item in dict.fromkeys(signal_ids) if item]
+        if not signal_ids or not self.manager:
+            return
+        # shortcut: one batch only; 50 cases x 10 ids stays under the 1000-id limit, chunk if CASES_SYNC_LIMIT grows past 100.
+        signal_ids = signal_ids[: constants.ALERT_ID_LOOKUP_BATCH]
+        graphql_ids = [item for item in signal_ids if is_graphql_alert_id(item)]
+        other_ids = [item for item in signal_ids if not is_graphql_alert_id(item)]
+        for key, ids in (("alertIds", graphql_ids), ("vegaAlertIds", other_ids)):
+            if not ids:
+                continue
+            variables: SingleJson = {
+                "from": constants.ALERT_ID_LOOKUP_FROM,
+                "updatedFrom": constants.ALERT_ID_LOOKUP_FROM,
+                key: ids,
             }
+            try:
+                rows = self.manager.get_alert_links(variables, max_records=len(ids), page_size=len(ids)) or []
+            except Exception as exc:
+                # Insight still writes, just without signal links.
+                self.logger.warn(f"Unable to fetch top-signal links for {len(ids)} alert id(s): {exc}")
+                continue
+            self._top_signal_records.extend(row for row in rows if isinstance(row, dict))
         self.logger.info(
-            f"Preloaded Vega data for {len(cases)} case(s): "
-            f"{len(incident_ids)} incident id(s), {len(alert_ids)} alert id(s)."
+            f"Loaded {len(self._top_signal_records)} top-signal link(s) for {len(signal_ids)} alert id(s)."
         )
 
+    def _perform_job(self) -> None:
+        """BaseSyncJob flow plus a time budget.
+
+        When the budget runs out, no new case is started; the run still ends as a
+        success and ``_finalize_job`` saves the watermark at the last finished case,
+        so the next run continues from there.
+        """
+        budget = constants.SYNC_JOB_TIME_BUDGET_SECONDS
+        self._deadline = time.monotonic() + budget
+        try:
+            self._cached_unix_now = unix_now()
+            self.last_run_time = self.get_last_run_time()
+            self.current_run_latest_timestamp_ms = self.last_run_time
+            self.processed_items = self._read_ids()
+            self.job_cases_to_sync = self._get_cases_to_sync()
+            case_ids = [job_case.case_detail.id_ for job_case in self.job_cases_to_sync]
+            self.logger.info(f"Found {len(self.job_cases_to_sync)} case ids to sync: {case_ids}")
+
+            finished: list[tuple[str, int]] = []
+            for job_case in self.job_cases_to_sync:
+                if self._time_up():
+                    self.logger.warn(
+                        f"Job time budget ({budget}s) reached after {len(finished)}/"
+                        f"{len(self.job_cases_to_sync)} case(s). Saving watermark at the last "
+                        "finished case; remaining cases continue next run."
+                    )
+                    break
+                job_case.case_comments = self.soar_job.fetch_case_comments(
+                    case_id=job_case.case_detail.id_,
+                    time_filter_type=COMMENTS_MODIFICATION_TIME_FILTER,
+                    from_timestamp=self.last_run_time,
+                )
+                self.map_product_data_to_case(job_case=job_case)
+                self.sync_comments(job_case)
+                self.sync_severity(job_case)
+                self.sync_assignee(job_case)
+                self.sync_status(job_case)
+                finished.append((str(job_case.case_detail.id_), job_case.modification_time))
+
+            # Cases are in ascending updateTime order, so the last finished one is a safe watermark.
+            self.sorted_modified_ids = finished
+            self.job_completed_successfully = True
+
+        except Exception as e:
+            self.logger.exception(f"An unexpected error occurred during the sync cycle: {e}")
+            msg = f"An unexpected error occurred during the sync cycle: {e}"
+            raise BaseSyncJobException(msg) from e
+
+        finally:
+            self._finalize_job()
+
     def _get_cases_to_sync(self) -> list[JobCase]:
-        # Merge first for the job time range; only then description/insight sync.
+        """Base flow, but list cases once and reuse the overviews dedup already loaded.
+
+        The base also re-lists ``processed_items`` ids with the same time/tag filter,
+        which only returns a subset of the window list, so that call is skipped.
+        """
         self._reset_vega_run_cache()
-        self._dedupe_vega_cases()
-        cases = super()._get_cases_to_sync()
+        window_ids = self._get_case_ids_by_timestamp()
+        # Merge first for the job time range; only then description/insight sync.
+        merged_away = self._dedupe_vega_cases(window_ids)
+        sorted_ids = [(cid, ts) for cid, ts in window_ids if str(cid) not in merged_away]
+        sorted_ids = merge_ids_by_timestamp(
+            sorted_ids,
+            self.modified_synced_case_ids_by_product([], sorted_ids),
+        )
+
+        cases: list[JobCase] = []
+        prepared_ids: list[tuple[str, int]] = []
+        for case_id, modification_time in sorted_ids[: self.sync_limit]:
+            if self._time_up():
+                self.logger.warn("Job time budget reached while preparing cases; the rest continue next run.")
+                break
+            details = self._case_overview(case_id)
+            if details is None:
+                continue
+            # Same in-place prep as BaseSyncJob (product_alerts_limit is 0 for this job).
+            details.alerts = list(reversed(details.alerts))
+            job_case = JobCase(case_detail=details, modification_time=modification_time)
+            incident_ids = self._extract_product_ids_from_case(job_case)
+            if incident_ids:
+                self.processed_items[str(case_id)] = incident_ids
+                cases.append(job_case)
+                prepared_ids.append((str(case_id), modification_time))
+        self.sorted_modified_ids = prepared_ids
         self._preload_batch_vega_data(cases)
         # Base job advances watermark to sorted_modified_ids[-1] after a successful
         # run (sync_limit batch). Log when more cases remain for the next tick.
@@ -474,69 +519,57 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
                     break
             _queue_case(case_id, _incident_updated_ms(incident))
 
-        for alert in self._fetch_recent_vega_alerts():
-            updated_ms = record_updated_ms(alert)
-            for incident_key in alert_related_incident_ids(alert):
-                _queue_case(id_map.get(incident_key) or "", updated_ms)
-
         return results
 
-    def _dedupe_vega_cases(self) -> None:
+    def _dedupe_vega_cases(self, candidates: list[tuple[str, int]]) -> set[str]:
         """Priority step: merge duplicate Vega-tagged cases in the job time range.
 
-        Scans every Vega-tagged case between ``last_run`` and now (same window as
-        sync). Merges open cases that share one Vega incident id (oldest wins)
-        with no comment/tag. Description/insight sync runs only after this step.
+        Merges open cases that share one Vega incident id (oldest wins) with no
+        comment/tag. Incident ids for cases synced before come from ``processed_items``;
+        only new cases, and cases that turn out to be in a duplicate group, load an
+        overview. Returns the case ids merged away.
         """
+        merged_away: set[str] = set()
         self.logger.info("Vega case dedup starting (priority before description/insight sync).")
-        try:
-            candidates = self._get_case_ids_by_timestamp()
-        except Exception as exc:
-            self.logger.warn(f"Vega case dedup aborted: unable to list cases in time range ({exc})")
-            return
-
         if not candidates:
             self.logger.info("Vega case dedup: no Vega-tagged cases in job time range.")
-            return
+            return merged_away
 
         merge_url, source = _resolve_cases_merge_url(self.soar_job)
         if not merge_url:
             self.logger.warn(f"Skip Vega case dedup: cases:merge URL unresolved ({source}).")
-            return
+            return merged_away
 
-        by_incident: dict[str, list[dict[str, Any]]] = {}
+        by_incident: dict[str, list[str]] = {}
+        overview_loads = 0
         for case_id, _update_time in candidates:
-            try:
-                details = get_case_overview_details(self.soar_job, case_id)
-            except Exception as exc:
-                self.logger.warn(f"Dedup skip case {case_id}: unable to load overview ({exc})")
-                continue
-            if getattr(details, "is_closed", False):
-                continue
-            incident_ids: set[str] = set()
-            for alert in getattr(details, "alerts", None) or []:
-                incident_ids.update(incident_ids_from_soar_alert(alert))
+            if self._time_up():
+                self.logger.warn("Job time budget reached during dedup scan; skipping remaining dedup.")
+                return merged_away
+            case_id = str(case_id)
+            incident_ids = list(self.processed_items.get(case_id) or [])
             if not incident_ids:
-                continue
-            row = {
-                "case_id": str(case_id),
-                "start_time": int(getattr(details, "creation_time_unix_time_ms", 0) or 0),
-                "alert_count": len(getattr(details, "alerts", None) or []),
-            }
-            for incident_id in incident_ids:
-                by_incident.setdefault(str(incident_id), []).append(row)
+                details = self._case_overview(case_id)
+                overview_loads += 1
+                if details is None or getattr(details, "is_closed", False):
+                    continue
+                for alert in getattr(details, "alerts", None) or []:
+                    incident_ids.extend(incident_ids_from_soar_alert(alert))
+            for incident_id in dict.fromkeys(incident_ids):
+                by_incident.setdefault(str(incident_id), []).append(case_id)
 
         dup_groups = {
-            incident_id: rows
-            for incident_id, rows in by_incident.items()
-            if len({str(item["case_id"]) for item in rows}) > 1
+            incident_id: list(dict.fromkeys(case_ids))
+            for incident_id, case_ids in by_incident.items()
+            if len(set(case_ids)) > 1
         }
         if not dup_groups:
             self.logger.info(
-                f"Vega case dedup: {len(candidates)} case(s) in range, no duplicate "
+                f"Vega case dedup: {len(candidates)} case(s) in range "
+                f"({overview_loads} new case overview(s) loaded), no duplicate "
                 "incident pairs. Continuing with sync."
             )
-            return
+            return merged_away
 
         self.logger.info(
             f"Vega case dedup via {source}: {len(dup_groups)} incident(s) with "
@@ -546,19 +579,30 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
         max_alerts = self._max_alerts_in_case()
         merged = 0
         skipped_limit = 0
-        for incident_id, rows in dup_groups.items():
-            # One row per case_id (a case can appear once per incident group).
-            unique_rows: dict[str, dict[str, Any]] = {}
-            for row in rows:
-                unique_rows.setdefault(str(row["case_id"]), row)
-            ordered = sorted(unique_rows.values(), key=lambda item: int(item["start_time"]))
+        for incident_id, case_ids in dup_groups.items():
+            rows: list[dict[str, Any]] = []
+            for case_id in case_ids:
+                if self._time_up():
+                    self.logger.warn("Job time budget reached during dedup merge; skipping remaining dedup.")
+                    return merged_away
+                if case_id in merged_away:
+                    continue
+                details = self._case_overview(case_id)
+                if details is None or getattr(details, "is_closed", False):
+                    continue
+                rows.append(
+                    {
+                        "case_id": case_id,
+                        "start_time": int(getattr(details, "creation_time_unix_time_ms", 0) or 0),
+                        "alert_count": len(getattr(details, "alerts", None) or []),
+                    }
+                )
+            ordered = sorted(rows, key=lambda item: int(item["start_time"]))
             if len(ordered) < 2:
                 continue
             primary = ordered[0]
             primary_count = int(primary["alert_count"])
             for dup in ordered[1:]:
-                if dup["case_id"] == primary["case_id"]:
-                    continue
                 dup_count = int(dup["alert_count"])
                 if not _can_merge_cases(primary_count, dup_count, max_alerts):
                     skipped_limit += 1
@@ -572,7 +616,11 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
                     if self._merge_cases(merge_url, primary["case_id"], dup["case_id"]):
                         merged += 1
                         primary_count += dup_count
+                        merged_away.add(dup["case_id"])
                         self.processed_items.pop(dup["case_id"], None)
+                        self._case_overview_cache.pop(dup["case_id"], None)
+                        # Primary gained alerts; reload it for sync.
+                        self._case_overview_cache.pop(primary["case_id"], None)
                 except Exception as exc:
                     self.logger.warn(f"Failed to merge case {dup['case_id']} into {primary['case_id']}: {exc}")
 
@@ -586,6 +634,7 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
                 f"Vega case dedup done. merged={merged}. No remaining mergeable "
                 "duplicates in time range. Continuing with sync."
             )
+        return merged_away
 
     def _merge_cases(self, merge_url: str, primary_case_id: str, duplicate_case_id: str) -> bool:
         """POST cases:merge with no comment or tag."""
@@ -619,44 +668,18 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
             self.logger.info(f"Skipping description/insight on closed case {job_case.case_detail.id_}.")
             return
         case_id = str(job_case.case_detail.id_)
-        cached = self._case_vega_cache.get(case_id) or {}
-        incident: SingleJson = cached.get("incident") or {}
-        incident_id = str(cached.get("incident_id") or "")
-        alert_records = list(cached.get("alerts") or [])
+        incident, incident_id = self._resolve_case_incident(job_case)
         if not incident:
-            incident_ids = self._extract_product_ids_from_case(job_case)
-            if not incident_ids:
-                return
-            try:
-                fetched = self.manager.get_incidents_by_ids(incident_ids)
-            except Exception as exc:
-                self.logger.warn(f"Unable to batch-fetch Vega incidents for case sync: {exc}")
-                fetched = {}
-            for candidate in incident_ids:
-                incident = fetched.get(str(candidate)) or {}
-                if incident:
-                    incident_id = str(candidate)
-                    self._store_incident(incident)
-                    break
-            if not incident:
-                return
-            alert_ids = self._signal_ids_for_case(job_case, incident)
-            alert_records = self._fetch_alert_records(alert_ids)
-            for row in alert_records:
-                self._store_alert(row)
-            self._case_vega_cache[case_id] = {
-                "incident": incident,
-                "incident_id": incident_id,
-                "alerts": alert_records,
-            }
+            return
+        self._case_vega_cache[case_id] = {"incident": incident, "incident_id": incident_id}
         signals_in_case = len(job_case.case_detail.alerts or [])
         try:
             total_signals = int(incident.get("alertsCount") or signals_in_case)
         except (TypeError, ValueError):
             total_signals = signals_in_case
         self._sync_case_description(job_case, incident)
-        self._sync_case_insight(job_case, incident, signals_in_case, total_signals, alert_records)
-        self._sync_vega_label_tags(job_case, incident, alert_records)
+        self._sync_case_insight(job_case, incident, signals_in_case, total_signals)
+        self._sync_vega_label_tags(job_case, incident)
 
     def _case_tag_names(self, job_case: JobCase) -> list[str]:
         names: list[str] = []
@@ -669,79 +692,10 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
                 names.append(name)
         return names
 
-    def _signal_ids_for_case(self, job_case: JobCase, incident: SingleJson) -> list[str]:
-        """Vega alert ids for signals already on this SecOps case (+ incident stubs)."""
-        ids: list[str] = []
-        seen: set[str] = set()
-
-        def _add(value: str) -> None:
-            text = str(value or "").strip()
-            if text and text not in seen:
-                seen.add(text)
-                ids.append(text)
-
-        for alert in job_case.case_detail.alerts or []:
-            for candidate in (
-                getattr(alert, "ticket_id", None),
-                getattr(alert, "display_id", None),
-                getattr(alert, "identifier", None),
-            ):
-                signal_id = extract_signal_id_from_ticket(str(candidate or ""))
-                if signal_id:
-                    _add(signal_id)
-        for stub in incident.get("alerts") or []:
-            if isinstance(stub, dict):
-                _add(str(stub.get("alertId") or stub.get("id") or ""))
-        return ids
-
-    def _fetch_alert_records(self, alert_ids: list[str]) -> list[SingleJson]:
-        if not self.manager or not alert_ids:
-            return []
-        graphql_ids = [item for item in alert_ids if is_graphql_alert_id(item)]
-        other_ids = [item for item in alert_ids if item not in set(graphql_ids)]
-        records: list[SingleJson] = []
-        batch = max(1, int(constants.ALERT_ID_LOOKUP_BATCH))
-        from_ts = constants.ALERT_ID_LOOKUP_FROM
-
-        def _lookup(ids: list[str], *, use_alert_ids: bool) -> None:
-            for index in range(0, len(ids), batch):
-                chunk = ids[index : index + batch]
-                variables: SingleJson = {
-                    "from": from_ts,
-                    "updatedFrom": from_ts,
-                }
-                if use_alert_ids:
-                    variables["alertIds"] = chunk
-                else:
-                    variables["vegaAlertIds"] = chunk
-                try:
-                    rows = self.manager.get_alerts(
-                        variables,
-                        max_records=len(chunk),
-                        page_size=len(chunk),
-                    )
-                except Exception as exc:
-                    self.logger.warn(
-                        f"Unable to fetch Vega alert labels for {len(chunk)} id(s) {chunk}: {exc}"
-                    )
-                    continue
-                records.extend(row for row in (rows or []) if isinstance(row, dict))
-
-        _lookup(graphql_ids, use_alert_ids=True)
-        _lookup(other_ids, use_alert_ids=False)
-        return records
-
-    def _sync_vega_label_tags(
-        self,
-        job_case: JobCase,
-        incident: SingleJson,
-        alert_records: list[SingleJson] | None = None,
-    ) -> None:
-        """Create/assign SecOps case tags from Vega incident + alert labels + verdict."""
-        if alert_records is None:
-            alert_records = self._fetch_alert_records(self._signal_ids_for_case(job_case, incident))
+    def _sync_vega_label_tags(self, job_case: JobCase, incident: SingleJson) -> None:
+        """Create/assign SecOps case tags from Vega incident labels + verdict (never alert labels)."""
         existing = self._case_tag_names(job_case)
-        wanted = collect_label_tags(incident, *alert_records)
+        wanted = collect_label_tags(incident)
         # Keep the integration tag so SyncAlerts still finds the case next run.
         if constants.SYNC_ALERTS_TAG not in {name.casefold() for name in wanted}:
             wanted = [constants.SYNC_ALERTS_TAG, *wanted]
@@ -819,11 +773,12 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
         incident: SingleJson,
         signals_in_case: int,
         total_signals: int,
-        alert_records: list[SingleJson] | None = None,
     ) -> None:
         case_id = int(job_case.case_detail.id_)
         incident_ms = _incident_updated_ms(incident)
-        last_ms = self._insight_watermark_ms(case_id)
+        last_ms = self._insight_ms_by_case.pop(str(case_id), None)
+        if last_ms is None:
+            last_ms = self._insight_watermark_ms(case_id)
         if not should_write_incident_insight(incident_ms, last_ms):
             self.logger.info(
                 f"Vega insight on case {case_id} already current "
@@ -839,7 +794,7 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
             incident,
             signals_in_case=signals_in_case,
             total_signals=total_signals,
-            alert_records=alert_records,
+            alert_records=self._top_signal_records,
         )
         alerts = list(job_case.case_detail.alerts or [])
         # Pin to one alert — None fans the insight out under every alert on the case.
@@ -904,24 +859,6 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
                 if incident:
                     self._store_incident(incident)
                     return incident, str(candidate)
-        # Post-fix without re-ingest: clean signal id → getAlerts → related incident.
-        signal_ids = self._signal_ids_for_case(job_case, {})
-        if not signal_ids:
-            return {}, ""
-        for row in self._fetch_alert_records(signal_ids):
-            self._store_alert(row)
-            for related_id in alert_related_incident_ids(row):
-                related = self._lookup_incident(related_id)
-                if not related:
-                    try:
-                        found = self.manager.get_incidents_by_ids([related_id])
-                    except Exception:
-                        found = {}
-                    related = found.get(related_id) or {}
-                    if related:
-                        self._store_incident(related)
-                if related:
-                    return related, related_id
         return {}, ""
 
     def _is_case_comments_seeded(self, case_id: int | str) -> bool:
@@ -1008,11 +945,8 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
         if job_case.case_detail.is_closed:
             self.logger.info(f"Skipping severity sync on closed case {job_case.case_detail.id_}.")
             return
-        bidirectional = self._is_severity_sync_enabled()
         if is_incident_case_for_priority(str(job_case.case_detail.name or "")):
-            self._sync_case_incident_severity(job_case, bidirectional=bidirectional)
-        if bidirectional:
-            self._sync_alert_severities(job_case)
+            self._sync_case_incident_severity(job_case, bidirectional=self._is_severity_sync_enabled())
 
     def sync_assignee(self, job_case: JobCase) -> None:
         """First-touch populate from Vega; later runs only when Assignee (Bidirectional) is on."""
@@ -1039,84 +973,6 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
         finally:
             # Last custom sync step for this case — drop the preload cache entry.
             self._case_vega_cache.pop(case_id, None)
-
-    def _sync_alert_severities(self, job_case: JobCase) -> None:
-        cached = self._case_vega_cache.get(str(job_case.case_detail.id_)) or {}
-        records = list(cached.get("alerts") or [])
-        if not records:
-            unique_ids: list[str] = []
-            seen_ids: set[str] = set()
-            for alert in job_case.case_detail.alerts or []:
-                for candidate in (
-                    getattr(alert, "ticket_id", None),
-                    getattr(alert, "display_id", None),
-                    getattr(alert, "identifier", None),
-                ):
-                    signal_id = extract_signal_id_from_ticket(str(candidate or ""))
-                    if signal_id and signal_id not in seen_ids:
-                        seen_ids.add(signal_id)
-                        unique_ids.append(signal_id)
-                        break
-            if not unique_ids:
-                return
-            records = self._fetch_alert_records(unique_ids)
-        by_id = index_vega_alerts([row for row in records if isinstance(row, dict)])
-        if not by_id:
-            return
-        case_id = int(job_case.case_detail.id_)
-        for alert in job_case.case_detail.alerts or []:
-            signal_id = ""
-            for candidate in (
-                getattr(alert, "ticket_id", None),
-                getattr(alert, "display_id", None),
-                getattr(alert, "identifier", None),
-            ):
-                signal_id = extract_signal_id_from_ticket(str(candidate or ""))
-                if signal_id:
-                    break
-            vega_alert = by_id.get(signal_id) if signal_id else None
-            if not vega_alert:
-                continue
-            vega_severity = str(vega_alert.get("severity") or "").strip().upper()
-            secops_severity = priority_to_severity(getattr(alert, "priority", None))
-            if not vega_severity or not secops_severity:
-                continue
-            direction = severity_sync_direction(
-                vega_severity=vega_severity,
-                secops_severity=secops_severity,
-                vega_updated_ms=record_updated_ms(vega_alert),
-                secops_updated_ms=int(getattr(alert, "modification_time_unix_time_ms", 0) or 0),
-            )
-            if direction == constants.SEVERITY_SYNC_TO_SECOPS:
-                priority = severity_to_priority(vega_severity)
-                if priority is None:
-                    continue
-                try:
-                    set_alert_priority(
-                        self.soar_job,
-                        case_id,
-                        str(alert.identifier),
-                        str(alert.name or ""),
-                        priority,
-                    )
-                    self.logger.info(
-                        f"Synced Vega alert {signal_id} severity {vega_severity} → "
-                        f"SecOps alert {alert.identifier} priority {priority}."
-                    )
-                except Exception as exc:
-                    self.logger.warn(f"Unable to set SecOps alert priority for {alert.identifier}: {exc}")
-            elif direction == constants.SEVERITY_SYNC_TO_VEGA:
-                vega_id = str(vega_alert.get("id") or signal_id).strip()
-                if not vega_id:
-                    continue
-                try:
-                    self.manager.update_alerts({"alertIds": [vega_id], "severity": secops_severity})
-                    self.logger.info(
-                        f"Synced SecOps alert {alert.identifier} priority → "
-                        f"Vega alert {vega_id} severity {secops_severity}."
-                    )
-                except Exception as exc:
-                    self.logger.warn(f"Unable to set Vega alert severity for {vega_id}: {exc}")
 
     def _is_case_context_flag(self, case_id: int | str, key: str) -> bool:
         raw = self.soar_job.get_context_property(

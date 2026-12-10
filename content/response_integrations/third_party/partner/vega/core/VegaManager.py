@@ -25,6 +25,7 @@ from .constants import (
     ALERT_EVENTS_PAGE_SIZE,
     DEFAULT_HTTP_TIMEOUT,
     GET_ALERT_EVENTS_QUERY,
+    GET_ALERT_LINKS_QUERY,
     GET_ALERTS_QUERY,
     GET_INCIDENT_TIMELINE_QUERY,
     GET_INCIDENTS_QUERY,
@@ -511,6 +512,23 @@ class VegaManager:
             max_records,
             deadline_monotonic=deadline_monotonic,
             start_offset=start_offset,
+            page_size=page_size,
+        )
+
+    def get_alert_links(
+        self,
+        variables: SingleJson,
+        max_records: int | None = None,
+        page_size: int | None = None,
+    ) -> list[SingleJson]:
+        """Page getAlerts by id returning only id, vegaAlertId, and href."""
+        self.last_fetch_truncated = False
+        return self._paged(
+            GET_ALERT_LINKS_QUERY,
+            "getAlerts",
+            "alerts",
+            variables,
+            max_records,
             page_size=page_size,
         )
 
