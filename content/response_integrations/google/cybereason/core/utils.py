@@ -238,6 +238,27 @@ def get_entity_original_identifier(entity):
     return entity.additional_properties.get("OriginalIdentifier", entity.identifier)
 
 
+def get_case_variants(identifier: str) -> list[str]:
+    """Get the values to try when looking up an identifier in Cybereason.
+
+    Cybereason "Equals" filters are case-sensitive, while Google SecOps stores
+    hostname entities in uppercase. The identifier is tried as given first (so
+    existing exact matches keep working), then in lowercase if that differs.
+
+    Args:
+        identifier (str): The entity identifier.
+
+    Returns:
+        list[str]: The identifier as given, followed by its lowercase form if different.
+
+    """
+    variants = [identifier]
+    if isinstance(identifier, str) and identifier.lower() != identifier:
+        variants.append(identifier.lower())
+
+    return variants
+
+
 def get_domain_from_entity(identifier):
     """
     Extract domain from entity identifier
