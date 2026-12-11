@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import abc
 import enum
+import logging
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Generic, Self, TypeVar, cast
 
@@ -26,6 +27,29 @@ import mp.core.file_utils
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+logger: logging.Logger = logging.getLogger(__name__)
+_EnumT = TypeVar("_EnumT", bound=enum.Enum)
+
+
+def parse_built_enum_list(raw_values: Sequence[Any] | None, enum_cls: type[_EnumT]) -> list[_EnumT]:
+    """Parse a sequence of built enum values, skipping unrecognized entries with a warning.
+
+    Args:
+        raw_values: Optional sequence of raw enum values from a built definition.
+        enum_cls: Target ``enum.Enum`` subclass.
+
+    Returns:
+        list[_EnumT]: Valid parsed enum members in original order.
+
+    """
+    parsed: list[_EnumT] = []
+    for raw in raw_values or ():
+        try:
+            parsed.append(enum_cls(raw))
+        except ValueError:
+            logger.warning("Skipping unrecognized %s value: %r", enum_cls.__name__, raw)
+    return parsed
 
 
 class RepresentableEnum(enum.Enum):
@@ -40,7 +64,9 @@ class RepresentableEnum(enum.Enum):
             The corresponding enum member
 
         """
-        str_to_enum: dict[str, Self] = {e.name.casefold(): e for e in cls}
+        str_to_enum: dict[str, Self] = {
+            name.casefold(): member for name, member in cls.__members__.items()
+        }
         return str_to_enum[s.casefold()]
 
     def to_string(self) -> str:

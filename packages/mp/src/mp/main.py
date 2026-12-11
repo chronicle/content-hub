@@ -40,7 +40,7 @@ from .core.logger.setup import setup_logging
 from .core.update_checker import UpdateChecker, get_mp_version, print_mp_version
 from .describe.regression_test import app as describe_regression_test_app
 from .describe.regression_test.accept_typer_app import app as describe_accept_app
-from .dev_env.typer_app import dev_env_app, login_app, pull_app, push_app
+from .dev_env.typer_app import dev_env_app, duplicate_app, login_app, pull_app, push_app
 from .format.typer_app import format_app
 from .pack.typer_app import pack_app
 from .run_pre_build_tests.typer_app import test_app
@@ -60,6 +60,7 @@ def main() -> None:
     app.add_typer(test_app)
     app.add_typer(pull_app)
     app.add_typer(push_app)
+    app.add_typer(duplicate_app)
     app.add_typer(login_app)
     app.add_typer(validate_app, name="validate")
     app.add_typer(describe.app, name="describe")
