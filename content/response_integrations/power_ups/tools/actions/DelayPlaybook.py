@@ -65,19 +65,19 @@ def wait():
     siemplify.script_name = SCRIPT_NAME
     try:
         target_date = arrow.get(siemplify.parameters["additional_data"])
-    except:  # order matters!
+    except Exception:  # order matters!
         try:
             target_date = arrow.get(
                 siemplify.parameters["additional_data"],
                 "M/D/YYYY H:mm:ss A",
             )
-        except:
+        except Exception:
             try:
                 target_date = arrow.get(
                     siemplify.parameters["additional_data"],
                     "M/D/YYYY HH:mm:ss A",
                 )
-            except:
+            except Exception:
                 target_date = arrow.get(
                     siemplify.parameters["additional_data"],
                     "M/D/YYYY HH:mm:ss",
