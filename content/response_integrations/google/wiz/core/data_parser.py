@@ -58,7 +58,35 @@ def build_issue_comment_object(issue_json: SingleJson) -> datamodels.IssueCommen
         The commented issue details.
 
     """
-    return datamodels.IssueComment.from_json(issue_json.get("data", {}).get("createIssueNote", {}).get("issueNote", {}))
+    data = issue_json.get("data") or {}
+    if "createCommentThreadComment" in data:
+        comment_data = (data.get("createCommentThreadComment") or {}).get("commentThread") or {}
+    else:
+        comment_data = (data.get("createIssueNote") or {}).get("issueNote") or {}
+    return datamodels.IssueComment.from_json(comment_data)
+
+
+def build_issue_comments_page(
+    response_json: SingleJson,
+) -> tuple[list[datamodels.WizIncidentComment], str | None, bool]:
+    """Parse a single page of comments from an IssueComments GraphQL response.
+
+    Args:
+        response_json: The JSON response data from the IssueComments query.
+
+    Returns:
+        A tuple of (comments, end_cursor, has_next_page).
+
+    """
+    issue_data = (response_json.get("data") or {}).get("issue") or {}
+    comment_thread = issue_data.get("commentThread") or {}
+    comments_connection = comment_thread.get("comments") or {}
+    nodes = comments_connection.get("nodes") or []
+    page_info = comments_connection.get("pageInfo") or {}
+    comments = [datamodels.WizIncidentComment(node) for node in nodes if isinstance(node, dict)]
+    end_cursor: str | None = page_info.get("endCursor")
+    has_next_page: bool = bool(page_info.get("hasNextPage"))
+    return comments, end_cursor, has_next_page
 
 
 def build_vulnerability_finding_object(

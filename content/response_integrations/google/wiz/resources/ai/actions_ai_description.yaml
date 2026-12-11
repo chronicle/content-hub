@@ -3,8 +3,8 @@ Add Comment To Issue:
     ### General Description
 
     Adds a comment to a specified issue in Wiz. This action initiates a state change
-    on the external Wiz platform by appending the provided text as a note to the target
-    issue's timeline.
+    on the external Wiz platform by appending the provided text as a comment to the
+    target issue's comment thread.
 
 
     ### Flow Description
@@ -13,17 +13,18 @@ Add Comment To Issue:
 
     2. Initializes the Wiz API client using the provided integration credentials.
 
-    3. Executes a GraphQL mutation (`createIssueNote`) via a POST request to the Wiz
-    API to append the comment to the specified issue.
+    3. Executes a GraphQL mutation (`createCommentThreadComment`) via a POST request
+    to the Wiz Comments API to append the comment to the specified issue.
 
-    4. Returns the JSON result containing the created comment details and an output
-    message confirming the successful execution.
+    4. Returns the JSON result containing the comment thread ID and an output message
+    confirming the successful execution.
 
 
     ### Additional Notes
 
-    Ensure the provided Issue ID is valid and accessible by the configured Wiz API
-    credentials. If the issue is not found, the action will raise an `IssueNotFoundError`.
+    Ensure the provided Issue ID is valid and that the configured Wiz service account
+    has the `write:comments` OAuth scope. If the issue is not found, the action will
+    raise an `IssueNotFoundError`.
   ai_short_description: >-
     Adds a comment to a specified issue in the Wiz platform via a GraphQL mutation.
   capabilities:
@@ -151,15 +152,18 @@ Get Issue Details:
 
     2. Initializes the Wiz API client with the configured credentials.
 
-    3. Executes a GraphQL query (`GetIssue`) against the Wiz API to fetch the issue
-    details.
+    3. Executes GraphQL queries (`GetIssue` and `IssueComments`) against the Wiz API
+    to fetch the issue details and associated comments.
 
-    4. Returns the retrieved issue information as a JSON result.
+    4. Returns the retrieved issue information (including `comments` when the
+    `read:comments` scope is granted) as a JSON result.
 
 
     ### Additional Notes
 
-    Ensure that the provided `Issue ID` is a valid service issue ID in Wiz.
+    Ensure that the provided `Issue ID` is a valid service issue ID in Wiz. The
+    `read:comments` OAuth scope is required to include issue comments; if missing,
+    comments are skipped gracefully with a warning.
   ai_short_description: >-
     Retrieves detailed information about a specific issue from Wiz using its unique
     identifier.
@@ -290,14 +294,16 @@ Ignore Issue:
     3. Initializes the Wiz API client.
 
     4. Executes a GraphQL mutation (`updateIssue`) via the Wiz API to update the issue
-    status to `REJECTED` and appends the resolution reason and note.
+    status to `REJECTED` with the resolution reason, then posts the resolution note via
+    the Wiz Comments API (`createCommentThreadComment`).
 
     5. Returns the updated issue details as a JSON result.
 
 
     ### Additional Notes
 
-    This action only works on Graph Control or Cloud Configuration issues.
+    This action only works on Graph Control or Cloud Configuration issues. Posting the
+    resolution note as a comment requires the `write:comments` OAuth scope.
   ai_short_description: >-
     Ignores a specified issue in Wiz by updating its status to REJECTED with a given
     reason and note.
@@ -849,8 +855,8 @@ Resolve Issue:
     reasons (e.g., Malicious Threat, Not Malicious Threat).
 
     3. Makes a POST request to the Wiz GraphQL API executing the `UpdateIssue` mutation
-    to change the issue's status to `RESOLVED` and apply the resolution reason and
-    note.
+    to change the issue's status to `RESOLVED` with the resolution reason, and posts any
+    provided resolution note as a comment via `createCommentThreadComment`.
 
     4. Returns the updated issue details as a JSON result and outputs a success message
     to the SecOps platform.
@@ -859,7 +865,8 @@ Resolve Issue:
     ### Additional Notes
 
     This action only works on Threat Detection issues within Wiz. Ensure the provided
-    Issue ID corresponds to a valid Threat Detection issue.
+    Issue ID corresponds to a valid Threat Detection issue. Posting a resolution note
+    requires the `write:comments` OAuth scope.
   ai_short_description: >-
     Resolves a specified Threat Detection issue in Wiz by updating its status and
     appending a resolution reason and note via the Wiz GraphQL API.
