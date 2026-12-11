@@ -796,3 +796,34 @@ def test_git_content_manager_detects_custom_vs_commercial() -> None:
     assert commercial_integ.isCustom is False
 
 
+def test_install_marketplace_integration_does_not_override_mapping() -> None:
+    """Test install_marketplace_integration explicitly passes override_mapping=False."""
+    gitsync = GitSyncManager.__new__(GitSyncManager)
+    gitsync._siemplify = MagicMock()
+    gitsync.logger = MagicMock()
+    gitsync._cache = {
+        "marketplace": [
+            {
+                "identifier": "GoogleCloudStorage",
+                "version": "10.0",
+                "isCertified": True,
+            }
+        ]
+    }
+
+    from ...core import GitSyncManager as git_sync_manager_module
+
+    with patch.object(git_sync_manager_module, "install_integration") as mock_install:
+        result = gitsync.install_marketplace_integration("GoogleCloudStorage")
+
+    assert result is True
+    mock_install.assert_called_once_with(
+        chronicle_soar=gitsync._siemplify,
+        integration_identifier="GoogleCloudStorage",
+        integration_name="GoogleCloudStorage",
+        version="10.0",
+        is_certified=True,
+        override_mapping=False,
+    )
+
+

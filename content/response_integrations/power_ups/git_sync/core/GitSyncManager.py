@@ -787,6 +787,7 @@ class GitSyncManager:
                 integration_name=integration_name,
                 version=version,
                 is_certified=is_certified,
+                override_mapping=False,
             )
             self.logger.info(f"{integration_name} installed successfully")
             return True

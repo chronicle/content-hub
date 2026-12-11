@@ -233,13 +233,15 @@ class SiemplifyApiClient:
         integration_id,
         integration_version,
         is_certified=True,
+        override_mapping=False,
     ):
         return install_integration(
             self.siemplify_soar,
             integration_identifier=integration_id,
             integration_name=integration_id,
             version=integration_version,
-            is_certified=is_certified
+            is_certified=is_certified,
+            override_mapping=override_mapping,
         )
 
     def export_package(self, integration):
