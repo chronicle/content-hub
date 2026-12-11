@@ -189,3 +189,45 @@ def test_status_sync_direction_after_watermark() -> None:
         )
         is None
     )
+
+
+def test_status_sync_direction_initial_seed() -> None:
+    # Unseeded RESOLVED Vega incident closes SecOps case even when stale and checkbox off.
+    assert (
+        status_sync_direction(
+            seeded=False,
+            bidirectional=False,
+            vega_closed=True,
+            secops_closed=False,
+            vega_updated_ms=50,
+            secops_updated_ms=500,
+            last_run_ms=200,
+        )
+        == SEVERITY_SYNC_TO_SECOPS
+    )
+    # Unseeded OPEN Vega incident never pushes SecOps closed → Vega on first touch.
+    assert (
+        status_sync_direction(
+            seeded=False,
+            bidirectional=True,
+            vega_closed=False,
+            secops_closed=True,
+            vega_updated_ms=50,
+            secops_updated_ms=500,
+            last_run_ms=200,
+        )
+        is None
+    )
+    # Unseeded already-aligned states are a no-op.
+    assert (
+        status_sync_direction(
+            seeded=False,
+            bidirectional=True,
+            vega_closed=True,
+            secops_closed=True,
+            vega_updated_ms=50,
+            secops_updated_ms=500,
+            last_run_ms=200,
+        )
+        is None
+    )

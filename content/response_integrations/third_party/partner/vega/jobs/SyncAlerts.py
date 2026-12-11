@@ -1145,6 +1145,12 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
     def _mark_case_assignee_seeded(self, case_id: int | str) -> None:
         self._mark_case_context_flag(case_id, constants.CASE_ASSIGNEE_SEEDED_CONTEXT_KEY, label="assignee")
 
+    def _is_case_status_seeded(self, case_id: int | str) -> bool:
+        return self._is_case_context_flag(case_id, constants.CASE_STATUS_SEEDED_CONTEXT_KEY)
+
+    def _mark_case_status_seeded(self, case_id: int | str) -> None:
+        self._mark_case_context_flag(case_id, constants.CASE_STATUS_SEEDED_CONTEXT_KEY, label="status")
+
     def _is_case_status_closed_from_secops(self, case_id: int | str) -> bool:
         return self._is_case_context_flag(case_id, constants.CASE_STATUS_CLOSED_FROM_SECOPS_CONTEXT_KEY)
 
@@ -1247,7 +1253,9 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
         vega_closed = vega_user_status_means_closed(user_status)
         secops_closed = bool(job_case.case_detail.is_closed)
         case_id = int(job_case.case_detail.id_)
+        seeded = self._is_case_status_seeded(case_id)
         direction = status_sync_direction(
+            seeded=seeded,
             bidirectional=self._is_status_sync_enabled(),
             vega_closed=vega_closed,
             secops_closed=secops_closed,
@@ -1256,6 +1264,8 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
             last_run_ms=int(self.last_run_time or 0),
         )
         if not direction:
+            if not seeded:
+                self._mark_case_status_seeded(case_id)
             return
         graphql_id = str(incident.get("id") or incident_id).strip()
         if direction == constants.SEVERITY_SYNC_TO_SECOPS:
@@ -1270,6 +1280,8 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
                         )
                         return
                     reason, _root = self._close_case_from_vega(job_case, incident)
+                    if not seeded:
+                        self._mark_case_status_seeded(case_id)
                     self.logger.info(
                         f"Closed SecOps case {case_id} from Vega incident {incident_id} "
                         f"reason={reason!r} comment={constants.STATUS_CLOSE_COMMENT!r}."

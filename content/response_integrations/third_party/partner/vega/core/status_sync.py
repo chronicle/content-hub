@@ -167,6 +167,7 @@ def format_secops_closure_for_vega(
 
 def status_sync_direction(
     *,
+    seeded: bool = True,
     bidirectional: bool,
     vega_closed: bool,
     secops_closed: bool,
@@ -174,12 +175,14 @@ def status_sync_direction(
     secops_updated_ms: int,
     last_run_ms: int,
 ) -> str | None:
-    """Sync only for updates after the job watermark (Max Hours Backwards / last_run).
+    """First touch: close SecOps case if Vega is RESOLVED (never push OPEN → Vega).
 
-    No first-touch seed. Checkbox off → no sync. Checkbox on → newer-wins (tie → Vega).
+    Later runs: sync only for updates after the job watermark when checkbox is on.
     """
     if vega_closed == secops_closed:
         return None
+    if not seeded:
+        return SEVERITY_SYNC_TO_SECOPS if (vega_closed and not secops_closed) else None
     if not bidirectional:
         return None
     watermark = int(last_run_ms or 0)

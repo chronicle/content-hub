@@ -63,6 +63,7 @@ VEGA_VERDICT_TAG_PREFIX = "Vega Verdict: "
 CASE_PRIORITY_SEEDED_CONTEXT_KEY = "vega_case_priority_seeded"
 CASE_ASSIGNEE_SEEDED_CONTEXT_KEY = "vega_case_assignee_seeded"
 CASE_COMMENTS_SEEDED_CONTEXT_KEY = "vega_case_comments_seeded"
+CASE_STATUS_SEEDED_CONTEXT_KEY = "vega_case_status_seeded"
 # Last Vega incident lastUpdated/updatedAt (ms) for which we wrote a case insight.
 CASE_INSIGHT_INCIDENT_UPDATED_MS_KEY = "vega_case_insight_incident_updated_ms"
 # Set when Sync Alerts pushes SecOps close → Vega RESOLVED; blocks echo close back.
