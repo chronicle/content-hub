@@ -13,8 +13,13 @@ from vega.jobs import SyncAlerts as job_module  # noqa: E402
 
 
 class _Logger:
+    def __init__(self) -> None:
+        self.errors: list[str] = []
+
     def info(self, *_a, **_k) -> None: ...
     def warn(self, *_a, **_k) -> None: ...
+    def error(self, msg, *_a, **_k) -> None:
+        self.errors.append(str(msg))
     def exception(self, *_a, **_k) -> None: ...
 
 
@@ -240,3 +245,92 @@ def test_sync_labels_off_does_nothing() -> None:
     job._params = SimpleNamespace(**{"labels(_bidirectional)": False})
     job.sync_labels(SimpleNamespace(case_detail=SimpleNamespace(id_="7", name="X", is_closed=False)))
     assert job.manager.calls == []
+
+
+def test_validate_params_collects_and_logs_all_invalid_fields() -> None:
+    import pytest
+    from vega.core.exceptions import VegaValidationException
+
+    job = _job()
+    job.manager = None
+    job._params = SimpleNamespace(
+        environment_name="",
+        api_root="http://insecure.example",
+        access_key_id="",
+        access_key="   ",
+        verify_ssl=True,
+        max_hours_backwards=-5,
+        max_alertsin_case=999,
+        vega_close_reason_mapping="{not-json",
+    )
+
+    with pytest.raises(VegaValidationException) as exc_info:
+        job._validate_params()
+
+    msg = str(exc_info.value)
+    for field in (
+        "Environment Name",
+        "API Root",
+        "Access Key ID",
+        "Access Key",
+        "Max Hours Backwards",
+        "Max Alerts in Case",
+        "Vega Close Reason Mapping",
+    ):
+        assert field in msg
+    assert len(job.logger.errors) == 7
+
+
+def test_validate_params_fails_and_logs_on_invalid_credentials() -> None:
+    import pytest
+    from vega.core.constants import MSG_INVALID_ACCESS_KEY_ID
+    from vega.core.exceptions import VegaUnauthorizedException, VegaValidationException
+
+    class _BadAuthManager:
+        def test_connection(self) -> bool:
+            raise VegaUnauthorizedException(MSG_INVALID_ACCESS_KEY_ID)
+
+    job = _job()
+    job.manager = _BadAuthManager()
+    job._params = SimpleNamespace(
+        environment_name="Default Environment",
+        api_root="https://api.vega.io",
+        access_key_id="bad-kid",
+        access_key="secret",
+        verify_ssl=True,
+        max_hours_backwards=12,
+        max_alertsin_case=30,
+        vega_close_reason_mapping='{"MALICIOUS":"Malicious","*":"Inconclusive"}',
+    )
+
+    with pytest.raises(VegaValidationException, match=MSG_INVALID_ACCESS_KEY_ID):
+        job._validate_params()
+
+    assert job.logger.errors == [MSG_INVALID_ACCESS_KEY_ID]
+
+
+def test_validate_params_succeeds_with_valid_config_and_login() -> None:
+    checked: list[bool] = []
+
+    class _GoodAuthManager:
+        def test_connection(self) -> bool:
+            checked.append(True)
+            return True
+
+    job = _job()
+    job.manager = _GoodAuthManager()
+    job._params = SimpleNamespace(
+        environment_name="Default Environment",
+        api_root="https://api.vega.io",
+        access_key_id="kid",
+        access_key="good-secret",
+        verify_ssl=True,
+        max_hours_backwards=0,
+        max_alertsin_case=30,
+        vega_close_reason_mapping="",
+    )
+
+    job._validate_params()
+
+    assert checked == [True]
+    assert job.logger.errors == []

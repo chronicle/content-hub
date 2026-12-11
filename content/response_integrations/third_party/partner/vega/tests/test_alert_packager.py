@@ -149,3 +149,30 @@ def test_packager_max_events_zero_means_no_secops_events() -> None:
 
     packages = create_alerts([(ENTITY_TYPE_ALERT, related)], siemplify, max_events_in_alert=0)
     assert packages[0].events == []
+
+
+def test_packager_puts_labels_actors_targets_in_extensions_not_events() -> None:
+    import json
+
+    related = set_soar_meta(
+        {
+            "id": "alert-1",
+            "name": "Phish",
+            "labels": [{"id": "l1", "name": "phish", "color": "#ff0000"}],
+            "actors": [{"field": "user", "values": ["alice@example.com"]}],
+            "targets": [{"field": "host", "values": ["srv-1"]}],
+            "alert_events": [{"name": "login"}],
+        },
+        incident_id="inc-1",
+        case_title="VINC-1 - Campaign",
+        signal_rank=1,
+    )
+    siemplify = SimpleNamespace(context=SimpleNamespace(connector_info=SimpleNamespace(environment="Default")))
+    _install_fake_sdk()
+    from core.AlertPackager import create_alerts
+
+    signal = create_alerts([(ENTITY_TYPE_ALERT, related)], siemplify)[0]
+    assert json.loads(signal.extensions["labels"]) == [{"name": "phish", "color": "#ff0000"}]
+    assert json.loads(signal.extensions["actors"]) == [{"field": "user", "values": ["alice@example.com"]}]
+    assert json.loads(signal.extensions["targets"]) == [{"field": "host", "values": ["srv-1"]}]
+    assert "labels" not in signal.events[0]

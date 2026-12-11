@@ -70,7 +70,14 @@ from ..core.status_sync import (
 )
 from ..core.sync_bulk import incident_index_keys, ms_to_iso
 from ..core.exceptions import VegaValidationException
-from ..core.utils import parse_int_in_range, parse_iso_timestamp, to_graphql_enum
+from ..core.utils import (
+    format_user_facing_error,
+    normalize_api_root,
+    parse_int_in_range,
+    parse_iso_timestamp,
+    require_secret,
+    to_graphql_enum,
+)
 from ..core.VegaManager import VegaClientConfig, VegaManager
 
 if TYPE_CHECKING:
@@ -154,19 +161,76 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
         self._deadline: float | None = None
 
     def _init_api_clients(self) -> None:
-        self.manager = VegaManager(
-            VegaClientConfig(
-                api_root=self.params.api_root,
-                access_key_id=self.params.access_key_id,
-                access_key=self.params.access_key,
-                verify_ssl=bool(self.params.verify_ssl),
-            ),
-            logger_instance=self.logger,
-        )
+        # Defer client construction until _validate_params validates all fields.
+        return None
 
     def _validate_params(self) -> None:
-        # Fail fast before dedup/sync so invalid caps are never ignored on empty runs.
-        max_alerts = self._max_alerts_in_case()
+        # Validate every configurable field before auth or sync so all invalid values are logged and fail the job.
+        errors: list[str] = []
+
+        def _check(callback: Any) -> Any:
+            try:
+                return callback()
+            except VegaValidationException as exc:
+                text = str(exc).strip()
+                if text and text not in errors:
+                    errors.append(text)
+                return None
+
+        env_name = str(getattr(self.params, "environment_name", "") or "").strip()
+        if not env_name:
+            errors.append(f"{constants.PARAM_ENVIRONMENT_NAME} is required. Enter a valid {constants.PARAM_ENVIRONMENT_NAME}.")
+
+        _check(lambda: normalize_api_root(getattr(self.params, "api_root", None)))
+        _check(lambda: require_secret(getattr(self.params, "access_key_id", None), constants.PARAM_ACCESS_KEY_ID))
+        _check(lambda: require_secret(getattr(self.params, "access_key", None), constants.PARAM_ACCESS_KEY))
+        _check(
+            lambda: parse_int_in_range(
+                getattr(self.params, "max_hours_backwards", None),
+                constants.PARAM_MAX_HOURS_BACKWARDS,
+                constants.MAX_HOURS_BACKWARDS_MIN,
+                constants.MAX_HOURS_BACKWARDS_MAX,
+            )
+        )
+        max_alerts = _check(self._max_alerts_in_case)
+
+        raw_mapping = getattr(self.params, constants.VEGA_CLOSE_REASON_MAPPING_PARAM_ATTR, None)
+        if raw_mapping is not None and str(raw_mapping).strip():
+            _, mapping_err = parse_vega_close_reason_mapping(
+                raw_mapping if isinstance(raw_mapping, str) else str(raw_mapping)
+            )
+            if mapping_err:
+                errors.append(
+                    f"{constants.PARAM_VEGA_CLOSE_REASON_MAPPING} must be a valid JSON object "
+                    "mapping Vega verdicts to SecOps close reasons."
+                )
+
+        if errors:
+            for item in errors:
+                self.logger.error(item)
+            msg = "\n".join(errors)
+            self.error_msg = msg
+            raise VegaValidationException(msg)
+
+        if self.manager is None:
+            self.manager = VegaManager(
+                VegaClientConfig(
+                    api_root=self.params.api_root,
+                    access_key_id=self.params.access_key_id,
+                    access_key=self.params.access_key,
+                    verify_ssl=bool(getattr(self.params, "verify_ssl", True)),
+                ),
+                logger_instance=self.logger,
+            )
+
+        try:
+            self.manager.test_connection()
+        except Exception as exc:
+            msg = format_user_facing_error(exc)
+            self.logger.error(msg)
+            self.error_msg = msg
+            raise VegaValidationException(msg) from None
+
         self.logger.info(
             f"Max Alerts in Case validated: {max_alerts} "
             f"(allowed {constants.MAX_ALERTS_IN_CASE_MIN}-{constants.MAX_ALERTS_IN_CASE_MAX})."
@@ -534,7 +598,8 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
         """Priority step: merge duplicate Vega-tagged cases in the job time range.
 
         Merges open cases that share one Vega incident id (oldest wins) with no
-        comment/tag. Incident ids for cases synced before come from ``processed_items``;
+        comment/tag. A duplicate that would exceed Max Alerts in Case is not merged;
+        it gets one "extra case" wall note instead. Incident ids for cases synced before come from ``processed_items``;
         only new cases, and cases that turn out to be in a duplicate group, load an
         overview. Returns the case ids merged away.
         """
@@ -1078,8 +1143,10 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
             self._sync_case_incident_severity(job_case, bidirectional=self._is_severity_sync_enabled())
 
     def sync_assignee(self, job_case: JobCase) -> None:
-        """First-touch populate from Vega; later runs only when Assignee (Bidirectional) is on."""
+        """Assignee sync (first-touch populate and later bi-di) only when Assignee (Bidirectional) is on."""
         if not self.manager:
+            return
+        if not self._is_assignee_sync_enabled():
             return
         if job_case.case_detail.is_closed:
             return

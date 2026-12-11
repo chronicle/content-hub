@@ -19,6 +19,7 @@ from .constants import (
     VENDOR_NAME,
 )
 from .mapping import (
+    _display_labels,
     alert_priority,
     normalize_alert_event,
     record_display_id,
@@ -262,6 +263,9 @@ def create_alerts(
             "signal_verdict": str(record.get("verdict") or "").strip(),
             "signal_status": str(record.get("status") or "").strip(),
             "mitre": _mitre_text(mitre),
+            "labels": _mitre_text(_display_labels(record.get("labels"))),
+            "actors": _mitre_text(record.get("actors")),
+            "targets": _mitre_text(record.get("targets")),
             "also_in": _also_in_incidents(record if isinstance(record, dict) else {}, incident_id),
             "vega_incident_id": incident_id,
             "vega_signal_rank": rank,

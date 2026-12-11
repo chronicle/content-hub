@@ -616,9 +616,9 @@ def test_child_events_stay_scoped_to_parent_alert() -> None:
     assert event["vega_id"] == "alert-1"
     assert event["vega_incident_id"] == "inc-1"
     assert event["vega_entity_type"] == "Alert Event"
-    assert json.loads(event["labels"]) == [{"name": "phish", "color": "#ff0000"}]
-    assert event["vega_label_names"] == "phish"
-    assert event["vega_incident_label_names"] == "campaign"
+    assert "labels" not in event
+    assert "vega_label_names" not in event
+    assert "vega_incident_label_names" not in event
 
 
 def test_alert_event_payload_maps_dynamic_api_fields() -> None:
