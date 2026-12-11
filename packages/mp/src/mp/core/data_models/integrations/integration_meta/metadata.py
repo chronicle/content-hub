@@ -25,7 +25,7 @@ import mp.core.constants
 import mp.core.file_utils
 import mp.core.utils
 from mp.core import exclusions
-from mp.core.data_models.abc import RepresentableEnum, SingularComponentMetadata
+from mp.core.data_models.abc import RepresentableEnum, SingularComponentMetadata, parse_built_enum_list
 from mp.core.data_models.integrations.integration_meta.ai.metadata import IntegrationAiMetadata
 from mp.core.data_models.integrations.integration_meta.ai.product_categories import (
     PRODUCT_CATEGORY_TO_DEF_PRODUCT_CATEGORY,
@@ -260,7 +260,7 @@ class IntegrationMetadata(SingularComponentMetadata[BuiltIntegrationMetadata, No
 
         svg: str | None = built.get("SVGImage")
         if svg is None:
-            svg = built["SvgImage"]
+            svg = built.get("SvgImage")
 
         return cls(
             categories=built.get("Categories") or [],
@@ -278,9 +278,7 @@ class IntegrationMetadata(SingularComponentMetadata[BuiltIntegrationMetadata, No
             is_custom=built.get("IsCustom", False),
             is_available_for_community=built.get("IsAvailableForCommunity", True),
             is_powerup=built.get("IsPowerUp", False),
-            product_categories=[
-                IntegrationProductCategory(category) for category in (built.get("ProductCategories") or [])
-            ],
+            product_categories=parse_built_enum_list(built.get("ProductCategories"), IntegrationProductCategory),
             google_secops_product=built.get("GoogleSecOpsProduct", False),
         )
 
