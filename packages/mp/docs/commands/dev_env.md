@@ -124,11 +124,14 @@ mp push playbook [PLAYBOOK] [OPTIONS]
 
 **Options:**
 
-| Option             | Description                                           | Type   | Default |
-|:-------------------|:------------------------------------------------------|:-------|:--------|
-| `--src`            | Source folder, where the content will be pushed from. | `Path` | `None`  |
-| `--include-blocks` | Push all playbook dependent blocks.                   | `bool` | `False` |
-| `--keep-zip`       | Keep the generated zip file after pushing.            | `bool` | `False` |
+| Option             | Description                                                                   | Type   | Default |
+|:-------------------|:------------------------------------------------------------------------------|:-------|:--------|
+| `--src`            | Source folder, where the content will be pushed from.                         | `Path` | `None`  |
+| `--include-blocks` | Push all playbook dependent blocks.                                           | `bool` | `False` |
+| `--replace`        | Safely replace existing playbook and shared blocks in place (no duplicates).  | `bool` | `False` |
+| `--folder`         | Push playbook into a specific SOAR folder (created automatically if missing). | `str`  | `None`  |
+| `--enable`         | Automatically enable the pushed playbook on the SOAR platform.                | `bool` | `False` |
+| `--keep-zip`       | Keep the generated zip file after pushing.                                    | `bool` | `False` |
 
 ### `push view`
 
@@ -277,11 +280,12 @@ mp pull integration [INTEGRATION] [OPTIONS]
 | Option       | Description                                                             | Type   | Default |
 |:-------------|:------------------------------------------------------------------------|:-------|:--------|
 | `--dst`      | Destination folder. Defaults to the `.downloads` directory in the repo. | `Path` | `None`  |
+| `--staging`  | Pull the integration from staging mode.                                 | `bool` | `False` |
 | `--keep-zip` | Keep the zip file after pulling.                                        | `bool` | `False` |
 
 ### `pull playbook`
 
-Pull and deconstruct a playbook from the dev environment.
+Pull and deconstruct one or more playbooks from the dev environment.
 
 **Usage:**
 
@@ -291,15 +295,41 @@ mp pull playbook [PLAYBOOK] [OPTIONS]
 
 **Arguments:**
 
-* `PLAYBOOK`: The playbook to pull.
+* `[PLAYBOOK]`: *(Optional when `--folder` is set)* The playbook name or identifier to pull. Omit to pull all playbooks in `--folder`.
 
 **Options:**
 
 | Option             | Description                                                             | Type   | Default |
 |:-------------------|:------------------------------------------------------------------------|:-------|:--------|
 | `--dst`            | Destination folder. Defaults to the `.downloads` directory in the repo. | `Path` | `None`  |
+| `--folder`         | Pull playbook(s) from a specific SOAR folder (category).                | `str`  | `None`  |
 | `--include-blocks` | Pull all playbook dependent blocks.                                     | `bool` | `False` |
 | `--keep-zip`       | Keep the zip file after pulling.                                        | `bool` | `False` |
+
+### `duplicate playbook`
+
+Duplicate an installed playbook within the SecOps environment, optionally duplicating all nested blocks and updating block references.
+
+**Usage:**
+
+```bash
+mp duplicate playbook [PLAYBOOK] [OPTIONS]
+```
+
+**Arguments:**
+
+* `PLAYBOOK`: Installed playbook name or UUID identifier to duplicate.
+
+**Options:**
+
+| Option                        | Description                                                                | Type   | Default |
+|:------------------------------|:---------------------------------------------------------------------------|:-------|:--------|
+| `--target-folder`, `--folder` | Target SOAR folder (category) for the duplicate (created if missing).      | `str`  | `None`  |
+| `--new-name`                  | Custom display name for the duplicated playbook.                           | `str`  | `None`  |
+| `--duplicate-blocks`          | Also duplicate all nested blocks and rewrite references in the duplicate.  | `bool` | `False` |
+| `--block-prefix`              | Optional prefix for duplicated block names when `--duplicate-blocks` set.            | `str`  | `None`  |
+| `--enable`                    | Automatically enable the duplicated playbook on the SOAR platform.                   | `bool` | `False` |
+| `--replace`                   | Safely replace an existing target playbook (and duplicated blocks) in place.         | `bool` | `False` |
 
 ### `pull view`
 
