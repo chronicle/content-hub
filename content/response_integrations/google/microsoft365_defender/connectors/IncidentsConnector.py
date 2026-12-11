@@ -14,7 +14,7 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 import sys
 
 from EnvironmentCommon import GetEnvironmentCommonFactory
@@ -59,11 +59,13 @@ from ..core.constants import (
 from ..core.Microsoft365DefenderManager import Microsoft365DefenderManager
 from ..core.UtilsManager import (
     pass_severity_filter,
-    validate_end_time,
     read_existing_incidents,
-    write_existing_incidents,
     read_last_too_many_requests_occurrence,
+    read_processed_incident_timestamps,
+    validate_end_time,
+    write_existing_incidents,
     write_last_too_many_requests_occurrence,
+    write_processed_incident_timestamps,
 )
 
 
@@ -270,6 +272,11 @@ def main(is_test_run):
         siemplify.LOGGER.info(
             f"Successfully loaded {len(existing_incidents)} existing Incident ids"
         )
+        existing_incident_timestamps = read_processed_incident_timestamps(siemplify)
+        siemplify.LOGGER.info(
+            f"Successfully loaded {len(existing_incident_timestamps)} "
+            f"processed incident timestamps"
+        )
 
         manager = Microsoft365DefenderManager(
             api_root=api_root,
@@ -294,6 +301,7 @@ def main(is_test_run):
         )
 
         fetched_incidents = []
+        processed_incident_timestamps: dict[str, str] = {}
         filtered_incidents = manager.get_incidents(
             existing_incidents=existing_incidents,
             limit=fetch_limit,
@@ -307,6 +315,7 @@ def main(is_test_run):
             connector_starting_time=connector_starting_time,
             python_process_timeout=script_timeout,
             is_tracking_enabled=not disable_alert_tracking,
+            existing_incident_timestamps=existing_incident_timestamps,
         )
 
         siemplify.LOGGER.info(f"Fetched {len(filtered_incidents)} incidents")
@@ -318,16 +327,17 @@ def main(is_test_run):
             filtered_incidents = filtered_incidents[:1]
 
         for incident in filtered_incidents:
-            try:
-                if is_approaching_timeout(
-                    connector_starting_time=connector_starting_time,
-                    python_process_timeout=script_timeout,
-                ):
-                    siemplify.LOGGER.info(
-                        "Timeout is approaching. Connector will gracefully exit"
-                    )
-                    break
+            if is_approaching_timeout(
+                connector_starting_time=connector_starting_time,
+                python_process_timeout=script_timeout,
+            ):
+                siemplify.LOGGER.info(
+                    "Timeout is approaching. Connector will gracefully exit"
+                )
+                break
 
+            incident_failed = False
+            try:
                 siemplify.LOGGER.info(
                     f"Started processing incident {incident.incident_id} - {incident.incident_name}"
                 )
@@ -412,6 +422,7 @@ def main(is_test_run):
                     )
 
             except Exception as e:
+                incident_failed = True
                 siemplify.LOGGER.error(
                     f"Failed to process incident {incident.incident_id}"
                 )
@@ -419,6 +430,11 @@ def main(is_test_run):
 
                 if is_test_run:
                     raise
+            finally:
+                if not incident_failed and incident.last_update_time:
+                    processed_incident_timestamps[str(incident.incident_id)] = (
+                        incident.last_update_time
+                    )
 
             siemplify.LOGGER.info(
                 f"Finished processing incident {incident.incident_id}"
@@ -431,8 +447,33 @@ def main(is_test_run):
                 siemplify, manager.too_many_request_last_occurrence
             )
 
+            checked_empty_timestamps = (
+                manager.checked_empty_incident_timestamps
+                if isinstance(manager.checked_empty_incident_timestamps, dict)
+                else {}
+            )
+            updated_incident_timestamps = {
+                **checked_empty_timestamps,
+                **processed_incident_timestamps,
+            }
+            write_processed_incident_timestamps(
+                siemplify,
+                existing_incident_timestamps,
+                updated_incident_timestamps,
+                limit_of_incidents=LIMIT_OF_INCIDENTS_TO_STORE,
+            )
+
             if not fetched_incidents:
-                if manager.too_many_request_last_occurrence is None:
+                is_fetch_incomplete = manager.is_fetch_incomplete is True
+                completed_window_end = (
+                    manager.completed_window_end
+                    if isinstance(manager.completed_window_end, datetime)
+                    else None
+                )
+                if (
+                    manager.too_many_request_last_occurrence is None
+                    and not is_fetch_incomplete
+                ):
                     last_timestamp = convert_datetime_to_unix_time(
                         min(
                             utc_now(),
@@ -441,10 +482,25 @@ def main(is_test_run):
                     )
                     siemplify.LOGGER.info(f"Last timestamp is: {last_timestamp}")
                     siemplify.save_timestamp(new_timestamp=last_timestamp)
-                else:
+                elif (
+                    completed_window_end is not None
+                    and completed_window_end > last_success_time
+                ):
+                    last_timestamp = convert_datetime_to_unix_time(completed_window_end)
+                    siemplify.LOGGER.info(
+                        f"Advancing timestamp to completed sub-window end: "
+                        f"{last_timestamp}"
+                    )
+                    siemplify.save_timestamp(new_timestamp=last_timestamp)
+                elif manager.too_many_request_last_occurrence is not None:
                     siemplify.LOGGER.info(
                         "TooManyRequests error occurred during fetch. "
                         "Timestamp will not be advanced."
+                    )
+                else:
+                    siemplify.LOGGER.info(
+                        "Connector fetch stopped early before completing the time "
+                        "window. Timestamp will not be advanced."
                     )
             elif len(fetched_incidents) == 1:
                 write_existing_incidents(

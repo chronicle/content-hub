@@ -18,24 +18,27 @@ import datetime
 import hashlib
 import itertools
 import json
-from typing import TYPE_CHECKING
+import math
 import re
+from typing import TYPE_CHECKING
+
 import requests
 
 from soar_sdk.SiemplifyUtils import (
     convert_string_to_datetime,
     convert_timezone,
-    utc_now,
     unix_now,
+    utc_now,
 )
+
 from TIPCommon.base.job.job_case import JobCase
 from TIPCommon.consts import DATETIME_FORMAT, UNIX_FORMAT
 from TIPCommon.data_models import AlertCard
 from TIPCommon.smp_io import (
-    read_ids,
-    write_ids_with_timestamp,
-    write_content,
     read_content,
+    read_ids,
+    write_content,
+    write_ids_with_timestamp,
 )
 from TIPCommon.types import SingleJson
 
@@ -44,11 +47,14 @@ from .constants import (
     ALERT_KEYS_DATETIME_SUFFIX,
     ALERT_UNIQUE_ID_HASH_SUFFIX_PATTERN,
     ALERT_UNIQUE_ID_KEY,
-    SEVERITIES,
-    TIMEFRAME_MAPPING,
-    SEVERITY_MAP,
-    M365_INCIDENT_ID_CONTEXT_KEY,
     ENTITY_TYPE,
+    LIMIT_OF_INCIDENTS_TO_STORE,
+    M365_INCIDENT_ID_CONTEXT_KEY,
+    PROCESSED_INCIDENT_TIMESTAMPS_DB_KEY,
+    PROCESSED_INCIDENT_TIMESTAMPS_FILE_NAME,
+    SEVERITIES,
+    SEVERITY_MAP,
+    TIMEFRAME_MAPPING,
 )
 from .Microsoft365DefenderExceptions import (
     APIPermissionError,
@@ -76,6 +82,10 @@ def validate_response(response, error_msg="An error occurred"):
     try:
         if response.status_code == 429:
             retry_after = response.headers.get("Retry-After")
+            if not retry_after and isinstance(getattr(response, "text", None), str):
+                match = re.search(r"in\s+(\d+)\s+seconds?", response.text, re.IGNORECASE)
+                if match:
+                    retry_after = match.group(1)
             raise TooManyRequestsError(
                 "Too many queries were executed. Rate limit is reached. ",
                 retry_after=retry_after,
@@ -345,6 +355,96 @@ def write_existing_incidents(
     existing_incidents.update(new_existing_incidents)
 
     write_ids_with_timestamp(siemplify, existing_incidents)
+
+
+def parse_retry_after_seconds(
+    retry_after: str | int | float | None,
+    default_wait: int,
+) -> int:
+    """Parse a Retry-After header or error value into positive wait seconds.
+
+    Args:
+        retry_after: Raw Retry-After value from HTTP header or error body.
+        default_wait: Fallback wait time in seconds when parsing fails.
+
+    Returns:
+        Wait time in whole seconds.
+    """
+    if retry_after is None:
+        return default_wait
+
+    try:
+        parsed = float(str(retry_after).strip())
+
+    except (TypeError, ValueError):
+        return default_wait
+
+    if not math.isfinite(parsed) or parsed <= 0:
+        return default_wait
+
+    return math.ceil(parsed)
+
+
+def read_processed_incident_timestamps(
+    siemplify: ChronicleSOAR,
+) -> dict[str, str]:
+    """Read persisted lastUpdateDateTime values for previously checked incidents.
+
+    Args:
+        siemplify: Connector execution instance.
+
+    Returns:
+        Mapping of incident ID to last checked ISO timestamp string.
+    """
+    timestamps = read_content(
+        siemplify,
+        file_name=PROCESSED_INCIDENT_TIMESTAMPS_FILE_NAME,
+        db_key=PROCESSED_INCIDENT_TIMESTAMPS_DB_KEY,
+        default_value_to_return={},
+    )
+    if not isinstance(timestamps, dict):
+        return {}
+
+    return timestamps
+
+
+def write_processed_incident_timestamps(
+    siemplify: ChronicleSOAR,
+    existing_timestamps: dict[str, str],
+    updated_timestamps: dict[str, str],
+    *,
+    limit_of_incidents: int = LIMIT_OF_INCIDENTS_TO_STORE,
+) -> None:
+    """Persist updated lastUpdateDateTime values for checked incidents.
+
+    Args:
+        siemplify: Connector execution instance.
+        existing_timestamps: Previously stored incident timestamp mapping.
+        updated_timestamps: Newly checked incident timestamps to merge.
+        limit_of_incidents: Maximum number of incident entries to retain.
+    """
+    if not updated_timestamps:
+        return
+
+    merged_timestamps = {
+        key: value
+        for key, value in existing_timestamps.items()
+        if key not in updated_timestamps
+    }
+
+    merged_timestamps.update(updated_timestamps)
+    if len(merged_timestamps) > limit_of_incidents:
+        start_index = len(merged_timestamps) - limit_of_incidents
+        merged_timestamps = dict(
+            itertools.islice(merged_timestamps.items(), start_index, None)
+        )
+
+    write_content(
+        siemplify,
+        content_to_write=merged_timestamps,
+        file_name=PROCESSED_INCIDENT_TIMESTAMPS_FILE_NAME,
+        db_key=PROCESSED_INCIDENT_TIMESTAMPS_DB_KEY,
+    )
 
 
 def write_last_too_many_requests_occurrence(siemplify, encountered_at):
