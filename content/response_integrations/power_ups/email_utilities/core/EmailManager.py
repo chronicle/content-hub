@@ -1887,6 +1887,32 @@ class EmailManager:
 
         return entities_list
 
+    @staticmethod
+    def _decode_safelinks_url(url: str) -> str:
+        """Extract the target URL from a verified Outlook SafeLinks URL."""
+        if not url:
+            return url
+        try:
+            parsed_url = urlparse(url)
+            hostname = (parsed_url.hostname or "").lower()
+            if hostname == "safelinks.protection.outlook.com" or hostname.endswith(
+                ".safelinks.protection.outlook.com"
+            ):
+                query_params = parse_qs(parsed_url.query)
+                url_values = next(
+                    (
+                        values
+                        for key, values in query_params.items()
+                        if key.lower() == "url" and values
+                    ),
+                    None,
+                )
+                if url_values:
+                    return url_values[0]
+        except ValueError:
+            pass
+        return url
+
     def create_entities(
         self,
         create_base_entities,
@@ -2085,18 +2111,9 @@ class EmailManager:
                                 entity = urldefense_decoder.decode(entity)
                             except Exception:
                                 pass
-                        if (
-                            "safelinks.protection.outlook.com" in entity.lower()
-                            and entity_type == "DestinationURL"
-                        ):
-                            # if the URL contains safelinks, use urlparse and parse_qs to
-                            # extract to the correct URL
-                            try:
-                                entity = parse_qs(urlparse(entity.lower()).query)[
-                                    "url"
-                                ][0]
-                            except Exception:
-                                pass
+                        if entity_type == "DestinationURL":
+                            # if the URL is an Outlook SafeLink, extract the target URL
+                            entity = self._decode_safelinks_url(entity)
 
                     self.create_entity_with_relation(
                         entity,
