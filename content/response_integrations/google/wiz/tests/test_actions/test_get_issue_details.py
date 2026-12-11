@@ -63,12 +63,16 @@ def test_get_issue_details_action_success(
     issue: datamodels.Issue = copy.deepcopy(ISSUE)
     wiz.add_issue(issue)
     get_issue_details.main()
-    assert len(script_session.request_history) == 2
+    expected_json = copy.deepcopy(issue.to_json())
+    expected_json["comments"] = common.GET_ISSUE_COMMENTS["data"]["issue"]["commentThread"][
+        "comments"
+    ]["nodes"]
+    assert len(script_session.request_history) == 3
     assert action_output.results == ActionOutput(
         output_message=SUCCESS_OUTPUT_MESSAGE,
         result_value=True,
         execution_state=ExecutionState.COMPLETED,
-        json_output=ActionJsonOutput(json_result=issue.to_json()),
+        json_output=ActionJsonOutput(json_result=expected_json),
     )
 
 

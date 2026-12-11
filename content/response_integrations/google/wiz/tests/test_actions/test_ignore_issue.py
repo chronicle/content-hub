@@ -69,7 +69,7 @@ def test_ignore_issue_action_success(
     ignore_issue.main()
 
     assert issue.status == constants.STATUS_REJECTED
-    assert len(script_session.request_history) == 2
+    assert len(script_session.request_history) == 3
     assert action_output.results == ActionOutput(
         output_message=SUCCESS_OUTPUT_MESSAGE,
         result_value=True,

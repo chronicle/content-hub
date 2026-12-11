@@ -22,7 +22,8 @@ import pytest
 
 from wiz.core import constants
 from wiz.core.auth_manager import SessionAuthenticationParameters, _generate_token, get_auth_url
-from wiz.core.exceptions import InvalidCredsError, IssueNotFoundError
+from wiz.core.datamodels import Issue
+from wiz.core.exceptions import InvalidCredsError, IssueNotFoundError, WizManagerError
 from wiz.core.utils import get_integration_parameters
 
 from . import common
@@ -33,7 +34,6 @@ if TYPE_CHECKING:
     from tests.core.session import WizSession
 
     from wiz.core.api_client import WizApiClient
-    from wiz.core.datamodels import Issue
 
 
 ISSUE: Issue = common.ISSUE
@@ -118,13 +118,16 @@ class TestApiManager:
         issue_id: str = issue.issue_id
         wiz.add_issue(issue)
 
-        manager.get_issue_details(issue_id=issue_id)
+        result = manager.get_issue_details(issue_id=issue_id)
 
-        assert len(script_session.request_history) == 1
+        assert len(script_session.request_history) == 2
         assert script_session.request_history[0].response.status_code == 200
         assert script_session.request_history[0].response.json() == {
             "data": {"issue": issue.to_json()}
         }
+        assert script_session.request_history[1].response.status_code == 200
+        assert len(result.comments) == 1
+        assert result.comments[0].message == "Test Comment from Wiz Comments API."
 
     def test_get_issue_details_failure(
         self,
@@ -244,9 +247,10 @@ class TestApiManager:
         )
 
         assert issue.status == constants.STATUS_REJECTED
-        assert len(script_session.request_history) == 1
+        assert len(script_session.request_history) == 2
         assert script_session.request_history[0].response.status_code == 200
         assert script_session.request_history[0].response.json() == common.IGNORE_ISSUE
+        assert script_session.request_history[1].response.json() == common.ADD_COMMENT_TO_ISSUE
 
     def test_resolve_issue_success(
         self,
@@ -254,10 +258,10 @@ class TestApiManager:
         wiz: Wiz,
         script_session: WizSession,
     ) -> None:
-        """Test reopen issue success.
+        """Test resolve issue success.
 
-        Verify that the reopen_issue method successfully reopens an issue and returns a
-        200 status code.
+        Verify that the resolve_issue method updates status and posts the
+        resolution note via the Wiz Comments API.
 
         Args:
             manager (WizApiClient): WizApiClient object.
@@ -276,9 +280,322 @@ class TestApiManager:
         )
 
         assert issue.status == constants.STATUS_RESOLVED
-        assert len(script_session.request_history) == 1
+        assert len(script_session.request_history) == 2
         assert script_session.request_history[0].response.status_code == 200
         assert script_session.request_history[0].response.json() == common.RESOLVE_ISSUE
+        assert script_session.request_history[1].response.json() == common.ADD_COMMENT_TO_ISSUE
+
+    def test_add_comment_uses_comments_api_mutation(
+        self,
+        manager: WizApiClient,
+        wiz: Wiz,
+        script_session: WizSession,
+    ) -> None:
+        """Verify add_comment_to_issue sends createCommentThreadComment with AddCommentInput."""
+        wiz.cleanup_issues()
+        issue: Issue = copy.deepcopy(ISSUE)
+        wiz.add_issue(issue)
+
+        result = manager.add_comment_to_issue(issue_id=issue.issue_id, comment="Hello Wiz")
+
+        assert result.comment_id == "a52184e4-4f61-418b-924e-3e144cd9cd32"
+        sent_payload = script_session.request_history[0].request.kwargs["json"]
+        assert "createCommentThreadComment" in sent_payload["query"]
+        assert "createIssueNote" not in sent_payload["query"]
+        assert sent_payload["variables"] == {
+            "input": {
+                "subjectId": issue.issue_id,
+                "subjectType": "ISSUE",
+                "body": "Hello Wiz",
+            }
+        }
+
+    def test_get_issue_comments_paginates_and_handles_null_thread(
+        self,
+        manager: WizApiClient,
+    ) -> None:
+        """Verify get_issue_comments paginates across cursors and handles null commentThread."""
+        page1 = MagicMock(status_code=200)
+        page1.json.return_value = {
+            "data": {
+                "issue": {
+                    "commentThread": {
+                        "comments": {
+                            "nodes": [{"id": "c1", "body": "First"}],
+                            "pageInfo": {"hasNextPage": True, "endCursor": "cursor-1"},
+                        }
+                    }
+                }
+            }
+        }
+        page2 = MagicMock(status_code=200)
+        page2.json.return_value = {
+            "data": {
+                "issue": {
+                    "commentThread": {
+                        "comments": {
+                            "nodes": [{"id": "c2", "body": "Second"}],
+                            "pageInfo": {"hasNextPage": False, "endCursor": None},
+                        }
+                    }
+                }
+            }
+        }
+        null_thread = MagicMock(status_code=200)
+        null_thread.json.return_value = {"data": {"issue": {"commentThread": None}}}
+
+        with patch.object(manager.session, "post", side_effect=[page1, page2]) as mock_post:
+            comments = manager.get_issue_comments("issue-123")
+            assert [c.message for c in comments] == ["First", "Second"]
+            assert mock_post.call_count == 2
+            assert mock_post.call_args_list[0].kwargs["json"]["variables"]["after"] is None
+            assert mock_post.call_args_list[1].kwargs["json"]["variables"]["after"] == "cursor-1"
+
+        with patch.object(manager.session, "post", return_value=null_thread):
+            assert manager.get_issue_comments("issue-123") == []
+
+    def test_get_issue_details_skips_comments_when_read_comments_scope_missing(
+        self,
+        manager: WizApiClient,
+    ) -> None:
+        """Verify get_issue_details succeeds when service account lacks read:comments scope."""
+        issue_resp = MagicMock(status_code=200)
+        issue_resp.json.return_value = common.GET_ISSUE_DETAILS
+        scope_err_resp = MagicMock(status_code=200)
+        scope_err_resp.json.return_value = {
+            "errors": [{"message": "access denied: [read:all read:comments]"}]
+        }
+
+        with patch.object(manager.session, "post", side_effect=[issue_resp, scope_err_resp]):
+            issue = manager.get_issue_details("abc")
+
+        assert issue.issue_id == "abc"
+        assert issue.comments == []
+
+    def test_ignore_issue_retries_legacy_note_when_rejection_note_required(
+        self,
+        manager: WizApiClient,
+    ) -> None:
+        """Verify ignore_issue falls back to legacy patch.note if tenant requires a rejection note."""
+        require_note_resp = MagicMock(status_code=200)
+        require_note_resp.json.return_value = {
+            "errors": [{"message": "A note is required for rejection"}]
+        }
+        retry_ok_resp = MagicMock(status_code=200)
+        retry_ok_resp.json.return_value = common.IGNORE_ISSUE
+
+        with patch.object(
+            manager.session, "post", side_effect=[require_note_resp, retry_ok_resp]
+        ) as mock_post:
+            result = manager.ignore_issue(
+                issue_id="issue-1",
+                resolution_reason="False Positive",
+                note="Required rejection note",
+            )
+
+        assert result.status == constants.STATUS_REJECTED
+        assert mock_post.call_count == 2
+        assert "note" not in mock_post.call_args_list[0].kwargs["json"]["variables"]["patch"]
+        assert (
+            mock_post.call_args_list[1].kwargs["json"]["variables"]["patch"]["note"]
+            == "Required rejection note"
+        )
+
+    def test_resolve_issue_succeeds_when_post_comment_fails(
+        self,
+        manager: WizApiClient,
+    ) -> None:
+        """Verify resolve_issue keeps status update success if adding the comment fails."""
+        resolve_resp = MagicMock(status_code=200)
+        resolve_resp.json.return_value = common.RESOLVE_ISSUE
+        comment_err_resp = MagicMock(status_code=200)
+        comment_err_resp.json.return_value = {
+            "errors": [{"message": "access denied: [write:comments]"}]
+        }
+
+        with patch.object(manager.session, "post", side_effect=[resolve_resp, comment_err_resp]):
+            result = manager.resolve_issue(
+                issue_id="issue-1",
+                resolution_reason="Malicious Threat",
+                resolution_note="Resolved with note",
+            )
+
+        assert result.status == constants.STATUS_RESOLVED
+
+    def test_get_issue_details_without_comments_skips_comments_query(
+        self,
+        manager: WizApiClient,
+    ) -> None:
+        """Verify get_issue_details(include_comments=False) skips the IssueComments query."""
+        issue_resp = MagicMock(status_code=200)
+        issue_resp.json.return_value = common.GET_ISSUE_DETAILS
+
+        with patch.object(manager.session, "post", return_value=issue_resp) as mock_post:
+            issue = manager.get_issue_details("abc", include_comments=False)
+
+        assert issue.issue_id == "abc"
+        assert mock_post.call_count == 1
+        assert "comments" not in issue.raw_data
+
+    def test_get_issue_details_reraises_non_scope_comments_error(
+        self,
+        manager: WizApiClient,
+    ) -> None:
+        """Verify get_issue_details re-raises non-scope GraphQL errors from IssueComments."""
+        issue_resp = MagicMock(status_code=200)
+        issue_resp.json.return_value = common.GET_ISSUE_DETAILS
+        non_scope_err = MagicMock(status_code=200)
+        non_scope_err.json.return_value = {
+            "errors": [{"message": "internal server error"}]
+        }
+
+        with (
+            patch.object(manager.session, "post", side_effect=[issue_resp, non_scope_err]),
+            pytest.raises(WizManagerError, match="internal server error"),
+        ):
+            manager.get_issue_details("abc")
+
+    def test_get_issue_comments_stops_on_repeated_cursor_and_skips_null_nodes(
+        self,
+        manager: WizApiClient,
+    ) -> None:
+        """Verify get_issue_comments stops when endCursor repeats and ignores non-dict nodes."""
+        page1 = MagicMock(status_code=200)
+        page1.json.return_value = {
+            "data": {
+                "issue": {
+                    "commentThread": {
+                        "comments": {
+                            "nodes": [{"id": "c1", "body": "Valid"}, None],
+                            "pageInfo": {"hasNextPage": True, "endCursor": "same-cursor"},
+                        }
+                    }
+                }
+            }
+        }
+        page2 = MagicMock(status_code=200)
+        page2.json.return_value = {
+            "data": {
+                "issue": {
+                    "commentThread": {
+                        "comments": {
+                            "nodes": [{"id": "c2", "body": "Second"}],
+                            "pageInfo": {"hasNextPage": True, "endCursor": "same-cursor"},
+                        }
+                    }
+                }
+            }
+        }
+
+        with patch.object(manager.session, "post", side_effect=[page1, page2]) as mock_post:
+            comments = manager.get_issue_comments("issue-123")
+
+        assert mock_post.call_count == 2
+        assert [c.message for c in comments] == ["Valid", "Second"]
+
+    def test_ignore_and_resolve_issue_skip_comment_when_disabled_or_blank(
+        self,
+        manager: WizApiClient,
+    ) -> None:
+        """Verify post_comment=False or whitespace notes do not send createCommentThreadComment."""
+        ignore_resp = MagicMock(status_code=200)
+        ignore_resp.json.return_value = common.IGNORE_ISSUE
+        resolve_resp = MagicMock(status_code=200)
+        resolve_resp.json.return_value = common.RESOLVE_ISSUE
+
+        with patch.object(manager.session, "post", side_effect=[ignore_resp, resolve_resp]) as mock_post:
+            manager.ignore_issue("issue-1", "False Positive", note="   ")
+            manager.resolve_issue("issue-1", "Malicious Threat", resolution_note="Note", post_comment=False)
+
+        assert mock_post.call_count == 2
+
+    def test_ignore_issue_succeeds_when_post_comment_fails(
+        self,
+        manager: WizApiClient,
+    ) -> None:
+        """Verify ignore_issue keeps status update success if adding the comment fails."""
+        ignore_resp = MagicMock(status_code=200)
+        ignore_resp.json.return_value = common.IGNORE_ISSUE
+        comment_err_resp = MagicMock(status_code=200)
+        comment_err_resp.json.return_value = {
+            "errors": [{"message": "access denied: [write:comments]"}]
+        }
+
+        with patch.object(manager.session, "post", side_effect=[ignore_resp, comment_err_resp]):
+            result = manager.ignore_issue(
+                issue_id="issue-1",
+                resolution_reason="False Positive",
+                note="Rejected with note",
+            )
+
+        assert result.status == constants.STATUS_REJECTED
+
+
+class TestCommentsApiEdgeCases:
+    """Edge-case unit tests for Comments API pagination and parsing."""
+
+    def test_get_issue_comments_breaks_on_multi_page_cursor_cycle(
+        self,
+        manager: WizApiClient,
+    ) -> None:
+        """Verify get_issue_comments detects A -> B -> A cursor cycles immediately."""
+        page1 = MagicMock(status_code=200)
+        page1.json.return_value = {
+            "data": {
+                "issue": {
+                    "commentThread": {
+                        "comments": {
+                            "nodes": [{"id": "c1", "body": "Page 1"}],
+                            "pageInfo": {"hasNextPage": True, "endCursor": "cursor-a"},
+                        }
+                    }
+                }
+            }
+        }
+        page2 = MagicMock(status_code=200)
+        page2.json.return_value = {
+            "data": {
+                "issue": {
+                    "commentThread": {
+                        "comments": {
+                            "nodes": [{"id": "c2", "body": "Page 2"}],
+                            "pageInfo": {"hasNextPage": True, "endCursor": "cursor-b"},
+                        }
+                    }
+                }
+            }
+        }
+        page3 = MagicMock(status_code=200)
+        page3.json.return_value = {
+            "data": {
+                "issue": {
+                    "commentThread": {
+                        "comments": {
+                            "nodes": [{"id": "c3", "body": "Cycle back"}],
+                            "pageInfo": {"hasNextPage": True, "endCursor": "cursor-a"},
+                        }
+                    }
+                }
+            }
+        }
+
+        with patch.object(manager.session, "post", side_effect=[page1, page2, page3]) as mock_post:
+            comments = manager.get_issue_comments("issue-cycle")
+
+        assert mock_post.call_count == 3
+        assert [c.message for c in comments] == ["Page 1", "Page 2", "Cycle back"]
+
+    def test_issue_from_json_skips_non_dict_comments(self) -> None:
+        """Verify Issue.from_json ignores non-dict entries in comments list."""
+        issue = Issue.from_json(
+            {
+                "id": "issue-1",
+                "comments": [{"id": "c1", "body": "Valid"}, None, "corrupt"],
+            }
+        )
+
+        assert len(issue.comments) == 1
+        assert issue.comments[0].message == "Valid"
 
 
 class TestAuthManager:

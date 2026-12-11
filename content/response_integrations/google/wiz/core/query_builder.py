@@ -19,6 +19,8 @@ from typing import TYPE_CHECKING
 
 from graphql_query import Argument, Field, Operation, Query, Variable
 
+from . import constants
+
 if TYPE_CHECKING:
     from TIPCommon.types import SingleJson
 
@@ -66,16 +68,6 @@ class IssueQueryBuilder:
                 name="serviceTickets",
                 fields=["id", "externalId", "name", "url"],
             ),
-            Field(
-                name="notes",
-                fields=[
-                    "id",
-                    "text",
-                    "createdAt",
-                    Field(name="user", fields=["email", "name"]),
-                    Field(name="serviceAccount", fields=["email", "name"]),
-                ],
-            ),
         ]
 
     def build_query(self) -> SingleJson:
@@ -110,10 +102,10 @@ class IssueQueryBuilder:
 class AddCommentThreadMutationBuilder:
     issue_id: str
     comment: str
-    operation_name: str = "CreateIssueComment"
-    mutation_name: str = "createIssueNote"
+    operation_name: str = "CreateCommentThreadComment"
+    mutation_name: str = "createCommentThreadComment"
     input_variable_name: str = "input"
-    input_variable_type: str = "CreateIssueNoteInput!"
+    input_variable_type: str = "AddCommentInput!"
 
     def build_mutation(self) -> SingleJson:
         """Build the GraphQL mutation payload for adding a comment to an issue.
@@ -126,11 +118,10 @@ class AddCommentThreadMutationBuilder:
             name=self.input_variable_name,
             type=self.input_variable_type,
         )
-        issue_note_fields = ["createdAt", "id", "text"]
         mutation = Query(
             name=self.mutation_name,
             arguments=[Argument(name=self.input_variable_name, value=variable)],
-            fields=[Field(name="issueNote", fields=issue_note_fields)],
+            fields=[Field(name="commentThread", fields=["id"])],
         )
         operation = Operation(
             type="mutation",
@@ -138,12 +129,82 @@ class AddCommentThreadMutationBuilder:
             variables=[variable],
             queries=[mutation],
         )
-        input_value = {"issueId": self.issue_id, "text": self.comment}
+        input_value = {
+            "subjectId": self.issue_id,
+            "subjectType": constants.COMMENT_SUBJECT_TYPE_ISSUE,
+            "body": self.comment,
+        }
 
         return {
             "query": operation.render(),
             "variables": {self.input_variable_name: input_value},
         }
+
+
+@dataclasses.dataclass(slots=True)
+class IssueCommentsQueryBuilder:
+    issue_id: str
+    after: str | None = None
+    first: int = constants.COMMENTS_PAGE_SIZE
+    operation_name: str = "IssueComments"
+    query_name: str = "issue"
+
+    def build_query(self) -> SingleJson:
+        """Build the paginated GraphQL query payload for fetching issue comments.
+
+        Returns:
+            The query payload dict.
+
+        """
+        id_var = Variable(name="id", type="ID!")
+        after_var = Variable(name="after", type="String")
+        comments_field = self._build_comments_field(after_var)
+        query = Query(
+            name=self.query_name,
+            arguments=[Argument(name="id", value=id_var)],
+            fields=[Field(name="commentThread", fields=[comments_field])],
+        )
+        operation = Operation(
+            type="query",
+            name=self.operation_name,
+            variables=[id_var, after_var],
+            queries=[query],
+        )
+
+        return {
+            "query": operation.render(),
+            "variables": {"id": self.issue_id, "after": self.after},
+        }
+
+    def _build_comments_field(self, after_var: Variable) -> Field:
+        return Field(
+            name="comments",
+            arguments=[
+                Argument(name="first", value=self.first),
+                Argument(name="after", value=after_var),
+                Argument(
+                    name="orderBy",
+                    value=[
+                        Argument(name="field", value="CREATED_AT"),
+                        Argument(name="direction", value="ASC"),
+                    ],
+                ),
+            ],
+            fields=[
+                Field(
+                    name="nodes",
+                    fields=[
+                        "id",
+                        "body",
+                        "createdAt",
+                        "updatedAt",
+                        Field(name="author", fields=["name"]),
+                        Field(name="serviceAccount", fields=["name"]),
+                    ],
+                ),
+                Field(name="pageInfo", fields=["hasNextPage", "endCursor"]),
+            ],
+        )
 
 
 @dataclasses.dataclass(slots=True)
@@ -195,7 +256,6 @@ class AssociateServiceTicketMutationBuilder:
 class UpdateIssuePatch:
     status: str | None = None
     resolution_reason: str | None = None
-    resolution_note: str | None = None
     note: str | None = None
 
     def to_dict(self) -> SingleJson:
@@ -207,7 +267,6 @@ class UpdateIssuePatch:
         """
         field_map = {
             "resolution_reason": "resolutionReason",
-            "resolution_note": "resolutionNote",
         }
         return {
             field_map.get(k, k): v for k, v in dataclasses.asdict(self).items() if v is not None
@@ -223,7 +282,6 @@ class UpdateIssueMutationBuilder:
     variable_name_override: str = "override"
     operation_name: str = "UpdateIssue"
     mutation_name: str = "updateIssue"
-    return_note_field: str | None = None
 
     def build_mutation(self) -> SingleJson:
         """Build the GraphQL mutation payload for updating an issue.
@@ -245,11 +303,7 @@ class UpdateIssueMutationBuilder:
             Argument(name="id", value=issue_id_var),
             Argument(name="patch", value=patch_var),
         ]
-        issue_fields = ["id", "status", "resolutionReason", "note", "dueAt"]
-
-        if self.return_note_field:
-            issue_fields.remove("note")
-            issue_fields.append("resolutionNote")
+        issue_fields = ["id", "status", "resolutionReason", "dueAt"]
 
         mutation = Query(
             name=self.mutation_name,
@@ -466,16 +520,6 @@ class IssuesQueryBuilder:
                         "resolutionReason",
                         "updatedAt",
                         "severity",
-                        Field(
-                            name="notes",
-                            fields=[
-                                "id",
-                                "text",
-                                "createdAt",
-                                Field(name="user", fields=["email", "name"]),
-                                Field(name="serviceAccount", fields=["email", "name"]),
-                            ],
-                        ),
                     ],
                 )
             ],
