@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 import datetime
 import time
 from typing import Any, Callable, Dict, List, Optional, Set
@@ -21,10 +22,11 @@ from urllib.parse import urljoin
 
 import requests
 
-from soar_sdk.SiemplifyUtils import utc_now
+from soar_sdk.SiemplifyUtils import unix_now, utc_now
 
-from TIPCommon.smp_time import is_approaching_timeout
 from TIPCommon.filters import filter_old_alerts
+from TIPCommon.smp_time import is_approaching_timeout
+from TIPCommon.types import SingleJson
 
 from .constants import (
     ALERT_ID_KEY,
@@ -32,6 +34,7 @@ from .constants import (
     ALERTS_LIMIT_PER_REQUEST,
     AND_OPERATOR,
     API_ROOT,
+    CONNECTOR_REQUEST_INTERVAL_SECONDS,
     CUSTOM_ACCESS_TOKEN_URL,
     DEFAULT_RESULTS_LIMIT,
     DEFENDER_SCOPE_TEMPLATE,
@@ -42,19 +45,116 @@ from .constants import (
     GRAPH_API_SCOPE_TEMPLATE,
     HTTP_NOT_FOUND_STATUS_CODE,
     INCIDENTS_LIMIT_PER_REQUEST,
+    INCIDENTS_MAX_DIRECT_PAGES,
+    INCIDENTS_MAX_FALLBACK_PAGES,
+    INCIDENTS_MIN_BISECT_WINDOW_SECONDS,
     LOGIN_API_ROOT_DEFAULT,
+    MAX_RATE_LIMIT_RETRIES,
+    MS_IN_SECOND,
     PREFER_HEADER_FOR_CONNECTOR,
+    RATE_LIMIT_RETRY_BUFFER_SECONDS,
     RETRY_SLEEP,
 )
 from .datamodels import Alert, AlertWithEvidence, Incident
 from .Microsoft365DefenderExceptions import (
-    NotFoundItemException,
-    Microsoft365DefenderException,
     APIPermissionError,
+    Microsoft365DefenderException,
+    NotFoundItemException,
     TooManyRequestsError,
 )
 from .Microsoft365DefenderParser import Microsoft365DefenderParser
-from .UtilsManager import get_alert_id_from_display_id, validate_response
+from .UtilsManager import (
+    get_alert_id_from_display_id,
+    parse_retry_after_seconds,
+    validate_response,
+)
+
+
+@dataclass(slots=True)
+class _TimeWindow:
+    """Inclusive UTC datetime range for a Graph incidents query."""
+
+    start: datetime.datetime
+    end: datetime.datetime
+
+
+@dataclass(slots=True)
+class _PaginationRequest:
+    """HTTP request parameters for paginated Graph API execution."""
+
+    method: str
+    url: str
+    params: dict[str, Any] | None = None
+    body: dict[str, Any] | None = None
+    err_msg: str = "Unable to get results"
+
+
+@dataclass(slots=True)
+class _PaginationBudget:
+    """Pagination cap and timeout budget parameters for a paginated fetch."""
+
+    connector_starting_time: int | None = None
+    python_process_timeout: int | None = None
+    limit: int | None = None
+    max_pages: int | None = None
+
+
+@dataclass(slots=True)
+class _IncidentFetchContext:
+    """Shared state and filter parameters for a single get_incidents run."""
+
+    existing_incidents: dict[str, Any]
+    existing_incident_timestamps: dict[str, str]
+    limit: int
+    start_time: datetime.datetime
+    additional_filters: dict[str, Any]
+    detection_source: list[str]
+    service_source: list[str]
+    assignees: list[str] | None
+    tags: list[str] | None
+    connector_starting_time: int
+    python_process_timeout: int
+    is_tracking_enabled: bool
+    filtered_incidents: list[Incident] = field(default_factory=list)
+    seen_incident_ids: set[str] = field(default_factory=set)
+
+
+def _incident_matches_filters(
+    incident_data: SingleJson,
+    assignees: list[str] | None,
+    tags: list[str] | None,
+) -> bool:
+    """Check whether raw incident data satisfies assignee and tag filters."""
+    if assignees:
+        incident_assignee = str(incident_data.get("assignedTo") or "").strip().lower()
+        if not any(
+            assignee.strip().lower() == incident_assignee
+            for assignee in assignees
+            if assignee
+        ):
+            return False
+
+    if tags:
+        incident_tags_list = (
+            (incident_data.get("customTags") or [])
+            + (incident_data.get("tags") or [])
+        )
+        formatted_tags = {
+            tag.strip().lower()
+            if isinstance(tag, str)
+            else str(tag.get("name", "")).strip().lower()
+            if isinstance(tag, dict)
+            else ""
+            for tag in incident_tags_list
+        }
+        if not any(
+            target_tag.strip().lower() in formatted_tags
+            for target_tag in tags
+            if target_tag
+        ):
+            return False
+
+    return True
 
 
 class Microsoft365DefenderManager:
@@ -116,6 +216,12 @@ class Microsoft365DefenderManager:
         self.use_graph_api_for_alerts = True
         self.too_many_request_last_occurrence = None
         self.not_found_alert_ids: set[str] = set()
+        self.checked_empty_incident_timestamps: dict[str, str] = {}
+        self.is_fetch_incomplete: bool = False
+        self.completed_window_end: datetime.datetime | None = None
+        self._last_request_monotonic: float | None = None
+        self._last_pagination_has_more: bool = False
+        self._last_pagination_timed_out: bool = False
 
     def _update_headers(self, use_graph_api: bool = False):
         token = self.access_token
@@ -396,140 +502,297 @@ class Microsoft365DefenderManager:
         is_tracking_enabled: bool = False,
         assignees: Optional[List[str]] = None,
         tags: Optional[List[str]] = None,
-    ):
-        """
-        Get incidents
-        :param existing_incidents: {dict} Dict with existing incident / alerts data
-        :param limit: {int} The limit for results
-        :param start_time: {datetime} The start datetime from where to fetch
-        :param end_time: {datetime} The end datetime to fetch incidents up to
-        :param statuses: {List[str]} List of statuses of incidents to fetch
-        :param detection_source: {List[str]} List of detection sources to fetch
-        when using graph api
-        :param service_source: {List[str]} List of service sources to fetch
-        when using graph api
-        :param connector_starting_time: {int} Connector starting time in UNIX
-        :param python_process_timeout: {int} Python process timeout in secs
-        :param is_tracking_enabled: {bool} Specifies if alerts tracking is enabled
-        :param assignees: {List[str]} List of assignees of incidents to fetch
-        :param tags: {List[str]} List of tags of incidents to fetch
-        :return: {list} The list of filtered Incident objects
-        """
+        existing_incident_timestamps: dict[str, str] | None = None,
+    ) -> list[Incident]:
+        """Fetch incidents in chronological order with burst and rate-limit safety.
 
+        Args:
+            existing_incidents: Mapping of previously ingested incident IDs to alert IDs.
+            limit: Maximum number of incidents with new alerts to return.
+            start_time: Inclusive start datetime for the lastUpdateDateTime window.
+            end_time: Inclusive end datetime for the lastUpdateDateTime window.
+            statuses: List of incident statuses to include.
+            detection_source: List of alert detection sources to include.
+            service_source: List of alert service sources to include.
+            connector_starting_time: Connector start time in Unix milliseconds.
+            python_process_timeout: Connector process timeout in seconds.
+            is_tracking_enabled: Whether alert update tracking is enabled.
+            assignees: Optional list of incident assignees to filter by.
+            tags: Optional list of incident tags to filter by.
+            existing_incident_timestamps: Optional map of incident ID to last checked
+                lastUpdateDateTime string used to skip unchanged incidents.
+
+        Returns:
+            List of filtered Incident objects sorted chronologically.
+        """
         if self.siemplify is None:
             raise Microsoft365DefenderException(
                 "Please initialize manager with siemplify parameter filled"
             )
-        self._update_headers(use_graph_api=True)
-        self._enable_prefer_header()
-        request_url = self._get_full_url("list_incidents_graph", use_graph=True)
-        additional_filters = {"status": statuses}
+
+        self.too_many_request_last_occurrence = None
+        self.checked_empty_incident_timestamps = {}
+        self.is_fetch_incomplete = False
+        self.completed_window_end = None
+
+        additional_filters: dict[str, Any] = {"status": statuses}
         if assignees:
             additional_filters["assignedTo"] = assignees
 
-        params = self._build_api_params(
+        context = _IncidentFetchContext(
+            existing_incidents=existing_incidents,
+            existing_incident_timestamps=existing_incident_timestamps or {},
+            limit=limit,
             start_time=start_time,
-            end_time=end_time,
             additional_filters=additional_filters,
-            graph=True,
+            detection_source=detection_source,
+            service_source=service_source,
+            assignees=assignees,
+            tags=tags,
+            connector_starting_time=connector_starting_time,
+            python_process_timeout=python_process_timeout,
+            is_tracking_enabled=is_tracking_enabled,
         )
 
-        pagination_limit = (
-            limit
-            if not (assignees or tags)
-            else max(limit * 5, INCIDENTS_LIMIT_PER_REQUEST)
+        try:
+            incidents_data, has_more, timed_out = self._fetch_incidents_page_window(
+                window=_TimeWindow(start=start_time, end=end_time),
+                context=context,
+                max_pages=INCIDENTS_MAX_DIRECT_PAGES,
+            )
+            if timed_out:
+                self.siemplify.LOGGER.info(
+                    "Timeout is approaching before all incident pages were fetched. "
+                    "Skipping partial newest-first results to prevent missing older incidents."
+                )
+                self.is_fetch_incomplete = True
+
+                return context.filtered_incidents
+
+            if not has_more:
+                self._process_incident_batch(incidents_data, context)
+            else:
+                self._fetch_and_process_bisected_windows(start_time, end_time, context)
+
+        except TooManyRequestsError as err:
+            self.siemplify.LOGGER.error(
+                "Too many queries were executed to Graph incidents API. "
+                "Rate limit is reached. Connector will gracefully stop fetching."
+            )
+            self.too_many_request_last_occurrence = err.encountered_at
+            self.is_fetch_incomplete = True
+        finally:
+            self._disable_prefer_header()
+
+        return context.filtered_incidents
+
+    def _fetch_incidents_page_window(
+        self,
+        window: _TimeWindow,
+        context: _IncidentFetchContext,
+        max_pages: int | None,
+    ) -> tuple[list[SingleJson], bool, bool]:
+        """Fetch incident pages for a time window and return pagination status."""
+        self._update_headers(use_graph_api=True)
+        self._enable_prefer_header()
+        request_url = self._get_full_url("list_incidents_graph", use_graph=True)
+        params = self._build_api_params(
+            start_time=window.start,
+            end_time=window.end,
+            additional_filters=context.additional_filters,
+            graph=True,
         )
+        self._last_pagination_has_more = False
+        self._last_pagination_timed_out = False
+
         incidents_data = self._paginate_results(
             method="GET",
             url=request_url,
             params=params,
-            limit=pagination_limit,
-            connector_starting_time=connector_starting_time,
-            python_process_timeout=python_process_timeout,
+            limit=None,
+            connector_starting_time=context.connector_starting_time,
+            python_process_timeout=context.python_process_timeout,
+            max_pages=max_pages,
         )
-        filtered_incidents = []
 
+        return (
+            incidents_data,
+            self._last_pagination_has_more,
+            self._last_pagination_timed_out,
+        )
+
+    def _fetch_and_process_bisected_windows(
+        self,
+        start_time: datetime.datetime,
+        end_time: datetime.datetime,
+        context: _IncidentFetchContext,
+    ) -> None:
+        """Split dense time windows in half so the oldest incidents are fetched first."""
+        min_window = datetime.timedelta(seconds=INCIDENTS_MIN_BISECT_WINDOW_SECONDS)
+        if end_time - start_time <= min_window:
+            pending_windows: list[_TimeWindow] = [
+                _TimeWindow(start=start_time, end=end_time)
+            ]
+        else:
+            midpoint = start_time + (end_time - start_time) / 2
+            pending_windows = [
+                _TimeWindow(start=midpoint, end=end_time),
+                _TimeWindow(start=start_time, end=midpoint),
+            ]
+
+        while pending_windows and len(context.filtered_incidents) < context.limit:
+            if is_approaching_timeout(
+                connector_starting_time=context.connector_starting_time,
+                python_process_timeout=context.python_process_timeout,
+                timeout_threshold=FETCHING_TIMEOUT_TRESHOLD,
+            ):
+                if self.siemplify:
+                    self.siemplify.LOGGER.info(
+                        "Timeout is approaching during window bisection. "
+                        "Connector will gracefully exit."
+                    )
+                self.is_fetch_incomplete = True
+                break
+
+            window = pending_windows.pop()
+            window_data, has_more, timed_out = self._fetch_incidents_page_window(
+                window=window,
+                context=context,
+                max_pages=1,
+            )
+            if timed_out:
+                self.is_fetch_incomplete = True
+                break
+
+            if has_more and window.end - window.start > min_window:
+                midpoint = window.start + (window.end - window.start) / 2
+                pending_windows.append(_TimeWindow(start=midpoint, end=window.end))
+                pending_windows.append(_TimeWindow(start=window.start, end=midpoint))
+                continue
+
+            if has_more:
+                window_data, _, timed_out = self._fetch_incidents_page_window(
+                    window=window,
+                    context=context,
+                    max_pages=INCIDENTS_MAX_FALLBACK_PAGES,
+                )
+                if timed_out:
+                    self.is_fetch_incomplete = True
+                    break
+
+            if not self._process_incident_batch(window_data, context):
+                break
+
+            self.completed_window_end = window.end
+
+    def _is_incident_unchanged(
+        self,
+        incident: Incident,
+        existing_incident_timestamps: dict[str, str],
+    ) -> bool:
+        """Return True if the incident was already checked at the same lastUpdateDateTime."""
+        if not incident.last_update_time:
+            return False
+
+        last_checked = existing_incident_timestamps.get(str(incident.incident_id))
+        if last_checked == incident.last_update_time:
+            if self.siemplify:
+                self.siemplify.LOGGER.info(
+                    f"Skipping incident {incident.incident_id} as its lastUpdateDateTime "
+                    f"({incident.last_update_time}) has not changed since last check."
+                )
+
+            return True
+
+        return False
+
+    def _process_incident_batch(
+        self,
+        incidents_data: list[SingleJson],
+        context: _IncidentFetchContext,
+    ) -> bool:
+        """Sort and process a complete window of incidents in ascending chronological order."""
         incident_data_sorted = sorted(
-            incidents_data, key=lambda incident: incident["lastUpdateDateTime"]
+            incidents_data,
+            key=lambda incident: incident.get("lastUpdateDateTime") or "",
         )
 
         for incident_data in incident_data_sorted:
-            if len(filtered_incidents) >= limit:
-                break
+            if len(context.filtered_incidents) >= context.limit:
+                return False
 
             if is_approaching_timeout(
-                connector_starting_time=connector_starting_time,
-                python_process_timeout=python_process_timeout,
+                connector_starting_time=context.connector_starting_time,
+                python_process_timeout=context.python_process_timeout,
                 timeout_threshold=FETCHING_TIMEOUT_TRESHOLD,
             ):
-                self.siemplify.LOGGER.info(
-                    "Timeout is approaching. Connector will gracefully exit"
-                )
-                break
+                if self.siemplify:
+                    self.siemplify.LOGGER.info(
+                        "Timeout is approaching. Connector will gracefully exit."
+                    )
+                self.is_fetch_incomplete = True
 
-            if assignees:
-                incident_assignee = str(incident_data.get("assignedTo") or "").strip()
-                if not any(
-                    a.strip().lower() == incident_assignee.lower()
-                    for a in assignees
-                    if a
-                ):
-                    continue
+                return False
 
-            if tags:
-                incident_tags_list = (
-                    (incident_data.get("customTags") or [])
-                    + (incident_data.get("tags") or [])
-                )
-                formatted_tags = [
-                    t.strip().lower()
-                    if isinstance(t, str)
-                    else str(t.get("name", "")).strip().lower()
-                    if isinstance(t, dict)
-                    else ""
-                    for t in incident_tags_list
-                ]
-                if not any(
-                    any(target_tag.strip().lower() == t for t in formatted_tags)
-                    for target_tag in tags
-                    if target_tag
-                ):
-                    continue
+            raw_id = str(incident_data.get("incidentId", incident_data.get("id")))
+            if raw_id in context.seen_incident_ids:
+                continue
+            context.seen_incident_ids.add(raw_id)
+
+            if not _incident_matches_filters(
+                incident_data, context.assignees, context.tags
+            ):
+                continue
 
             incident = self.parser.build_incident_object(raw_data=incident_data)
+            if self._is_incident_unchanged(
+                incident, context.existing_incident_timestamps
+            ):
+                continue
 
-            existing_alerts = set(existing_incidents.get(str(incident.incident_id), []))
+            existing_alerts = set(
+                context.existing_incidents.get(str(incident.incident_id), [])
+            )
 
             try:
-                self.siemplify.LOGGER.info(
-                    f"Fetching alerts for incident - {incident.incident_id}"
-                )
+                if self.siemplify:
+                    self.siemplify.LOGGER.info(
+                        f"Fetching alerts for incident - {incident.incident_id}"
+                    )
                 incident.alerts = self.get_incident_alerts(
                     incident=incident,
-                    incidents_start_time=start_time,
+                    incidents_start_time=context.start_time,
                     existing_alerts=existing_alerts,
-                    detection_source=detection_source,
-                    service_source=service_source,
-                    is_tracking_enabled=is_tracking_enabled,
+                    detection_source=context.detection_source,
+                    service_source=context.service_source,
+                    is_tracking_enabled=context.is_tracking_enabled,
+                    connector_starting_time=context.connector_starting_time,
+                    python_process_timeout=context.python_process_timeout,
                 )
+
             except TooManyRequestsError as err:
-                self.siemplify.LOGGER.error(
-                    "Too many queries were executed to Graph alerts API. "
-                    "Rate limit is reached. The connector will stop fetching new "
-                    "alerts and process only fully fetched incidents."
-                )
+                if self.siemplify:
+                    self.siemplify.LOGGER.error(
+                        "Too many queries were executed to Graph alerts API. "
+                        "Rate limit is reached. The connector will stop fetching new "
+                        "alerts and process only fully fetched incidents."
+                    )
                 self.too_many_request_last_occurrence = err.encountered_at
-                break
+                self.is_fetch_incomplete = True
+
+                return False
 
             if incident.alerts or (
                 incident.alerts is None
-                and str(incident.incident_id) not in existing_incidents
+                and str(incident.incident_id) not in context.existing_incidents
             ):
-                filtered_incidents.append(incident)
+                context.filtered_incidents.append(incident)
+            elif incident.last_update_time:
+                self.checked_empty_incident_timestamps[str(incident.incident_id)] = (
+                    incident.last_update_time
+                )
 
-        self._disable_prefer_header()
-
-        return filtered_incidents
+        return True
 
     def get_incident(self, incident_id: str) -> Incident:
         """
@@ -559,7 +822,9 @@ class Microsoft365DefenderManager:
         detection_source: List[str],
         service_source: List[str],
         is_tracking_enabled: bool = False,
-    ):
+        connector_starting_time: int | None = None,
+        python_process_timeout: int | None = None,
+    ) -> list[Alert | AlertWithEvidence]:
         """
         Get alerts from incidents either from its data or from new Graph API
         :param incident: {Incident} Parsed incident data
@@ -571,6 +836,8 @@ class Microsoft365DefenderManager:
         :param service_source: {List[str]} List of service sources to fetch alerts
         when using graph api
         :param is_tracking_enabled: {bool} Specifies if alerts tracking is enabled
+        :param connector_starting_time: {int | None} Connector starting time in UNIX ms
+        :param python_process_timeout: {int | None} Python process timeout in secs
         :return: {list} The list of filtered Incident objects
         """
 
@@ -601,6 +868,8 @@ class Microsoft365DefenderManager:
                     params=params,
                     limit=ALERTS_LIMIT_PER_REQUEST,
                     limit_per_request=ALERTS_LIMIT_PER_REQUEST,
+                    connector_starting_time=connector_starting_time,
+                    python_process_timeout=python_process_timeout,
                 )
                 if alerts_data:
                     alerts = [
@@ -912,6 +1181,136 @@ class Microsoft365DefenderManager:
 
         return params
 
+    def _has_time_for_wait(
+        self,
+        wait_seconds: float,
+        connector_starting_time: int | None,
+        python_process_timeout: int | None,
+    ) -> bool:
+        """Check whether sleeping wait_seconds fits inside the timeout budget."""
+        if not connector_starting_time or not python_process_timeout:
+            return True
+
+        projected_elapsed_ms = (unix_now() - connector_starting_time) + (
+            wait_seconds * MS_IN_SECOND
+        )
+        timeout_budget_ms = (
+            python_process_timeout * MS_IN_SECOND * FETCHING_TIMEOUT_TRESHOLD
+        )
+
+        return projected_elapsed_ms < timeout_budget_ms
+
+    def _pace_request(
+        self,
+        connector_starting_time: int | None,
+        python_process_timeout: int | None,
+    ) -> None:
+        """Enforce minimum spacing between consecutive connector Graph API requests."""
+        if not connector_starting_time:
+            return
+
+        now = time.monotonic()
+        if self._last_request_monotonic is not None:
+            elapsed = now - self._last_request_monotonic
+            remaining_delay = CONNECTOR_REQUEST_INTERVAL_SECONDS - elapsed
+            if remaining_delay > 0 and self._has_time_for_wait(
+                remaining_delay,
+                connector_starting_time,
+                python_process_timeout,
+            ):
+                time.sleep(remaining_delay)
+                now = time.monotonic()
+
+        self._last_request_monotonic = now
+
+    def _execute_paginated_request(
+        self,
+        request: _PaginationRequest,
+        budget: _PaginationBudget,
+    ) -> requests.Response:
+        """Execute a paginated request with pacing and timeout-aware 429 retry."""
+        for attempt in range(MAX_RATE_LIMIT_RETRIES + 1):
+            self._pace_request(
+                budget.connector_starting_time,
+                budget.python_process_timeout,
+            )
+            response = self.session.request(
+                request.method,
+                request.url,
+                params=request.params,
+                json=request.body,
+            )
+            try:
+                validate_response(response, request.err_msg)
+
+                return response
+
+            except TooManyRequestsError as error:
+                wait_seconds = (
+                    parse_retry_after_seconds(error.retry_after, RETRY_SLEEP)
+                    + RATE_LIMIT_RETRY_BUFFER_SECONDS
+                )
+                can_retry = (
+                    attempt < MAX_RATE_LIMIT_RETRIES
+                    and budget.connector_starting_time is not None
+                    and budget.python_process_timeout is not None
+                    and self._has_time_for_wait(
+                        wait_seconds,
+                        budget.connector_starting_time,
+                        budget.python_process_timeout,
+                    )
+                )
+                if not can_retry:
+                    raise
+
+                if self.siemplify:
+                    self.siemplify.LOGGER.info(
+                        f"Rate limit (HTTP 429) reached. Waiting {wait_seconds} "
+                        f"seconds before retry {attempt + 1}/{MAX_RATE_LIMIT_RETRIES}."
+                    )
+                time.sleep(wait_seconds)
+                self._last_request_monotonic = time.monotonic()
+
+        raise TooManyRequestsError("Rate limit retries exhausted.")
+
+    def _should_stop_pagination(
+        self,
+        results_count: int,
+        pages_fetched: int,
+        budget: _PaginationBudget,
+    ) -> bool:
+        """Check pagination limits and timeout threshold before fetching the next page."""
+        if budget.limit and results_count >= budget.limit:
+            self._last_pagination_has_more = True
+
+            return True
+
+        if budget.max_pages and pages_fetched >= budget.max_pages:
+            self._last_pagination_has_more = True
+
+            return True
+
+        if (
+            budget.connector_starting_time
+            and budget.python_process_timeout
+            and is_approaching_timeout(
+                connector_starting_time=budget.connector_starting_time,
+                python_process_timeout=budget.python_process_timeout,
+                timeout_threshold=FETCHING_TIMEOUT_TRESHOLD,
+            )
+        ):
+            if self.siemplify:
+                self.siemplify.LOGGER.info(
+                    "Timeout is approaching during pagination. "
+                    "Gracefully exiting pagination."
+                )
+            self._last_pagination_has_more = True
+            self._last_pagination_timed_out = True
+
+            return True
+
+        return False
+
     def _paginate_results(
         self,
         method,
@@ -924,88 +1323,92 @@ class Microsoft365DefenderManager:
         connector_starting_time=None,
         python_process_timeout=None,
         err_msg="Unable to get results",
-    ):
+        max_pages: int | None = None,
+    ) -> list[SingleJson]:
+        """Paginate the results of a request via @odata.nextLink or $skip.
+
+        Args:
+            method: HTTP method of the request.
+            url: URL to send the initial request to.
+            params: Query parameters of the request.
+            body: JSON payload of the request.
+            start_offset: Initial $skip offset.
+            limit: Maximum total results to fetch before stopping.
+            limit_per_request: Page size ($top) per request.
+            connector_starting_time: Connector start time in Unix milliseconds.
+            python_process_timeout: Process timeout in seconds.
+            err_msg: Error message prefix for response validation.
+            max_pages: Optional maximum number of pages to fetch.
+
+        Returns:
+            List of fetched result items.
         """
-        Paginate the results of a request
-        :param method: {str} The method of the request (GET, POST, PUT, DELETE, PATCH)
-        :param url: {str} The url to send request to
-        :param params: {dict} The params of the request
-        :param body: {dict} The json payload of the request
-        :param start_offset: {int} The start offset of the results to fetch
-        :param limit: {int} The limit of the results to fetch
-        :param limit_per_request: {int} The limit of the results to fetch on each page
-        :param connector_starting_time: {int} Optional connector starting time for timeout check
-        :param python_process_timeout: {int} Optional process timeout for timeout check
-        :param err_msg: {str} The message to display on error
-        :return: {list} List of results
-        """
-        if params is None:
-            params = {}
+        self._last_pagination_has_more = False
+        self._last_pagination_timed_out = False
 
-        params.update({"$skip": start_offset, "$top": limit_per_request})
+        budget = _PaginationBudget(
+            connector_starting_time=connector_starting_time,
+            python_process_timeout=python_process_timeout,
+            limit=limit,
+            max_pages=max_pages,
+        )
+        request_params = dict(params) if params is not None else {}
+        request_params.update({"$skip": start_offset, "$top": limit_per_request})
 
-        response = self.session.request(method, url, params=params, json=body)
-
-        validate_response(response, err_msg)
+        response = self._execute_paginated_request(
+            request=_PaginationRequest(
+                method=method,
+                url=url,
+                params=request_params,
+                body=body,
+                err_msg=err_msg,
+            ),
+            budget=budget,
+        )
         response_json = response.json()
-        results = response_json.get("value", [])
+        results: list[SingleJson] = list(response_json.get("value") or [])
         next_link = response_json.get("@odata.nextLink")
+        pages_fetched = 1
 
         if next_link:
             while next_link:
-                if limit and len(results) >= limit:
+                if self._should_stop_pagination(len(results), pages_fetched, budget):
                     break
 
-                if (
-                    connector_starting_time
-                    and python_process_timeout
-                    and is_approaching_timeout(
-                        connector_starting_time=connector_starting_time,
-                        python_process_timeout=python_process_timeout,
-                        timeout_threshold=FETCHING_TIMEOUT_TRESHOLD,
-                    )
-                ):
-                    if self.siemplify:
-                        self.siemplify.LOGGER.info(
-                            "Timeout is approaching during pagination. Gracefully exiting pagination."
-                        )
-                    break
-
-                response = self.session.request(method, next_link, json=body)
-                validate_response(response, err_msg)
+                response = self._execute_paginated_request(
+                    request=_PaginationRequest(
+                        method=method,
+                        url=next_link,
+                        body=body,
+                        err_msg=err_msg,
+                    ),
+                    budget=budget,
+                )
                 resp_json = response.json()
-                results.extend(resp_json.get("value", []))
+                results.extend(resp_json.get("value") or [])
                 next_link = resp_json.get("@odata.nextLink")
+                pages_fetched += 1
         else:
             results_per_request = len(results)
-            while True:
-                if results_per_request < limit_per_request:
-                    break
-                if limit and len(results) >= limit:
+            while results_per_request >= limit_per_request:
+                if self._should_stop_pagination(len(results), pages_fetched, budget):
                     break
 
-                if (
-                    connector_starting_time
-                    and python_process_timeout
-                    and is_approaching_timeout(
-                        connector_starting_time=connector_starting_time,
-                        python_process_timeout=python_process_timeout,
-                        timeout_threshold=FETCHING_TIMEOUT_TRESHOLD,
-                    )
-                ):
-                    if self.siemplify:
-                        self.siemplify.LOGGER.info(
-                            "Timeout is approaching during pagination. Gracefully exiting pagination."
-                        )
-                    break
-
-                params.update({"$skip": start_offset + len(results)})
-
-                response = self.session.request(method, url, params=params, json=body)
-
-                validate_response(response, err_msg)
-                results_per_request = len(response.json().get("value", []))
-                results.extend(response.json().get("value", []))
+                request_params.update({"$skip": start_offset + len(results)})
+                response = self._execute_paginated_request(
+                    request=_PaginationRequest(
+                        method=method,
+                        url=url,
+                        params=request_params,
+                        body=body,
+                        err_msg=err_msg,
+                    ),
+                    budget=budget,
+                )
+                page_items = response.json().get("value") or []
+                results_per_request = len(page_items)
+                results.extend(page_items)
+                pages_fetched += 1
 
         return results
 
@@ -1111,10 +1514,13 @@ class Microsoft365DefenderManager:
             return response
 
         except TooManyRequestsError as error:
-            self.siemplify.LOGGER.info(
-                f"Waiting for {error.retry_after or RETRY_SLEEP} seconds..."
+            wait_time = (
+                parse_retry_after_seconds(error.retry_after, RETRY_SLEEP)
+                + RATE_LIMIT_RETRY_BUFFER_SECONDS
+                if error.retry_after
+                else RETRY_SLEEP
             )
-            wait_time = int(error.retry_after) + 2 if error.retry_after else RETRY_SLEEP
+            self.siemplify.LOGGER.info(f"Waiting for {wait_time} seconds...")
             time.sleep(wait_time)
 
             response = method(url, **kwargs)

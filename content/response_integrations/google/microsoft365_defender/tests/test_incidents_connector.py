@@ -12,12 +12,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from __future__ import annotations
+
+from collections.abc import Iterator
 from datetime import datetime, timezone
 import json
 import os
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+
+from soar_sdk.SiemplifyUtils import convert_datetime_to_unix_time
 
 from microsoft365_defender.connectors import IncidentsConnector
 from microsoft365_defender.connectors.IncidentsConnector import main
@@ -26,6 +32,18 @@ from microsoft365_defender.core.datamodels import AlertWithEvidence, Incident
 from microsoft365_defender.core.Microsoft365DefenderParser import Microsoft365DefenderParser
 
 _INCIDENTS_CONNECTOR_PATH = "microsoft365_defender.connectors.IncidentsConnector"
+
+
+@pytest.fixture(autouse=True)
+def _mock_processed_incident_timestamps_io() -> Iterator[None]:
+    """Patch processed incident timestamp storage helpers for mocked connector runs."""
+    with patch(
+        f"{_INCIDENTS_CONNECTOR_PATH}.read_processed_incident_timestamps",
+        return_value={},
+    ), patch(
+        f"{_INCIDENTS_CONNECTOR_PATH}.write_processed_incident_timestamps",
+    ):
+        yield
 
 
 @pytest.fixture
@@ -977,3 +995,165 @@ def test_incidents_connector_does_not_advance_timestamp_on_too_many_requests(moc
         IncidentsConnector.main(is_test_run=False)
 
         mock_siemplify.save_timestamp.assert_not_called()
+
+
+def _mock_default_extract_param(
+    _siemplify: Any,
+    param_name: str,
+    **kwargs: Any,
+) -> Any:
+    """Return standard connector configuration parameters for unit tests."""
+    return {
+        "Login API Root": LOGIN_API_ROOT_DEFAULT,
+        "Graph API Root": GRAPH_API_ROOT_DEFAULT,
+        "API Root": API_ROOT,
+        "Tenant ID": "tenant",
+        "Client ID": "client",
+        "Client Secret": "secret",
+        "Verify SSL": True,
+        "PythonProcessTimeout": 180,
+        "Max Hours Backwards": 1,
+        "Max Incidents To Fetch": 10,
+        "Use whitelist as a blacklist": False,
+        "Disable Overflow": True,
+        "Incident Status Filter": "Active, In Progress",
+        "Disable Alert Tracking": False,
+        "Dynamic List Field": "Incident Name",
+    }.get(param_name, kwargs.get("default_value"))
+
+
+def test_incidents_connector_loads_and_persists_processed_incident_timestamps(
+    mock_siemplify: MagicMock,
+) -> None:
+    """Verify IncidentsConnector passes cached incident timestamps and saves updated ones."""
+    incident_obj = Incident(
+        raw_data={
+            "id": "inc_10",
+            "displayName": "Incident 10",
+            "severity": "high",
+            "createdDateTime": "2026-11-26T00:00:00Z",
+            "lastUpdateDateTime": "2026-11-26T00:05:00Z",
+        },
+        incident_id="inc_10",
+        incident_name="Incident 10",
+        severity="high",
+        classification="Unknown",
+        created_time="2026-11-26T00:00:00Z",
+        last_update_time="2026-11-26T00:05:00Z",
+        alerts=[],
+    )
+    existing_ts = {"inc_1": "2026-11-26T00:00:00Z"}
+
+    with patch(
+        f"{_INCIDENTS_CONNECTOR_PATH}.extract_connector_param",
+        side_effect=_mock_default_extract_param,
+    ), patch(
+        f"{_INCIDENTS_CONNECTOR_PATH}.read_existing_incidents", return_value={}
+    ), patch(
+        f"{_INCIDENTS_CONNECTOR_PATH}.write_existing_incidents",
+    ), patch(
+        f"{_INCIDENTS_CONNECTOR_PATH}.read_processed_incident_timestamps",
+        return_value=existing_ts,
+    ), patch(
+        f"{_INCIDENTS_CONNECTOR_PATH}.write_processed_incident_timestamps",
+    ) as mock_write_ts, patch(
+        f"{_INCIDENTS_CONNECTOR_PATH}.read_last_too_many_requests_occurrence",
+        return_value=None,
+    ), patch(
+        f"{_INCIDENTS_CONNECTOR_PATH}.write_last_too_many_requests_occurrence",
+    ), patch(
+        f"{_INCIDENTS_CONNECTOR_PATH}.save_timestamp",
+    ), patch(
+        f"{_INCIDENTS_CONNECTOR_PATH}.Microsoft365DefenderManager"
+    ) as mock_manager_cls:
+        mock_manager = MagicMock()
+        mock_manager_cls.return_value = mock_manager
+        mock_manager.too_many_request_last_occurrence = None
+        mock_manager.is_fetch_incomplete = False
+        mock_manager.completed_window_end = None
+        mock_manager.checked_empty_incident_timestamps = {
+            "inc_9": "2026-11-26T00:04:00Z"
+        }
+        mock_manager.get_incidents.return_value = [incident_obj]
+
+        IncidentsConnector.main(is_test_run=False)
+
+        assert (
+            mock_manager.get_incidents.call_args.kwargs["existing_incident_timestamps"]
+            == existing_ts
+        )
+        mock_write_ts.assert_called_once()
+        written_updates = mock_write_ts.call_args.args[2]
+        assert written_updates == {
+            "inc_9": "2026-11-26T00:04:00Z",
+            "inc_10": "2026-11-26T00:05:00Z",
+        }
+
+
+def test_incidents_connector_does_not_advance_timestamp_when_fetch_incomplete(
+    mock_siemplify: MagicMock,
+) -> None:
+    """Verify timestamp is not advanced when 0 incidents fetched due to incomplete window."""
+    with patch(
+        f"{_INCIDENTS_CONNECTOR_PATH}.extract_connector_param",
+        side_effect=_mock_default_extract_param,
+    ), patch(
+        f"{_INCIDENTS_CONNECTOR_PATH}.read_existing_incidents", return_value={}
+    ), patch(
+        f"{_INCIDENTS_CONNECTOR_PATH}.read_last_too_many_requests_occurrence",
+        return_value=None,
+    ), patch(
+        f"{_INCIDENTS_CONNECTOR_PATH}.write_last_too_many_requests_occurrence",
+    ) as mock_write_429, patch(
+        f"{_INCIDENTS_CONNECTOR_PATH}.Microsoft365DefenderManager"
+    ) as mock_manager_cls:
+        mock_manager = MagicMock()
+        mock_manager_cls.return_value = mock_manager
+        mock_manager.too_many_request_last_occurrence = None
+        mock_manager.is_fetch_incomplete = True
+        mock_manager.completed_window_end = None
+        mock_manager.checked_empty_incident_timestamps = {}
+        mock_manager.get_incidents.return_value = []
+
+        IncidentsConnector.main(is_test_run=False)
+
+        mock_write_429.assert_called_once_with(mock_siemplify, None)
+        mock_siemplify.save_timestamp.assert_not_called()
+
+
+def test_incidents_connector_advances_to_completed_subwindow_on_incomplete_fetch(
+    mock_siemplify: MagicMock,
+) -> None:
+    """Verify timestamp advances only to completed_window_end when bisected fetch exits early."""
+    fixed_last_success = datetime(2026, 11, 26, 6, 0, 0, tzinfo=timezone.utc)
+    completed_end = datetime(2026, 11, 26, 7, 30, 0, tzinfo=timezone.utc)
+
+    with patch(
+        f"{_INCIDENTS_CONNECTOR_PATH}.extract_connector_param",
+        side_effect=_mock_default_extract_param,
+    ), patch(
+        f"{_INCIDENTS_CONNECTOR_PATH}.get_last_success_time",
+        return_value=fixed_last_success,
+    ), patch(
+        f"{_INCIDENTS_CONNECTOR_PATH}.read_existing_incidents", return_value={}
+    ), patch(
+        f"{_INCIDENTS_CONNECTOR_PATH}.read_last_too_many_requests_occurrence",
+        return_value=None,
+    ), patch(
+        f"{_INCIDENTS_CONNECTOR_PATH}.write_last_too_many_requests_occurrence",
+    ), patch(
+        f"{_INCIDENTS_CONNECTOR_PATH}.Microsoft365DefenderManager"
+    ) as mock_manager_cls:
+        mock_manager = MagicMock()
+        mock_manager_cls.return_value = mock_manager
+        mock_manager.too_many_request_last_occurrence = None
+        mock_manager.is_fetch_incomplete = True
+        mock_manager.completed_window_end = completed_end
+        mock_manager.checked_empty_incident_timestamps = {}
+        mock_manager.get_incidents.return_value = []
+
+        IncidentsConnector.main(is_test_run=False)
+
+        mock_siemplify.save_timestamp.assert_called_once_with(
+            new_timestamp=convert_datetime_to_unix_time(completed_end)
+        )
