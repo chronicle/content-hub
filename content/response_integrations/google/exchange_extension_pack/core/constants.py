@@ -122,8 +122,8 @@ CORRESPONDING_RULES = {
 
 ALL_AVAILABLE_RULES_STRING = "All available Exchange-Siemplify Mail Flow Rules"
 
-EMAIL_REGEX = r"[\w\d_.+-]+@([\w\d.-]+\.)+[\w.-]{2,}"
-DOMAIN_REGEX = r"^([\w\d.-]+\.)+[\w.-]{2,}$"
+EMAIL_REGEX = r"^[\w.+-]+@(?:[\w-]+\.)+[\w-]{2,}$"
+DOMAIN_REGEX = r"^(?:[\w-]+\.)+[\w-]{2,}$"
 
 # maximum retries count in case of network error
 ASYNC_ACTION_MAX_RETRIES = 5
