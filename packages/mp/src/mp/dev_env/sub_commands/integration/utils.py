@@ -301,7 +301,11 @@ def unzip_integration(zip_path: Path, temp_path: Path) -> Path:
         if actual_id and dest.name != actual_id:
             target_dest: Path = temp_path / actual_id
             if target_dest.exists():
-                shutil.rmtree(target_dest)
+                if target_dest.samefile(dest):
+                    intermediate: Path = temp_path / f"__rename_{actual_id}"
+                    dest = dest.rename(intermediate)
+                else:
+                    shutil.rmtree(target_dest)
             dest = dest.rename(target_dest)
     return dest
 
@@ -530,7 +534,16 @@ def _apply_integration_def_defaults(def_data: SingleJson, identifier: str) -> No
     except (ValueError, TypeError):
         def_data["Version"] = 1.0
 
-    if def_data.get("PythonVersion") in {"V3_11", "3.11", "3", 3, "V2_7", "2.7", "2", 2, None}:
+    python_version: Any = def_data.get("PythonVersion")
+    if python_version in {"V2_7", "2.7", "2", 2}:
+        logger.warning(
+            "Integration '%s' declares legacy Python 2 (%r); coercing PythonVersion metadata to 3 "
+            "(underlying Python 2 code is not migrated).",
+            identifier,
+            python_version,
+        )
+        def_data["PythonVersion"] = 3
+    elif python_version in {"V3_11", "3.11", "3", 3, None}:
         def_data["PythonVersion"] = 3
 
 

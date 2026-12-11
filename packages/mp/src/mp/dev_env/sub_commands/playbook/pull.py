@@ -182,7 +182,9 @@ def _download_and_extract_target(
 ) -> Path:
     data_json: SingleJson = backend_api.download_playbook(target.playbook_id)
     zip_path: Path = utils.save_playbook_as_zip(target.playbook_name, data_json, target.dst)
-    _deconstruct_playbook(zip_path, target.dst, target.playbook_name, instance_loader=instance_loader)
+    _deconstruct_playbook(
+        zip_path, target.dst, target.playbook_name, target.playbook_id, instance_loader=instance_loader
+    )
     if target.include_blocks:
         _deconstruct_blocks(zip_path, target.dst, target.playbook_name, instance_loader=instance_loader)
     return zip_path
@@ -192,16 +194,41 @@ def _deconstruct_playbook(
     zip_path: Path,
     dst: Path,
     playbook: str,
+    playbook_id: str = "",
     *,
     instance_loader: LazyInstanceIndex | None = None,
 ) -> None:
     with tempfile.TemporaryDirectory() as tmp_dir:
         temp_path: Path = Path(tmp_dir)
         playbook_file: list[Path] = utils.unzip_playbooks(zip_path, temp_path, include_playbook=playbook)
-        if not playbook_file:
-            playbook_file = utils.unzip_playbooks(zip_path, temp_path)
-        _normalize_quick_actions_for_pull(playbook_file[0], instance_loader)
-        utils.deconstruct_playbook(playbook_file[0], dst)
+        selected: Path | None = (
+            playbook_file[0]
+            if playbook_file
+            else _select_main_playbook_file(utils.unzip_playbooks(zip_path, temp_path), playbook, playbook_id)
+        )
+        if selected is None:
+            logger.error("Playbook '%s' (%s) not found in exported archive %s.", playbook, playbook_id, zip_path.name)
+            raise typer.Exit(1)
+        _normalize_quick_actions_for_pull(selected, instance_loader)
+        utils.deconstruct_playbook(selected, dst)
+
+
+def _select_main_playbook_file(candidates: list[Path], playbook_name: str, playbook_id: str) -> Path | None:
+    name_cf: str = playbook_name.strip().casefold()
+    name_match: Path | None = None
+    for candidate in candidates:
+        try:
+            doc: Any = json.loads(candidate.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        defn: Any = doc.get("Definition") if isinstance(doc, dict) else None
+        if not isinstance(defn, dict):
+            continue
+        if playbook_id and str(defn.get("Identifier") or "") == playbook_id:
+            return candidate
+        if name_match is None and name_cf and str(defn.get("Name") or "").strip().casefold() == name_cf:
+            name_match = candidate
+    return name_match
 
 
 def _deconstruct_blocks(

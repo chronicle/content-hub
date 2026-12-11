@@ -14,6 +14,8 @@
 
 from __future__ import annotations
 
+import json
+import zipfile
 from typing import TYPE_CHECKING
 from unittest import mock
 
@@ -154,3 +156,34 @@ def test_get_block_names_by_ids_exits_when_missing_block(tmp_path: Path) -> None
     with pytest.raises(typer.Exit) as exc_info:
         utils.get_block_names_by_ids({"missing-block-uuid"}, src=tmp_path)
     assert exc_info.value.exit_code == 1
+
+
+def test_deconstruct_playbook_fallback_matches_by_id_or_name_and_exits_when_missing(tmp_path: Path) -> None:
+    zip_path: Path = tmp_path / "export.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.writestr("Nested Block.json", json.dumps({"Definition": {"Identifier": "blk-id", "Name": "Nested Block"}}))
+        zf.writestr("Main Flow.json", json.dumps({"Definition": {"Identifier": "pb-id", "Name": "Main Flow"}}))
+
+    deconstruct_pb = pb_pull._deconstruct_playbook  # ruff:ignore[private-member-access]
+    selected_names: list[str] = []
+
+    def fake_deconstruct(built_file: Path, _dst: Path) -> Path:
+        selected_names.append(built_file.name)
+        return built_file
+
+    with mock.patch.object(pb_pull.utils, "deconstruct_playbook", side_effect=fake_deconstruct):
+        deconstruct_pb(zip_path, tmp_path / "out", "main flow", "pb-id")
+        deconstruct_pb(zip_path, tmp_path / "out", "main flow", "")
+
+    assert selected_names == ["main_flow.json", "main_flow.json"]
+
+    with pytest.raises(typer.Exit) as exc_missing:
+        deconstruct_pb(zip_path, tmp_path / "out", "Other Flow", "other-id")
+    assert exc_missing.value.exit_code == 1
+
+    empty_zip: Path = tmp_path / "empty.zip"
+    with zipfile.ZipFile(empty_zip, "w"):
+        pass
+    with pytest.raises(typer.Exit) as exc_empty:
+        deconstruct_pb(empty_zip, tmp_path / "out", "Main Flow", "pb-id")
+    assert exc_empty.value.exit_code == 1

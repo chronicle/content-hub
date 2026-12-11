@@ -184,10 +184,15 @@ def _verify_png_image(img: Image.Image, path: Path) -> None:
     try:
         img.verify()
     except SyntaxError as err:
-        if not _has_positive_dimensions(img.size):
+        if not (_is_png_checksum_error(err) and _has_positive_dimensions(img.size)):
             msg = f"Corrupted PNG file at {path}: {err}"
             raise ValueError(msg) from err
         logger.warning("Non-fatal PNG checksum issue in %s: %s", path, err)
+
+
+def _is_png_checksum_error(err: SyntaxError) -> bool:
+    err_msg: str = str(err).lower()
+    return "checksum" in err_msg or "crc" in err_msg
 
 
 def _has_positive_dimensions(raw_size: object) -> bool:

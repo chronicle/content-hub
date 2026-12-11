@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import zipfile
+from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest import mock
 
@@ -37,8 +38,6 @@ from mp.core.validators import validate_png_content
 from mp.dev_env.sub_commands.integration import utils as integration_utils
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from mp.core.custom_types import SingleJson
 
 
@@ -192,6 +191,47 @@ def test_unzip_integration_handles_display_name_spaces_and_preserves_legacy_defs
     assert (extracted / "Jobs" / "EC2 Sync.jobdef").is_file()
 
 
+def test_unzip_integration_case_only_rename_on_case_insensitive_fs(tmp_path: Path) -> None:
+    zip_file: Path = tmp_path / "aws_ec2.zip"
+    with zipfile.ZipFile(zip_file, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("Integration-AWS_EC2.def", json.dumps({"Identifier": "AWS_EC2", "DisplayName": "AWS EC2"}))
+
+    ext_dir: Path = tmp_path / "ext"
+    target_dest: Path = ext_dir / "AWS_EC2"
+    orig_exists = Path.exists
+
+    def fake_exists(self: Path) -> bool:
+        return True if self == target_dest else orig_exists(self)
+
+    with (
+        mock.patch.object(Path, "exists", fake_exists),
+        mock.patch.object(Path, "samefile", return_value=True),
+        mock.patch.object(integration_utils.shutil, "rmtree") as mock_rmtree,
+    ):
+        extracted: Path = integration_utils.unzip_integration(zip_file, ext_dir)
+
+    mock_rmtree.assert_not_called()
+    assert extracted == target_dest
+    assert (extracted / "Integration-AWS_EC2.def").is_file()
+
+
+def test_apply_integration_def_defaults_warns_on_python2_coercion(caplog: pytest.LogCaptureFixture) -> None:
+    apply_defaults = integration_utils._apply_integration_def_defaults  # ruff:ignore[private-member-access]
+    py2_def: SingleJson = {"PythonVersion": "V2_7"}
+    with caplog.at_level("WARNING"):
+        apply_defaults(py2_def, "LegacyInt")
+    assert py2_def["PythonVersion"] == 3
+    assert "LegacyInt" in caplog.text
+    assert "Python 2" in caplog.text
+
+    caplog.clear()
+    py3_def: SingleJson = {"PythonVersion": "V3_11"}
+    with caplog.at_level("WARNING"):
+        apply_defaults(py3_def, "ModernInt")
+    assert py3_def["PythonVersion"] == 3
+    assert caplog.text == ""
+
+
 def test_validate_png_content_tolerates_valid_dims_idat_error_and_rejects_corrupt(tmp_path: Path) -> None:
     png_path: Path = tmp_path / "icon.png"
     png_path.write_bytes(b"\x89PNG\r\n\x1a\npayload")
@@ -207,8 +247,17 @@ def test_validate_png_content_tolerates_valid_dims_idat_error_and_rejects_corrup
     with mock.patch("mp.core.validators.Image.open") as mock_open:
         mock_img = mock.MagicMock()
         mock_img.format = "PNG"
+        mock_img.size = (64, 64)
+        mock_img.verify.side_effect = SyntaxError("broken PNG file (truncated chunk)")
+        mock_open.return_value.__enter__.return_value = mock_img
+        with pytest.raises(ValueError, match="Corrupted PNG file"):
+            validate_png_content(png_path)
+
+    with mock.patch("mp.core.validators.Image.open") as mock_open:
+        mock_img = mock.MagicMock()
+        mock_img.format = "PNG"
         mock_img.size = (0, 64)
-        mock_img.verify.side_effect = SyntaxError("corrupt")
+        mock_img.verify.side_effect = SyntaxError("bad header checksum in b'IDAT'")
         mock_open.return_value.__enter__.return_value = mock_img
         with pytest.raises(ValueError, match="Corrupted PNG file"):
             validate_png_content(png_path)
@@ -217,7 +266,7 @@ def test_validate_png_content_tolerates_valid_dims_idat_error_and_rejects_corrup
         mock_img = mock.MagicMock()
         mock_img.format = "PNG"
         mock_img.size = (True, 64)
-        mock_img.verify.side_effect = SyntaxError("corrupt bool size")
+        mock_img.verify.side_effect = SyntaxError("bad header checksum in b'IDAT'")
         mock_open.return_value.__enter__.return_value = mock_img
         with pytest.raises(ValueError, match="Corrupted PNG file"):
             validate_png_content(png_path)
