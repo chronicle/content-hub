@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, NamedTuple
 
+import requests
 from TIPCommon.base.interfaces import Apiable
 
 from . import api_utils, auth_manager, constants, data_parser, datamodels, exceptions, query_builder
@@ -23,7 +24,6 @@ from . import api_utils, auth_manager, constants, data_parser, datamodels, excep
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    import requests
     from TIPCommon.base.interfaces.logger import ScriptLogger
 
 
@@ -63,11 +63,18 @@ class WizApiClient(Apiable):
         response: requests.Response = self.session.post(url=url, json=graphql_query)
         api_utils.validate_response(response=response)
 
-    def get_issue_details(self, issue_id: str) -> datamodels.Issue:
+    def get_issue_details(
+        self,
+        issue_id: str,
+        *,
+        include_comments: bool = True,
+    ) -> datamodels.Issue:
         """Get details of a specific issue by its ID using graphql_query lib.
 
         Args:
             issue_id (str): The ID of the issue to retrieve details for.
+            include_comments (bool): Whether to fetch comments via the Wiz
+                Comments API. Defaults to True.
 
         Returns:
             datamodels.Issue: An Issue object containing the details of the issue.
@@ -85,22 +92,109 @@ class WizApiClient(Apiable):
         )
         api_utils.validate_response(response=response)
 
-        return data_parser.build_issue_object(response.json())
+        issue = data_parser.build_issue_object(response.json())
+        if include_comments:
+            comments = self._get_issue_comments_or_skip(issue_id)
+            if comments is not None:
+                issue.comments = comments
+                issue.raw_data["comments"] = [c.raw_comment for c in comments]
+        return issue
+
+    def get_issue_comments(
+        self,
+        issue_id: str,
+    ) -> list[datamodels.WizIncidentComment]:
+        """Fetch paginated comments for a Wiz issue via the Wiz Comments API.
+
+        Args:
+            issue_id (str): The ID of the issue to retrieve comments for.
+
+        Returns:
+            list[datamodels.WizIncidentComment]: List of comments on the issue.
+
+        """
+        url: str = api_utils.get_full_url(
+            api_root=self.api_root,
+            url_id="graphql",
+        )
+        comments: list[datamodels.WizIncidentComment] = []
+        after: str | None = None
+        seen_cursors: set[str] = set()
+        has_next_page: bool = False
+
+        for _ in range(constants.MAX_COMMENT_PAGES):
+            comments_query = query_builder.IssueCommentsQueryBuilder(
+                issue_id=issue_id,
+                after=after,
+            )
+            response: requests.Response = self.session.post(
+                url=url,
+                json=comments_query.build_query(),
+            )
+            api_utils.validate_response(response=response)
+
+            page_comments, end_cursor, has_next_page = data_parser.build_issue_comments_page(
+                response.json()
+            )
+            comments.extend(page_comments)
+            if not has_next_page or not end_cursor or end_cursor in seen_cursors:
+                has_next_page = False
+                break
+            seen_cursors.add(end_cursor)
+            after = end_cursor
+
+        if has_next_page:
+            self.logger.warn(
+                f"Reached maximum comment pagination limit ({constants.MAX_COMMENT_PAGES} pages) "
+                f"for Wiz issue {issue_id}."
+            )
+
+        return comments
+
+    def _get_issue_comments_or_skip(
+        self,
+        issue_id: str,
+    ) -> list[datamodels.WizIncidentComment] | None:
+        """Fetch issue comments, skipping gracefully if read:comments scope is missing.
+
+        Args:
+            issue_id (str): The ID of the issue to fetch comments for.
+
+        Returns:
+            list[datamodels.WizIncidentComment] | None: Comments list, or None if
+            the service account lacks the read:comments scope.
+
+        Raises:
+            exceptions.WizManagerError: If the GraphQL query fails for a reason
+                other than missing read:comments scope.
+
+        """
+        try:
+            return self.get_issue_comments(issue_id)
+
+        except exceptions.WizManagerError as err:
+            if constants.READ_COMMENTS_SCOPE in str(err).lower():
+                self.logger.warn(
+                    f"Skipping comments for Wiz issue {issue_id}: missing "
+                    f"'{constants.READ_COMMENTS_SCOPE}' scope. Error: {err}"
+                )
+                return None
+            raise
 
     def add_comment_to_issue(
         self,
         issue_id: str,
         comment: str,
     ) -> datamodels.IssueComment:
-        """Add a comment to an issue.
+        """Add a comment to an issue via the Wiz Comments API.
 
         Args:
             issue_id (str): The ID of the issue to add a comment to.
             comment (str): The comment to add to the issue.
 
         Returns:
-            datamodels.IssueComment: An issue object containing details of the commented
-            issue.
+            datamodels.IssueComment: An issue comment object containing the
+            comment thread ID.
 
         """
         mutation_query: query_builder.AddCommentThreadMutationBuilder = query_builder.AddCommentThreadMutationBuilder(
@@ -187,6 +281,8 @@ class WizApiClient(Apiable):
         issue_id: str,
         resolution_reason: str,
         note: str | None = None,
+        *,
+        post_comment: bool = True,
     ) -> datamodels.Issue:
         """Reject an issue.
 
@@ -194,37 +290,91 @@ class WizApiClient(Apiable):
             issue_id (str): The ID of the issue to reject.
             resolution_reason (str): The reason for rejecting the issue.
             note (str | None): An optional note to add to the rejection.
+            post_comment (bool): Whether to post the note via the Wiz Comments
+                API after updating the issue status. Defaults to True.
 
         Returns:
             datamodels.Issue: An Issue object containing the details of the rejected
             issue.
 
+        Raises:
+            exceptions.WizManagerError: If Wiz returns a GraphQL error other than
+                the retryable rejection-note requirement.
+
         """
-        mutation_query: query_builder.UpdateIssueMutationBuilder = query_builder.UpdateIssueMutationBuilder(
-            issue_id=issue_id,
-            patch=query_builder.UpdateIssuePatch(
-                status=constants.STATUS_REJECTED,
-                resolution_reason=constants.IGNORE_ISSUE_RESOLUTION_REASONS[resolution_reason],
-                note=note,
-            ),
-        )
         url: str = api_utils.get_full_url(
             api_root=self.api_root,
             url_id="graphql",
         )
-        response: requests.Response = self.session.post(
-            url=url,
-            json=mutation_query.build_mutation(),
+        resolved_reason: str = constants.IGNORE_ISSUE_RESOLUTION_REASONS[resolution_reason]
+        mutation_query: query_builder.UpdateIssueMutationBuilder = query_builder.UpdateIssueMutationBuilder(
+            issue_id=issue_id,
+            patch=query_builder.UpdateIssuePatch(
+                status=constants.STATUS_REJECTED,
+                resolution_reason=resolved_reason,
+            ),
         )
-        api_utils.validate_response(response=response)
+        try:
+            response: requests.Response = self.session.post(
+                url=url,
+                json=mutation_query.build_mutation(),
+            )
+            api_utils.validate_response(response=response)
 
-        return data_parser.build_update_issue_object(response.json())
+        except exceptions.WizManagerError as err:
+            if (
+                not note
+                or not note.strip()
+                or constants.REJECTION_NOTE_REQUIRED_ERROR not in str(err).lower()
+            ):
+                raise
+            return self._retry_ignore_issue_with_legacy_note(
+                url=url,
+                issue_id=issue_id,
+                resolved_reason=resolved_reason,
+                note=note,
+            )
+
+        issue = data_parser.build_update_issue_object(response.json())
+        if post_comment and note and note.strip():
+            self._post_status_comment_safely(issue_id=issue_id, comment=note)
+        return issue
+
+    def _retry_ignore_issue_with_legacy_note(
+        self,
+        url: str,
+        issue_id: str,
+        resolved_reason: str,
+        note: str,
+    ) -> datamodels.Issue:
+        """Retry rejecting an issue with patch.note for tenants requiring it.
+
+        Returns:
+            datamodels.Issue: The rejected issue returned by Wiz.
+
+        """
+        retry_query = query_builder.UpdateIssueMutationBuilder(
+            issue_id=issue_id,
+            patch=query_builder.UpdateIssuePatch(
+                status=constants.STATUS_REJECTED,
+                resolution_reason=resolved_reason,
+                note=note,
+            ),
+        )
+        retry_response: requests.Response = self.session.post(
+            url=url,
+            json=retry_query.build_mutation(),
+        )
+        api_utils.validate_response(response=retry_response)
+        return data_parser.build_update_issue_object(retry_response.json())
 
     def resolve_issue(
         self,
         issue_id: str,
         resolution_reason: str,
         resolution_note: str | None = None,
+        *,
+        post_comment: bool = True,
     ) -> datamodels.Issue:
         """Resolve an issue.
 
@@ -232,6 +382,8 @@ class WizApiClient(Apiable):
             issue_id (str): The ID of the issue to resolve.
             resolution_reason (str): The reason for resolving the issue.
             resolution_note (str | None): An optional note to add to the resolution.
+            post_comment (bool): Whether to post the note via the Wiz Comments
+                API after updating the issue status. Defaults to True.
 
         Returns:
             datamodels.Issue: An Issue object containing the details of the resolved
@@ -243,9 +395,7 @@ class WizApiClient(Apiable):
             patch=query_builder.UpdateIssuePatch(
                 status=constants.STATUS_RESOLVED,
                 resolution_reason=constants.RESOLVE_ISSUE_RESOLUTION_REASONS[resolution_reason],
-                resolution_note=resolution_note,
             ),
-            return_note_field=True,
         )
         url: str = api_utils.get_full_url(
             api_root=self.api_root,
@@ -257,7 +407,31 @@ class WizApiClient(Apiable):
         )
         api_utils.validate_response(response=response)
 
-        return data_parser.build_update_issue_object(response.json())
+        issue = data_parser.build_update_issue_object(response.json())
+        if post_comment and resolution_note and resolution_note.strip():
+            self._post_status_comment_safely(issue_id=issue_id, comment=resolution_note)
+        return issue
+
+    def _post_status_comment_safely(
+        self,
+        issue_id: str,
+        comment: str,
+    ) -> None:
+        """Post a comment after a status update without failing the status change."""
+        try:
+            self.add_comment_to_issue(issue_id=issue_id, comment=comment)
+
+        except (
+            exceptions.WizManagerError,
+            exceptions.InvalidCredsError,
+            exceptions.IssueNotFoundError,
+            requests.RequestException,
+            ValueError,
+        ) as err:
+            self.logger.warn(
+                f"Issue {issue_id} status was updated, but adding the comment "
+                f"failed: {err}"
+            )
 
     def get_resource_vulnerability_findings(  # ruff:ignore[too-many-arguments]
         self,

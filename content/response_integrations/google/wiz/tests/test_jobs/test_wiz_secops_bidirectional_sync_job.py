@@ -23,6 +23,7 @@ from TIPCommon.data_models import AlertCard, CaseDataStatus, CaseDetails, UserPr
 
 from wiz.core.constants import SYNC_JOB_IDENTIFIER, SYNC_JOB_SCRIPT_NAME
 from wiz.core.datamodels import Issue, WizIncidentComment
+from wiz.core.exceptions import WizManagerError
 from wiz.jobs.wiz_secops_bidirectional_sync_job import (
     WizSecopsBidirectionalSyncJob,
 )
@@ -197,6 +198,7 @@ class TestWizSecopsBidirectionalSyncJob:
             issue_id="wiz_threat_1",
             resolution_reason="Malicious Threat",
             resolution_note="Closed via SecOps Case Sync",
+            post_comment=False,
         )
         job.soar_job.add_comment.assert_called_once()
         assert "status was updated to CLOSED" in job.soar_job.add_comment.call_args[1]["comment"]
@@ -484,6 +486,7 @@ class TestWizSecopsBidirectionalSyncJob:
             issue_id="wiz_threat_1",
             resolution_reason="Inconclusive Threat",
             resolution_note="Closed via SecOps Case Sync",
+            post_comment=False,
         )
 
     def test_sync_status_inbound_reopens_alert_on_wiz_reopen_transition(self) -> None:
@@ -609,11 +612,13 @@ class TestWizSecopsBidirectionalSyncJob:
                 issue_id="wiz_threat_1",
                 resolution_reason=expected_wiz_reason,
                 resolution_note="Closed via SecOps Case Sync",
+                post_comment=False,
             )
             job.api_client.resolve_issue.assert_any_call(
                 issue_id="wiz_threat_2",
                 resolution_reason=expected_wiz_reason,
                 resolution_note="Closed via SecOps Case Sync",
+                post_comment=False,
             )
 
     def test_sync_status_outbound_uses_alert_closure_details_in_open_case(self) -> None:
@@ -637,6 +642,7 @@ class TestWizSecopsBidirectionalSyncJob:
             issue_id="wiz_threat_1",
             resolution_reason="Malicious Threat",
             resolution_note="Closed via SecOps Case Sync",
+            post_comment=False,
         )
 
     def test_get_wiz_threat_id_from_source_grouping_identifier(self) -> None:
@@ -695,3 +701,184 @@ class TestWizSecopsBidirectionalSyncJob:
         )
 
         assert job._get_wiz_threat_id(alert) == "f722236b-ac5a-5e6a-adbc-0b6d9668a251"
+
+
+class TestWizThreatIdExtractionEdgeCases:
+    def test_get_wiz_threat_id_malformed_additional_properties_falls_back(self) -> None:
+        """Verify malformed JSON in additionalProperties falls back to SGI and fieldsGroups."""
+        job = _make_job()
+        alert_with_sgi = AlertCard.from_json(
+            {
+                "id": 4,
+                "identifier": "alert_4",
+                "sourceGroupingIdentifier": "fb6da1cc-6674-5af5-92fa-83cefe445ffe",
+                "additionalProperties": "{invalid json",
+            }
+        )
+        assert job._get_wiz_threat_id(alert_with_sgi) == "fb6da1cc-6674-5af5-92fa-83cefe445ffe"
+
+        alert_with_fields = AlertCard.from_json(
+            {
+                "id": 5,
+                "identifier": "alert_5",
+                "additionalProperties": "{invalid json",
+                "fieldsGroups": [
+                    {
+                        "order": 1,
+                        "groupName": "Main",
+                        "isIntegration": False,
+                        "isHighlight": True,
+                        "hideOptions": 0,
+                        "items": [
+                            {
+                                "originalName": "SourceGroupingIdentifier",
+                                "name": "Source Grouping Identifier",
+                                "value": "f722236b-ac5a-5e6a-adbc-0b6d9668a251",
+                            }
+                        ],
+                    }
+                ],
+            }
+        )
+        assert job._get_wiz_threat_id(alert_with_fields) == "f722236b-ac5a-5e6a-adbc-0b6d9668a251"
+
+    def test_alert_card_from_json_whitespace_camel_falls_back_to_pascal_sgi(self) -> None:
+        """Verifies whitespace-only sourceGroupingIdentifier falls back to SourceGroupingIdentifier."""
+        job = _make_job()
+        alert = AlertCard.from_json(
+            {
+                "id": 6,
+                "identifier": "alert_6",
+                "sourceGroupingIdentifier": "   ",
+                "SourceGroupingIdentifier": "fb6da1cc-6674-5af5-92fa-83cefe445ffe",
+                "additionalProperties": None,
+            }
+        )
+
+        assert getattr(AlertCard.from_json, "is_wiz_wrapped", False) is True
+        assert job._get_wiz_threat_id(alert) == "fb6da1cc-6674-5af5-92fa-83cefe445ffe"
+
+
+class TestWizCommentsApiSync:
+    def test_sync_comments_inbound_uses_comments_api_author_and_body(self) -> None:
+        """Verifies inbound comment sync reads body and author.name from Wiz Comments API."""
+        job = _make_job()
+        alerts = [_make_mock_alert("alert_1", "wiz_threat_1")]
+        case = _make_mock_case(1234, alerts, comments=[])
+        job_case = JobCase(case_detail=case, modification_time=1000)
+
+        wiz_comment = WizIncidentComment(
+            {
+                "id": "comment-1",
+                "body": "New comment from Wiz UI",
+                "createdAt": "2026-11-27T14:00:00Z",
+                "author": {"name": "Wiz Analyst"},
+                "serviceAccount": None,
+            }
+        )
+        issue = Issue(raw_data={}, issue_id="wiz_threat_1", comments=[wiz_comment])
+        job_case.product_ids_from_secops_alerts = {"wiz_threat_1": alerts[0]}
+        job_case.add_product_incident(issue, product_key="issue_id")
+
+        job.sync_product_comments_to_case = MagicMock()
+        job.sync_case_comments_to_product = MagicMock()
+        job.soar_job.fetch_case_comments = MagicMock(return_value=[])
+
+        job.sync_comments(job_case)
+
+        job.sync_product_comments_to_case.assert_called_once()
+        synced = job.sync_product_comments_to_case.call_args[1]["comments"]
+        assert len(synced) == 1
+        assert "Wiz Analyst wrote in Wiz on 2026-11-27 14:00:00 UTC: New comment from Wiz UI" in synced[0]
+
+    def test_modified_synced_case_ids_fetches_comments_for_tracked_threats(self) -> None:
+        """Verifies Wiz-side comment-only updates are discovered via get_issue_comments."""
+        job = _make_job()
+        job.last_run_time = 1795780000000
+        job.processed_items = {1234: ["wiz_threat_1"]}
+
+        threat_without_inline_notes = Issue(
+            raw_data={},
+            issue_id="wiz_threat_1",
+            updated_at="2026-10-27T06:43:08Z",
+            comments=[],
+        )
+        new_ui_comment = WizIncidentComment(
+            {
+                "id": "comment-2",
+                "body": "Comment added in Wiz UI",
+                "createdAt": "2026-11-27T14:15:00Z",
+                "author": {"name": "Wiz Analyst"},
+            }
+        )
+        job.api_client.get_updated_threats = MagicMock(return_value=[threat_without_inline_notes])
+        job.api_client.get_issue_comments = MagicMock(return_value=[new_ui_comment])
+
+        res = job.modified_synced_case_ids_by_product(["wiz_threat_1"], [])
+
+        job.api_client.get_issue_comments.assert_called_once_with("wiz_threat_1")
+        assert len(res) == 1
+        assert res[0][0] == 1234
+
+    def test_modified_synced_case_ids_skips_comments_when_disabled_or_missing_scope(self) -> None:
+        """Verifies status/severity polling continues when comments sync is disabled or lacks scope."""
+        job_disabled = _make_job()
+        job_disabled.sync_comments_enabled = False
+        job_disabled.last_run_time = 1000000
+        job_disabled.processed_items = {1234: ["wiz_threat_1"]}
+        threat = Issue(
+            raw_data={},
+            issue_id="wiz_threat_1",
+            updated_at="2026-11-27T14:15:00Z",
+            comments=[],
+        )
+        job_disabled.api_client.get_updated_threats = MagicMock(return_value=[threat])
+        job_disabled.api_client.get_issue_comments = MagicMock()
+
+        res_disabled = job_disabled.modified_synced_case_ids_by_product(["wiz_threat_1"], [])
+
+        job_disabled.api_client.get_issue_comments.assert_not_called()
+        assert len(res_disabled) == 1
+
+        job_missing_scope = _make_job()
+        job_missing_scope.last_run_time = 1000000
+        job_missing_scope.processed_items = {1234: ["wiz_threat_1"]}
+        threat_missing_scope = Issue(
+            raw_data={},
+            issue_id="wiz_threat_1",
+            updated_at="2026-11-27T14:15:00Z",
+            comments=[],
+        )
+        job_missing_scope.api_client.get_updated_threats = MagicMock(return_value=[threat_missing_scope])
+        job_missing_scope.api_client.get_issue_comments = MagicMock(
+            side_effect=WizManagerError("access denied: [read:all read:comments]")
+        )
+
+        res_missing_scope = job_missing_scope.modified_synced_case_ids_by_product(["wiz_threat_1"], [])
+
+        assert len(res_missing_scope) == 1
+        job_missing_scope.logger.warn.assert_called_once()
+
+    def test_latest_comment_handles_none_timestamps_and_missing_updated_at(self) -> None:
+        """Verifies None createdAt/updatedAt values do not raise errors during modification checks."""
+        job = _make_job()
+        job.last_run_time = 1795780000000
+        threat = Issue(
+            raw_data={},
+            issue_id="wiz_threat_1",
+            updated_at=None,
+            comments=[
+                WizIncidentComment({"id": "c1", "body": "No timestamp", "createdAt": None}),
+                WizIncidentComment(
+                    {
+                        "id": "c2",
+                        "body": "",
+                        "text": None,
+                        "createdAt": "2026-11-27T14:15:00Z",
+                    }
+                ),
+            ],
+        )
+
+        assert threat.comments[1].message == ""
+        assert job._is_threat_modified_since_last_run(threat, job._get_last_run_datetime()) is True

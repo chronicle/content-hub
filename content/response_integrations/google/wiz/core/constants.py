@@ -230,3 +230,9 @@ ALERT_THREAT_ID_FIELD_GROUP_KEYS: AbstractSet[str] = frozenset(
         SOURCE_GROUPING_IDENTIFIER_DISPLAY_NAME,
     }
 )
+
+COMMENT_SUBJECT_TYPE_ISSUE: str = "ISSUE"
+COMMENTS_PAGE_SIZE: int = 500
+MAX_COMMENT_PAGES: int = 20
+READ_COMMENTS_SCOPE: str = "read:comments"
+REJECTION_NOTE_REQUIRED_ERROR: str = "a note is required for rejection"

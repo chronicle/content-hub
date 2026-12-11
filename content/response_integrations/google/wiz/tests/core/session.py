@@ -45,6 +45,8 @@ class WizSession(MockSession[MockRequest, MockResponse, Wiz]):
         status: str = (
             request.kwargs.get("json", {}).get("variables", {}).get("patch", {}).get("status", "")
         )
+        if common.GET_ISSUE_COMMENTS_QUERY_NAME in query:
+            return self._get_issue_comments()
         if common.GET_ISSUE_QUERY_NAME in query or "first: 1" in query:
             return self._get_issue_details()
         if common.ADD_COMMENT_QUERY_NAME in query:
@@ -94,14 +96,27 @@ class WizSession(MockSession[MockRequest, MockResponse, Wiz]):
             status_code=200,
         )
 
+    def _get_issue_comments(self) -> MockResponse:
+        """Handle get issue comments request's response."""
+        issue: datamodels.Issue = self._product.get_issues()[0]
+        invalid_response = handle_invalid_response(issue.issue_id)
+        if invalid_response is not None:
+            return invalid_response
+
+        return MockResponse(
+            content=common.GET_ISSUE_COMMENTS,
+            status_code=200,
+        )
+
     def _add_comment_to_issue(self) -> MockResponse:
         """Handle add comment to issue request's response."""
         issue: datamodels.Issue = self._product.get_issues()[0]
         invalid_response: MockResponse = handle_invalid_response(issue_id=issue.issue_id)
         if invalid_response is not None:
             return invalid_response
-        comment: common.Comment = self._product.get_comment(issue.issue_id)
-        comment.is_comment = True
+        comment: common.Comment | None = self._product.get_comment(issue.issue_id)
+        if comment is not None:
+            comment.is_comment = True
 
         return MockResponse(content=common.ADD_COMMENT_TO_ISSUE, status_code=200)
 
