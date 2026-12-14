@@ -393,8 +393,12 @@ def escape_spl_string(value: object) -> str:
         value: Untrusted value to embed inside double quotes in an SPL query.
 
     Returns:
-        SPL-escaped string without surrounding double quotes.
+        SPL-escaped string without surrounding double quotes, or an empty string if
+        ``value`` is ``None``.
     """
+    if value is None:
+        return ""
+
     text = str(value)
     return (
         text.replace("\\", "\\\\")

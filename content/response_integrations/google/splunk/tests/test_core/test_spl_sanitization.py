@@ -50,6 +50,7 @@ EVENT_ID: str = "evt-1"
         ("line1\nline2\rline3", r"line1\nline2\rline3"),
         ("null\x00byte", "nullbyte"),
         (12345, "12345"),
+        (None, ""),
     ],
 )
 def test_escape_spl_string_sanitizes_control_and_quote_chars(
