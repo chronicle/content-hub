@@ -25,6 +25,7 @@ from soar_sdk.ScriptResult import (
 )
 from soar_sdk.SiemplifyDataModel import EntityTypes
 
+from azure_active_directory.actions import ListUsersGroupsMembership
 from azure_active_directory.actions.ListUsersGroupsMembership import main
 from azure_active_directory.tests.conftest import (
     LegacyActionOutput,
@@ -35,6 +36,7 @@ from azure_active_directory.tests.core.product import AzureADProduct
 from azure_active_directory.tests.core.session import AzureADSession
 
 USER_EMAIL = "alice@contoso.com"
+SECOND_USER_EMAIL = "bob@contoso.com"
 MISSING_USER_EMAIL = "missing@contoso.com"
 GROUP_ID_1 = "group-id-111"
 GROUP_ID_2 = "group-id-222"
@@ -580,9 +582,103 @@ class TestListUsersGroupsMembership:
 
         assert action_output.status == EXECUTION_STATE_TIMEDOUT
         assert action_output.result_value is False
+        assert "timed out" in action_output.output_message.lower()
+        assert USER_EMAIL in action_output.output_message
+        assert "No groups were found" not in action_output.output_message
         membership_calls = [
             call
             for call in script_session.request.call_args_list
             if "/transitiveMemberOf/microsoft.graph.group" in call.args[1]
         ]
         assert not membership_calls
+
+    def test_list_groups_execution_deadline_timeout_after_partial_success(
+        self,
+        product: AzureADProduct,
+        script_session: AzureADSession,
+        action_output: LegacyActionOutput,
+        json_results: LegacyJsonResults,
+        mock_siemplify: MagicMock,
+        action_params: dict[str, Any],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Test timeout after one user succeeds reports both results and skipped users."""
+        product.add_group(GROUP_ID_1, _GROUP_1)
+        product.add_group(GROUP_ID_2, _GROUP_2)
+        product.add_user_group_membership(USER_EMAIL, [GROUP_ID_1])
+        product.add_user_group_membership(SECOND_USER_EMAIL, [GROUP_ID_2])
+        mock_siemplify.target_entities = [
+            MockSiemplifyEntity(identifier=USER_EMAIL, entity_type=EntityTypes.USER),
+            MockSiemplifyEntity(
+                identifier=SECOND_USER_EMAIL, entity_type=EntityTypes.USER
+            ),
+        ]
+        mock_siemplify.execution_deadline_unix_time_ms = 1500
+        timestamps = iter([1000, 2000])
+        monkeypatch.setattr(ListUsersGroupsMembership, "unix_now", lambda: next(timestamps))
+        _set_default_params(action_params)
+
+        main()
+
+        assert action_output.status == EXECUTION_STATE_TIMEDOUT
+        assert action_output.result_value is True
+        assert "Successfully found groups" in action_output.output_message
+        assert USER_EMAIL in action_output.output_message
+        assert "timed out" in action_output.output_message.lower()
+        assert SECOND_USER_EMAIL in action_output.output_message
+        assert "No groups were found" not in action_output.output_message
+        assert json_results.json_results == [
+            {
+                "Entity": USER_EMAIL,
+                "EntityResult": [
+                    {"id": GROUP_ID_1, "displayName": "Security Team"}
+                ],
+            }
+        ]
+        membership_calls = [
+            call
+            for call in script_session.request.call_args_list
+            if "/transitiveMemberOf/microsoft.graph.group" in call.args[1]
+        ]
+        assert len(membership_calls) == 1
+
+    def test_list_groups_execution_deadline_timeout_after_failed_entity(
+        self,
+        product: AzureADProduct,
+        script_session: AzureADSession,
+        action_output: LegacyActionOutput,
+        mock_siemplify: MagicMock,
+        action_params: dict[str, Any],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Test timeout after a failed user preserves failure and timeout messages."""
+        product.add_group(GROUP_ID_1, _GROUP_1)
+        product.add_user_group_membership(USER_EMAIL, [GROUP_ID_1])
+        product.mark_user_not_found(MISSING_USER_EMAIL)
+        mock_siemplify.target_entities = [
+            MockSiemplifyEntity(
+                identifier=MISSING_USER_EMAIL, entity_type=EntityTypes.USER
+            ),
+            MockSiemplifyEntity(identifier=USER_EMAIL, entity_type=EntityTypes.USER),
+        ]
+        mock_siemplify.execution_deadline_unix_time_ms = 1500
+        timestamps = iter([1000, 2000])
+        monkeypatch.setattr(ListUsersGroupsMembership, "unix_now", lambda: next(timestamps))
+        _set_default_params(action_params)
+
+        main()
+
+        assert action_output.status == EXECUTION_STATE_TIMEDOUT
+        assert action_output.result_value is False
+        assert not action_output.output_message.startswith("\n")
+        assert MISSING_USER_EMAIL in action_output.output_message
+        assert "were not found" in action_output.output_message
+        assert "timed out" in action_output.output_message.lower()
+        assert USER_EMAIL in action_output.output_message
+        assert "No groups were found" not in action_output.output_message
+        membership_calls = [
+            call
+            for call in script_session.request.call_args_list
+            if "/transitiveMemberOf/microsoft.graph.group" in call.args[1]
+        ]
+        assert len(membership_calls) == 1

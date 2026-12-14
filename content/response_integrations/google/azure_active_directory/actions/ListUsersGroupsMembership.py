@@ -137,6 +137,7 @@ def main():
     successful_entities = []
     failed_entities = []
     no_groups_entities = []
+    skipped_entities = []
     json_results = {}
     suitable_entities = [
         entity
@@ -176,13 +177,14 @@ def main():
 
         mapped_filter_key = GROUP_FILTER_KEYS_MAPPING.get(filter_key)
 
-        for username in usernames:
+        for idx, username in enumerate(usernames):
             if unix_now() >= siemplify.execution_deadline_unix_time_ms:
                 siemplify.LOGGER.error(
                     f"Timed out. execution deadline "
                     f"({convert_unixtime_to_datetime(siemplify.execution_deadline_unix_time_ms)}) has passed"
                 )
                 status = EXECUTION_STATE_TIMEDOUT
+                skipped_entities = usernames[idx:]
                 break
 
             siemplify.LOGGER.info(f"\nStarted processing entity: {username}")
@@ -225,32 +227,51 @@ def main():
 
             siemplify.LOGGER.info(f"Finished processing entity {username}\n")
 
+        output_messages = []
+
         if successful_entities:
             siemplify.result.add_result_json(
                 convert_dict_to_json_result_dict(json_results)
             )
-            output_message += "Successfully found groups for the provided criteria for the following entities: \n{}".format(
-                "\n".join(successful_entities)
+            output_messages.append(
+                "Successfully found groups for the provided criteria for the following entities: \n{}".format(
+                    "\n".join(successful_entities)
+                )
             )
 
         if failed_entities:
-            output_message += (
-                "\nThe following entities were not found in the {}: \n{}".format(
+            output_messages.append(
+                "The following entities were not found in the {}: \n{}".format(
                     INTEGRATION_DISPLAY_NAME, "\n".join(failed_entities)
                 )
             )
 
         if no_groups_entities:
-            output_message += "\nNo groups were found for the provided criteria for the following entities: \n{}".format(
-                "\n".join(no_groups_entities)
+            output_messages.append(
+                "No groups were found for the provided criteria for the following entities: \n{}".format(
+                    "\n".join(no_groups_entities)
+                )
+            )
+
+        if status == EXECUTION_STATE_TIMEDOUT:
+            skipped_entities_str = "\n".join(skipped_entities)
+            output_messages.append(
+                f"Action execution timed out. The following entities were skipped: \n{skipped_entities_str}"
             )
 
         if not successful_entities:
             result_value = False
-            output_message = f"No groups were found in {INTEGRATION_DISPLAY_NAME}."
+            if status != EXECUTION_STATE_TIMEDOUT:
+                output_messages = [
+                    f"No groups were found in {INTEGRATION_DISPLAY_NAME}."
+                ]
 
         if filter_value is None and filter_key != SELECT_ONE_FILTER_KEY:
-            output_message += '\nThe filter was not applied, because parameter "Filter Value" has an empty value.'
+            output_messages.append(
+                'The filter was not applied, because parameter "Filter Value" has an empty value.'
+            )
+
+        output_message = "\n".join(output_messages)
 
     except Exception as e:
         siemplify.LOGGER.error(
