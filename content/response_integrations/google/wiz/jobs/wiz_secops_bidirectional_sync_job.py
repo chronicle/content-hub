@@ -78,6 +78,20 @@ def _get_threat_id_from_fields_groups(alert: AlertCard) -> str | None:
     return None
 
 
+def _is_threat_timestamp_updated(threat: Issue, last_run_dt: datetime) -> bool:
+    if not threat.updated_at:
+        return True
+
+    try:
+        clean_time: str = threat.updated_at.replace("Z", "+00:00")
+        updated_at_dt: datetime = datetime.fromisoformat(clean_time)
+
+    except (ValueError, TypeError):
+        return True
+
+    return updated_at_dt > last_run_dt
+
+
 class WizSecopsBidirectionalSyncJob(BaseSyncJob[WizApiClient]):
     def __init__(self) -> None:
         super().__init__(
@@ -626,7 +640,10 @@ class WizSecopsBidirectionalSyncJob(BaseSyncJob[WizApiClient]):
 
         """
         try:
-            threat_issue: Issue = self.api_client.get_issue_details(threat_id)
+            threat_issue: Issue = self.api_client.get_issue_details(
+                threat_id,
+                include_comments=False,
+            )
         except Exception as error:  # ruff: ignore[catch-exception-or-base-exception]
             self.logger.warn(f"Could not fetch latest details for Wiz threat {threat_id}: {error}")
             return True
@@ -1451,7 +1468,7 @@ class WizSecopsBidirectionalSyncJob(BaseSyncJob[WizApiClient]):
             if threat.issue_id not in product_ids_list:
                 continue
 
-            if self._is_threat_timestamp_updated(threat, last_run_dt):
+            if _is_threat_timestamp_updated(threat, last_run_dt):
                 self._map_threat_to_cases(threat, modified_cases)
                 continue
 
@@ -1509,23 +1526,10 @@ class WizSecopsBidirectionalSyncJob(BaseSyncJob[WizApiClient]):
             self.logger.exception("Failed to fetch updated threats from Wiz.")
             return []
 
-    @staticmethod
-    def _is_threat_timestamp_updated(
-        threat: Issue, last_run_dt: datetime
-    ) -> bool:
-        try:
-            clean_time: str = threat.updated_at.replace("Z", "+00:00")
-            updated_at_dt: datetime = datetime.fromisoformat(clean_time)
-
-        except (AttributeError, ValueError, TypeError):
-            updated_at_dt = datetime.now(UTC)
-
-        return updated_at_dt > last_run_dt
-
     def _is_threat_modified_since_last_run(
         self, threat: Issue, last_run_dt: datetime
     ) -> bool:
-        is_threat_updated: bool = self._is_threat_timestamp_updated(
+        is_threat_updated: bool = _is_threat_timestamp_updated(
             threat, last_run_dt
         )
         latest_comment_dt: datetime | None
