@@ -206,6 +206,8 @@ class AzureADParser:
         raw_items = raw_data.get("value") or []
         groups = []
         for item in raw_items:
+            if not isinstance(item, dict):
+                continue
             odata_type = item.get("@odata.type")
             if odata_type and odata_type != GRAPH_GROUP_ODATA_TYPE:
                 continue

@@ -30,7 +30,7 @@ from soar_sdk.SiemplifyUtils import (
 from TIPCommon.extraction import extract_action_param, extract_configuration_param
 from TIPCommon.transformation import construct_csv
 
-from ..core.AzureADManager import AzureADManager
+from ..core.AzureADManager import AzureADManager, GroupMembershipQuery
 from ..core.constants import (
     DEFAULT_API_ROOT,
     DEFAULT_LOGIN_API_ROOT,
@@ -167,6 +167,7 @@ def main():
             api_root=api_root,
             login_api_root=login_api_root,
             force_check_connectivity=True,
+            logger=siemplify.LOGGER,
         )
 
         usernames = (
@@ -176,6 +177,14 @@ def main():
         )
 
         mapped_filter_key = GROUP_FILTER_KEYS_MAPPING.get(filter_key)
+        membership_query = GroupMembershipQuery(
+            only_security_enabled_groups=bool(only_security_enabled_groups),
+            detailed_groups_information=bool(detailed_groups_information),
+            filter_key=mapped_filter_key,
+            filter_value=filter_value,
+            filter_logic=filter_logic,
+            limit=limit,
+        )
 
         for idx, username in enumerate(usernames):
             if unix_now() >= siemplify.execution_deadline_unix_time_ms:
@@ -192,12 +201,8 @@ def main():
             try:
                 user_groups = manager.get_user_groups_membership(
                     username=username,
-                    only_security_enabled_groups=bool(only_security_enabled_groups),
-                    detailed_groups_information=bool(detailed_groups_information),
-                    filter_key=mapped_filter_key,
-                    filter_value=filter_value,
-                    filter_logic=filter_logic,
-                    limit=limit,
+                    query=membership_query,
+                    execution_deadline_unix_time_ms=siemplify.execution_deadline_unix_time_ms,
                 )
 
                 if user_groups:

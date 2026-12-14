@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import logging
 from unittest.mock import MagicMock, Mock
 from urllib.parse import quote, urljoin
 
@@ -22,8 +23,13 @@ import requests
 from pytest_mock import MockerFixture
 from requests.exceptions import HTTPError
 
+from azure_active_directory.core import AzureADManager as manager_module
 from azure_active_directory.core import datamodels
-from azure_active_directory.core.AzureADManager import AzureADManager
+from azure_active_directory.core.AzureADManager import (
+    AzureADManager,
+    GroupMembershipQuery,
+)
+from azure_active_directory.core.AzureADParser import AzureADParser
 from azure_active_directory.core.constants import (
     CONSISTENCY_LEVEL_HEADER,
     DEFAULT_PAGE_SIZE,
@@ -697,9 +703,11 @@ def test_get_user_groups_membership_summary_params_and_headers(
 
     groups = azure_ad_manager.get_user_groups_membership(
         username=USER_IDENTIFIER,
-        only_security_enabled_groups=False,
-        detailed_groups_information=False,
-        limit=25,
+        query=GroupMembershipQuery(
+            only_security_enabled_groups=False,
+            detailed_groups_information=False,
+            limit=25,
+        ),
     )
 
     assert len(groups) == 1
@@ -734,12 +742,14 @@ def test_get_user_groups_membership_detailed_and_security_filter(
 
     azure_ad_manager.get_user_groups_membership(
         username=USER_IDENTIFIER,
-        only_security_enabled_groups=True,
-        detailed_groups_information=True,
-        filter_key="name",
-        filter_value="Sec",
-        filter_logic=FILTER_LOGIC_CONTAINS,
-        limit=10,
+        query=GroupMembershipQuery(
+            only_security_enabled_groups=True,
+            detailed_groups_information=True,
+            filter_key="name",
+            filter_value="Sec",
+            filter_logic=FILTER_LOGIC_CONTAINS,
+            limit=10,
+        ),
     )
 
     call_kwargs = azure_ad_manager.session.request.call_args.kwargs
@@ -807,12 +817,14 @@ def test_get_user_groups_membership_paginates_with_headers_and_stops_at_limit(
 
     groups = azure_ad_manager.get_user_groups_membership(
         username=USER_IDENTIFIER,
-        only_security_enabled_groups=True,
-        detailed_groups_information=False,
-        filter_key="name",
-        filter_value="Admin",
-        filter_logic=FILTER_LOGIC_CONTAINS,
-        limit=2,
+        query=GroupMembershipQuery(
+            only_security_enabled_groups=True,
+            detailed_groups_information=False,
+            filter_key="name",
+            filter_value="Admin",
+            filter_logic=FILTER_LOGIC_CONTAINS,
+            limit=2,
+        ),
     )
 
     assert [g.id for g in groups] == ["g-1", "g-2"]
@@ -863,7 +875,7 @@ def test_get_user_groups_membership_clamps_top_to_max_page_size(
 
     azure_ad_manager.get_user_groups_membership(
         username=USER_IDENTIFIER,
-        limit=1500,
+        query=GroupMembershipQuery(limit=1500),
     )
 
     call_kwargs = azure_ad_manager.session.request.call_args.kwargs
@@ -874,7 +886,12 @@ def test_get_user_groups_membership_non_positive_limit_makes_no_request(
     azure_ad_manager: AzureADManager,
 ) -> None:
     """Verify non-positive limit returns empty list without issuing HTTP calls."""
-    assert azure_ad_manager.get_user_groups_membership(USER_IDENTIFIER, limit=0) == []
+    assert (
+        azure_ad_manager.get_user_groups_membership(
+            USER_IDENTIFIER, query=GroupMembershipQuery(limit=0)
+        )
+        == []
+    )
     azure_ad_manager.session.request.assert_not_called()
 
 
@@ -904,3 +921,146 @@ def test_get_user_groups_handles_null_value(
     )
 
     assert result == []
+
+
+def test_get_user_groups_membership_stops_on_repeated_next_link_and_logs_warning(
+    azure_ad_manager: AzureADManager,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Verify pagination breaks and logs a warning when Graph repeats an @odata.nextLink."""
+    page_1 = MagicMock()
+    page_1.status_code = 200
+    page_1.json.return_value = {
+        "value": [
+            {
+                "@odata.type": "#microsoft.graph.group",
+                "id": "g-1",
+                "displayName": "Group 1",
+                "securityEnabled": True,
+            }
+        ],
+        "@odata.nextLink": "https://graph.microsoft.com/v1.0/page2",
+    }
+    page_2 = MagicMock()
+    page_2.status_code = 200
+    page_2.json.return_value = {
+        "value": [
+            {
+                "@odata.type": "#microsoft.graph.group",
+                "id": "g-2",
+                "displayName": "Group 2",
+                "securityEnabled": True,
+            }
+        ],
+        "@odata.nextLink": "https://graph.microsoft.com/v1.0/page2",
+    }
+    azure_ad_manager.session.request.side_effect = [page_1, page_2]
+
+    with caplog.at_level(logging.WARNING):
+        groups = azure_ad_manager.get_user_groups_membership(
+            username=USER_IDENTIFIER,
+            query=GroupMembershipQuery(limit=10),
+        )
+
+    assert [g.id for g in groups] == ["g-1", "g-2"]
+    assert azure_ad_manager.session.request.call_count == 2
+    assert "repeated @odata.nextLink" in caplog.text
+
+
+def test_get_user_groups_membership_stops_at_max_pagination_pages_and_logs_warning(
+    azure_ad_manager: AzureADManager,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Verify pagination stops at MAX_PAGINATION_PAGES and logs a warning."""
+    monkeypatch.setattr(manager_module, "MAX_PAGINATION_PAGES", 2)
+
+    def _make_page(page_index: int) -> MagicMock:
+        page = MagicMock()
+        page.status_code = 200
+        page.json.return_value = {
+            "value": [
+                {
+                    "@odata.type": "#microsoft.graph.group",
+                    "id": f"g-{page_index}",
+                    "displayName": f"Group {page_index}",
+                    "securityEnabled": True,
+                }
+            ],
+            "@odata.nextLink": f"https://graph.microsoft.com/v1.0/page{page_index + 1}",
+        }
+        return page
+
+    azure_ad_manager.session.request.side_effect = [
+        _make_page(1),
+        _make_page(2),
+        _make_page(3),
+    ]
+
+    with caplog.at_level(logging.WARNING):
+        groups = azure_ad_manager.get_user_groups_membership(
+            username=USER_IDENTIFIER,
+            query=GroupMembershipQuery(limit=50),
+        )
+
+    assert [g.id for g in groups] == ["g-1", "g-2"]
+    assert azure_ad_manager.session.request.call_count == 2
+    assert "maximum pagination page limit (2)" in caplog.text
+
+
+def test_get_user_groups_membership_stops_on_execution_deadline_and_logs_warning(
+    azure_ad_manager: AzureADManager,
+) -> None:
+    """Verify pagination stops early and logs via manager logger when deadline has passed."""
+    mock_logger = MagicMock()
+    azure_ad_manager.logger = mock_logger
+
+    page_1 = MagicMock()
+    page_1.status_code = 200
+    page_1.json.return_value = {
+        "value": [
+            {
+                "@odata.type": "#microsoft.graph.group",
+                "id": "g-1",
+                "displayName": "Group 1",
+                "securityEnabled": True,
+            }
+        ],
+        "@odata.nextLink": "https://graph.microsoft.com/v1.0/page2",
+    }
+    azure_ad_manager.session.request.return_value = page_1
+
+    groups = azure_ad_manager.get_user_groups_membership(
+        username=USER_IDENTIFIER,
+        query=GroupMembershipQuery(limit=50),
+        execution_deadline_unix_time_ms=0,
+    )
+
+    assert [g.id for g in groups] == ["g-1"]
+    assert azure_ad_manager.session.request.call_count == 1
+    mock_logger.warn.assert_called_once()
+    assert "Execution deadline reached during pagination" in mock_logger.warn.call_args.args[0]
+
+
+def test_build_user_groups_membership_list_skips_non_dict_entries() -> None:
+    """Verify parser skips None or non-dict entries in 'value' without raising AttributeError."""
+    parser = AzureADParser()
+    raw_data = {
+        "value": [
+            None,
+            "malformed-entry",
+            42,
+            {
+                "@odata.type": "#microsoft.graph.group",
+                "id": GROUP_ID,
+                "displayName": "Valid Group",
+                "securityEnabled": True,
+            },
+        ]
+    }
+
+    groups = parser.build_user_groups_membership_list(raw_data)
+
+    assert len(groups) == 1
+    assert groups[0].id == GROUP_ID
+    assert groups[0].name == "Valid Group"

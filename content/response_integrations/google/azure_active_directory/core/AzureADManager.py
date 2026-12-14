@@ -14,8 +14,11 @@
 
 from __future__ import annotations
 
+import logging
+import time
 from copy import deepcopy
-from typing import Union
+from dataclasses import dataclass
+from typing import Any, Union
 from urllib.parse import urljoin
 
 import requests
@@ -33,6 +36,7 @@ from .constants import (
     FILTER_LOGIC_EQUALS,
     FORBIDDEN_ERROR_CODE,
     MAX_PAGE_SIZE,
+    MAX_PAGINATION_PAGES,
     NO_CONTENT_STATUS_CODE,
     NOT_FOUND_ERROR_CODE,
     SELECT_ONE_FILTER_KEY,
@@ -40,6 +44,8 @@ from .constants import (
 )
 from .exceptions import AzureADError, AzureADNotFoundError, AzurePasswordComplexityError
 from .utils import sanitize_odata_filter_value
+
+_LOGGER = logging.getLogger(__name__)
 
 DEFAULT_ORDER_BY = "ASC"
 DEFAULT_ORDER_BY_FIELD = "displayName"
@@ -86,6 +92,18 @@ API_ENDPOINTS = {
 }
 
 
+@dataclass(slots=True)
+class GroupMembershipQuery:
+    """Query and filter options for retrieving a user's transitive group memberships."""
+
+    only_security_enabled_groups: bool = False
+    detailed_groups_information: bool = False
+    filter_key: str | None = None
+    filter_value: str | None = None
+    filter_logic: str | None = None
+    limit: int | None = None
+
+
 class AzureADManager:
     def __init__(
         self,
@@ -97,6 +115,7 @@ class AzureADManager:
         login_api_root=DEFAULT_LOGIN_API_ROOT,
         force_check_connectivity=False,
         timeout=DEFAULT_REQUEST_TIMEOUT,
+        logger: Any = None,
     ):
         self.api_root = api_root.rstrip("/") + "/"
         self.login_api_root = login_api_root.rstrip("/") + "/"
@@ -104,6 +123,7 @@ class AzureADManager:
         self.client_secret = client_secret
         self.tenant = tenant
         self.timeout = timeout
+        self.logger = logger
         self.session = requests.Session()
         self.session.verify = verify_ssl
         self.access_token = self.generate_token(
@@ -636,12 +656,8 @@ class AzureADManager:
     def get_user_groups_membership(
         self,
         username: str,
-        only_security_enabled_groups: bool = False,
-        detailed_groups_information: bool = False,
-        filter_key: str | None = None,
-        filter_value: str | None = None,
-        filter_logic: str | None = None,
-        limit: int | None = None,
+        query: GroupMembershipQuery | None = None,
+        execution_deadline_unix_time_ms: int | None = None,
     ) -> list[datamodels.Group]:
         """Retrieve transitive group memberships for a user via Graph transitiveMemberOf.
 
@@ -652,39 +668,37 @@ class AzureADManager:
 
         Args:
             username: User principal name or user ID.
-            only_security_enabled_groups: If True, return only security-enabled groups.
-            detailed_groups_information: If False, restrict selected fields to reduce
-                payload size and memory usage.
-            filter_key: Optional Group attribute name (``name`` or ``description``).
-            filter_value: Optional filter string value.
-            filter_logic: Optional filter logic (``Equal`` or ``Contains``).
-            limit: Maximum number of matching groups to return.
+            query: Optional query and filter parameters. Defaults to an empty
+                ``GroupMembershipQuery``.
+            execution_deadline_unix_time_ms: Optional execution deadline timestamp
+                in Unix milliseconds; stops pagination early if reached.
 
         Returns:
-            list[datamodels.Group]: Matching Group objects up to ``limit``.
+            Matching Group objects up to ``query.limit``.
         """
-        if limit is not None and limit <= 0:
+        query = query or GroupMembershipQuery()
+        if query.limit is not None and query.limit <= 0:
             return []
 
         url = self._get_full_url("user_transitive_member_of_groups", user=username)
         params: dict[str, str | int] = {"$count": "true"}
 
-        if only_security_enabled_groups:
+        if query.only_security_enabled_groups:
             params["$filter"] = "securityEnabled eq true"
 
-        if not detailed_groups_information:
+        if not query.detailed_groups_information:
             params["$select"] = USER_GROUPS_SUMMARY_SELECT_FIELDS
 
         has_client_filter = bool(
-            filter_key
-            and filter_value
-            and filter_logic in (FILTER_LOGIC_EQUALS, FILTER_LOGIC_CONTAINS)
+            query.filter_key
+            and query.filter_value
+            and query.filter_logic in (FILTER_LOGIC_EQUALS, FILTER_LOGIC_CONTAINS)
         )
-        if limit is not None:
+        if query.limit is not None:
             params["$top"] = (
-                min(max(limit, DEFAULT_PAGE_SIZE), MAX_PAGE_SIZE)
+                min(max(query.limit, DEFAULT_PAGE_SIZE), MAX_PAGE_SIZE)
                 if has_client_filter
-                else min(limit, MAX_PAGE_SIZE)
+                else min(query.limit, MAX_PAGE_SIZE)
             )
         else:
             params["$top"] = DEFAULT_PAGE_SIZE
@@ -694,15 +708,16 @@ class AzureADManager:
             parser_method="build_user_groups_membership_list",
             params=params,
             headers=CONSISTENCY_LEVEL_HEADER.copy(),
-            limit=limit,
+            limit=query.limit,
             err_msg=(
                 f"Unable to get group memberships for user {username} "
                 "from Azure Active Directory."
             ),
-            filter_value=filter_value,
-            filter_logic=filter_logic,
-            filter_key=filter_key,
-            only_security_enabled_groups=only_security_enabled_groups,
+            filter_value=query.filter_value,
+            filter_logic=query.filter_logic,
+            filter_key=query.filter_key,
+            execution_deadline_unix_time_ms=execution_deadline_unix_time_ms,
+            only_security_enabled_groups=query.only_security_enabled_groups,
         )
 
     def test_connectivity(self):
@@ -791,6 +806,15 @@ class AzureADManager:
         if not response.status_code == NO_CONTENT_STATUS_CODE:
             raise AzureADError(error_message)
 
+    def _log_warning(self, message: str) -> None:
+        if self.logger is not None:
+            if hasattr(self.logger, "warn"):
+                self.logger.warn(message)
+            else:
+                self.logger.warning(message)
+        else:
+            _LOGGER.warning(message)
+
     def _paginate_results(
         self,
         url,
@@ -804,6 +828,8 @@ class AzureADManager:
         filter_value=None,
         filter_logic=None,
         filter_key=None,
+        max_pages=None,
+        execution_deadline_unix_time_ms=None,
         **parser_kwargs,
     ):
         """
@@ -819,11 +845,14 @@ class AzureADManager:
         :param filter_value: {string} What value should be used in the filter
         :param filter_logic: {string} What filter logic should be applied.
         :param filter_key: {string} What filter key should be applied.
+        :param max_pages: {int} Maximum number of pages to fetch before stopping.
+        :param execution_deadline_unix_time_ms: {int} Optional Unix ms deadline to stop pagination.
         :return: {list} List of results
         """
         method = method or "GET"
         err_msg = err_msg or "Unable to get results"
         params = params or {}
+        page_limit = max(MAX_PAGINATION_PAGES if max_pages is None else max_pages, 1)
 
         request_kwargs = {
             "params": params,
@@ -843,13 +872,41 @@ class AzureADManager:
             filter_key=filter_key,
             **parser_kwargs,
         )
-        while True:
+        seen_next_links: set[str] = {url}
+
+        for page_num in range(1, page_limit + 1):
             if limit and len(results) >= limit:
                 break
 
             next_link = self.parser.get_page_next_link(response_json)
             if not next_link:
                 break
+
+            if next_link in seen_next_links:
+                self._log_warning(
+                    f"Detected repeated @odata.nextLink during pagination; "
+                    f"stopping after {page_num} page(s)."
+                )
+                break
+
+            if page_num >= page_limit:
+                self._log_warning(
+                    f"Reached maximum pagination page limit ({page_limit}); "
+                    f"stopping with {len(results)} result(s)."
+                )
+                break
+
+            if (
+                execution_deadline_unix_time_ms is not None
+                and int(time.time() * 1000) >= execution_deadline_unix_time_ms
+            ):
+                self._log_warning(
+                    f"Execution deadline reached during pagination after "
+                    f"{page_num} page(s); stopping with {len(results)} result(s)."
+                )
+                break
+
+            seen_next_links.add(next_link)
 
             next_kwargs = {"timeout": self.timeout}
             if headers:
