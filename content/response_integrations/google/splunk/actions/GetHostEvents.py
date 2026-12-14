@@ -20,7 +20,7 @@ from ..core.SplunkManager import SplunkManager
 from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
 from TIPCommon.extraction import extract_configuration_param, extract_action_param
 from TIPCommon.transformation import construct_csv
-from ..core.UtilsManager import get_entity_original_identifier
+from ..core.UtilsManager import escape_spl_string, get_entity_original_identifier
 from ..core.exceptions import SplunkBadRequestException
 from ..core.constants import (
     INTEGRATION_NAME,
@@ -122,11 +122,15 @@ def main():
 
         for entity in host_entities:
             entity_identifier = get_entity_original_identifier(entity)
+            escaped_entity_identifier = escape_spl_string(entity_identifier)
             try:
                 if index:
-                    query = f'index="{index}" | where {host_key}="{entity_identifier}"'
+                    query = (
+                        f'index="{index}" '
+                        f'| where {host_key}="{escaped_entity_identifier}"'
+                    )
                 else:
-                    query = f'{host_key}="{entity_identifier}"'
+                    query = f'{host_key}="{escaped_entity_identifier}"'
 
                 events = manager.search_host_events(
                     query=query,
