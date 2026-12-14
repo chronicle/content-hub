@@ -42,7 +42,13 @@ from .constants import (
     SELECT_ONE_FILTER_KEY,
     USER_GROUPS_SUMMARY_SELECT_FIELDS,
 )
-from .exceptions import AzureADError, AzureADNotFoundError, AzurePasswordComplexityError
+from .exceptions import (
+    AzureADError,
+    AzureADNotFoundError,
+    AzureADPaginationError,
+    AzureADTimeoutError,
+    AzurePasswordComplexityError,
+)
 from .utils import sanitize_odata_filter_value
 
 _LOGGER = logging.getLogger(__name__)
@@ -83,7 +89,6 @@ API_ENDPOINTS = {
     "groups": "v1.0/groups",
     "devices": "v1.0/devices",
     "remove_user_from_group": "v1.0/groups/{group_id}/members/{user_id}/$ref",
-    "list_user_groups": "v1.0/users/{username}/getMemberGroups",
     "group_members_details": "v1.0/groups/{group_id}/members",
     "revoke_user_session": "v1.0/users/{user_id}/revokeSignInSessions",
     "user_registration_details": (
@@ -186,7 +191,9 @@ class AzureADManager:
                 raise AzureADError(f"{error_msg}: {error} - {response.content}")
 
             if handle_404 and response.status_code == NOT_FOUND_ERROR_CODE:
-                raise AzureADNotFoundError
+                raise AzureADNotFoundError(
+                    f"{error_msg}: {error} - {response.json().get('error', 'No error message.')}"
+                )
             if check_message:
                 message = response.json().get("error", {}).get("message", "")
                 expected_error_message = (
@@ -288,19 +295,6 @@ class AzureADManager:
             err_msg="Unable to get list of groups from Azure Active Directory, please check the connection.",
             filter_value=filter_value,
             filter_logic=filter_logic,
-        )
-
-    def get_list_of_all_groups(self):
-        """
-        Function that requests a list of all groups from the AzureAD
-        :return: {List} List of groups
-        """
-        url = self._get_full_url("groups")
-        return self._paginate_results(
-            url=url,
-            parser_method="build_siemplify_group_list",
-            limit=None,
-            err_msg="Unable to get list of groups from Azure Active Directory, please check the connection.",
         )
 
     def get_group_by_name(self, group_name: str) -> datamodels.Group | None:
@@ -637,22 +631,6 @@ class AzureADManager:
 
         return next((group.id for group in groups if group.name == group_name), None)
 
-    def get_user_groups(self, username, only_security_enabled_groups, limit=None):
-        """
-        Get user groups by username
-        :param username: {str} username to get groups for
-        :param only_security_enabled_groups: {bool} specifies if only security groups that the user is a member should be returned
-        :param limit: {int} limit for results
-        :return: {list} list of Group objects
-        """
-        url = self._get_full_url("list_user_groups", username=username)
-        payload = {"securityEnabledOnly": only_security_enabled_groups}
-
-        response = self.session.post(url, json=payload, timeout=self.timeout)
-        self.validate_response(response)
-        response_value = response.json().get("value") or []
-        return response_value[:limit] if limit else response_value
-
     def get_user_groups_membership(
         self,
         username: str,
@@ -717,6 +695,7 @@ class AzureADManager:
             filter_logic=query.filter_logic,
             filter_key=query.filter_key,
             execution_deadline_unix_time_ms=execution_deadline_unix_time_ms,
+            handle_404=True,
             only_security_enabled_groups=query.only_security_enabled_groups,
         )
 
@@ -830,6 +809,7 @@ class AzureADManager:
         filter_key=None,
         max_pages=None,
         execution_deadline_unix_time_ms=None,
+        handle_404=False,
         **parser_kwargs,
     ):
         """
@@ -847,6 +827,7 @@ class AzureADManager:
         :param filter_key: {string} What filter key should be applied.
         :param max_pages: {int} Maximum number of pages to fetch before stopping.
         :param execution_deadline_unix_time_ms: {int} Optional Unix ms deadline to stop pagination.
+        :param handle_404: {bool} Raise AzureADNotFoundError on HTTP 404 responses.
         :return: {list} List of results
         """
         method = method or "GET"
@@ -863,7 +844,7 @@ class AzureADManager:
             request_kwargs["headers"] = headers
 
         response = self.session.request(method, url, **request_kwargs)
-        self.validate_response(response, err_msg)
+        self.validate_response(response, err_msg, handle_404=handle_404)
         response_json = response.json()
         results = getattr(self.parser, parser_method)(
             raw_data=response_json,
@@ -883,28 +864,31 @@ class AzureADManager:
                 break
 
             if next_link in seen_next_links:
-                self._log_warning(
+                warning_msg = (
                     f"Detected repeated @odata.nextLink during pagination; "
                     f"stopping after {page_num} page(s)."
                 )
-                break
+                self._log_warning(warning_msg)
+                raise AzureADPaginationError(warning_msg)
 
             if page_num >= page_limit:
-                self._log_warning(
+                warning_msg = (
                     f"Reached maximum pagination page limit ({page_limit}); "
                     f"stopping with {len(results)} result(s)."
                 )
-                break
+                self._log_warning(warning_msg)
+                raise AzureADPaginationError(warning_msg)
 
             if (
                 execution_deadline_unix_time_ms is not None
                 and int(time.time() * 1000) >= execution_deadline_unix_time_ms
             ):
-                self._log_warning(
+                warning_msg = (
                     f"Execution deadline reached during pagination after "
                     f"{page_num} page(s); stopping with {len(results)} result(s)."
                 )
-                break
+                self._log_warning(warning_msg)
+                raise AzureADTimeoutError(warning_msg)
 
             seen_next_links.add(next_link)
 
@@ -913,7 +897,7 @@ class AzureADManager:
                 next_kwargs["headers"] = headers
 
             response = self.session.request(method, next_link, **next_kwargs)
-            self.validate_response(response, err_msg)
+            self.validate_response(response, err_msg, handle_404=handle_404)
             response_json = response.json()
             results.extend(
                 getattr(self.parser, parser_method)(

@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import requests
 from soar_sdk.ScriptResult import (
     EXECUTION_STATE_COMPLETED,
     EXECUTION_STATE_FAILED,
@@ -41,6 +42,11 @@ from ..core.constants import (
     INTEGRATION_NAME,
     LIST_USERS_GROUPS_MEMBERSHIPS_SCRIPT_NAME,
     SELECT_ONE_FILTER_KEY,
+)
+from ..core.exceptions import (
+    AzureADNotFoundError,
+    AzureADPaginationError,
+    AzureADTimeoutError,
 )
 from ..core.utils import convert_comma_separated_to_list
 
@@ -135,7 +141,9 @@ def main():
     status = EXECUTION_STATE_COMPLETED
     output_message = ""
     successful_entities = []
-    failed_entities = []
+    not_found_entities = []
+    error_entities = []
+    timed_out_entities = []
     no_groups_entities = []
     skipped_entities = []
     json_results = {}
@@ -224,11 +232,35 @@ def main():
                 else:
                     no_groups_entities.append(username)
 
+            except AzureADNotFoundError as e:
+                siemplify.LOGGER.error(
+                    f"Entity {username} was not found in {INTEGRATION_DISPLAY_NAME}: {e}"
+                )
+                not_found_entities.append(username)
+            except AzureADTimeoutError as e:
+                siemplify.LOGGER.error(
+                    f"Execution deadline timed out while processing entity {username}: {e}"
+                )
+                status = EXECUTION_STATE_TIMEDOUT
+                timed_out_entities.append(username)
+                skipped_entities = usernames[idx + 1 :]
+                break
+            except requests.Timeout as e:
+                siemplify.LOGGER.error(
+                    f"Request timed out while processing entity {username}: {e}"
+                )
+                status = EXECUTION_STATE_TIMEDOUT
+                timed_out_entities.append(username)
+            except AzureADPaginationError as e:
+                siemplify.LOGGER.error(
+                    f"Pagination stopped early while processing entity {username}: {e}"
+                )
+                error_entities.append(f"{username}: {e}")
             except Exception as e:
                 siemplify.LOGGER.error(
                     f"Failed processing entity: {username}: Error is: {e}"
                 )
-                failed_entities.append(username)
+                error_entities.append(f"{username}: {e}")
 
             siemplify.LOGGER.info(f"Finished processing entity {username}\n")
 
@@ -244,11 +276,17 @@ def main():
                 )
             )
 
-        if failed_entities:
+        if not_found_entities:
             output_messages.append(
                 "The following entities were not found in the {}: \n{}".format(
-                    INTEGRATION_DISPLAY_NAME, "\n".join(failed_entities)
+                    INTEGRATION_DISPLAY_NAME, "\n".join(not_found_entities)
                 )
+            )
+
+        if error_entities:
+            error_entities_str = "\n".join(error_entities)
+            output_messages.append(
+                f"Failed to retrieve groups in {INTEGRATION_DISPLAY_NAME} for the following entities: \n{error_entities_str}"
             )
 
         if no_groups_entities:
@@ -258,7 +296,13 @@ def main():
                 )
             )
 
-        if status == EXECUTION_STATE_TIMEDOUT:
+        if timed_out_entities:
+            timed_out_entities_str = "\n".join(timed_out_entities)
+            output_messages.append(
+                f"Action execution timed out while retrieving groups for the following entities: \n{timed_out_entities_str}"
+            )
+
+        if skipped_entities:
             skipped_entities_str = "\n".join(skipped_entities)
             output_messages.append(
                 f"Action execution timed out. The following entities were skipped: \n{skipped_entities_str}"
@@ -267,9 +311,12 @@ def main():
         if not successful_entities:
             result_value = False
             if status != EXECUTION_STATE_TIMEDOUT:
-                output_messages = [
-                    f"No groups were found in {INTEGRATION_DISPLAY_NAME}."
-                ]
+                if error_entities:
+                    status = EXECUTION_STATE_FAILED
+                else:
+                    output_messages = [
+                        f"No groups were found in {INTEGRATION_DISPLAY_NAME}."
+                    ]
 
         if filter_value is None and filter_key != SELECT_ONE_FILTER_KEY:
             output_messages.append(
@@ -278,6 +325,15 @@ def main():
 
         output_message = "\n".join(output_messages)
 
+    except requests.Timeout as e:
+        siemplify.LOGGER.error(
+            f"Action {LIST_USERS_GROUPS_MEMBERSHIPS_SCRIPT_NAME} timed out: {e}"
+        )
+        status = EXECUTION_STATE_TIMEDOUT
+        result_value = False
+        output_message = (
+            f"Action {LIST_USERS_GROUPS_MEMBERSHIPS_SCRIPT_NAME} timed out. Reason: {e}."
+        )
     except Exception as e:
         siemplify.LOGGER.error(
             f"Error executing action {LIST_USERS_GROUPS_MEMBERSHIPS_SCRIPT_NAME}."

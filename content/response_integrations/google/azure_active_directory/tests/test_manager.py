@@ -38,7 +38,12 @@ from azure_active_directory.core.constants import (
     MAX_PAGE_SIZE,
     USER_GROUPS_SUMMARY_SELECT_FIELDS,
 )
-from azure_active_directory.core.exceptions import AzureADError, AzureADNotFoundError
+from azure_active_directory.core.exceptions import (
+    AzureADError,
+    AzureADNotFoundError,
+    AzureADPaginationError,
+    AzureADTimeoutError,
+)
 from azure_active_directory.core.utils import is_valid_email
 from azure_active_directory.tests.conftest import CONFIG
 
@@ -269,25 +274,6 @@ def test_remove_user_from_group_builds_correct_url(
     expected_url: str = urljoin(
         CUSTOM_API_ROOT,
         f"v1.0/groups/{GROUP_ID}/members/{USER_ID}/$ref"
-    )
-    assert request_url == expected_url
-
-
-def test_get_user_groups_builds_correct_url(
-    azure_ad_manager: AzureADManager
-) -> None:
-    """Checks the URL for 'list_user_groups'."""
-    user_encoded = quote(USER_IDENTIFIER, safe="")
-    azure_ad_manager.get_user_groups(
-        username=USER_IDENTIFIER,
-        only_security_enabled_groups=True
-    )
-
-    azure_ad_manager.session.post.assert_called_once()
-    request_url: str = azure_ad_manager.session.post.call_args.args[0]
-    expected_url: str = urljoin(
-        CUSTOM_API_ROOT,
-        f"v1.0/users/{user_encoded}/getMemberGroups"
     )
     assert request_url == expected_url
 
@@ -905,29 +891,30 @@ def test_get_group_id_empty_name_returns_none_without_request(
     azure_ad_manager.session.request.assert_not_called()
 
 
-def test_get_user_groups_handles_null_value(
+def test_get_user_groups_membership_raises_not_found_on_404(
     azure_ad_manager: AzureADManager,
 ) -> None:
-    """Verify get_user_groups handles an explicit null 'value' field without raising TypeError."""
+    """Verify HTTP 404 from transitiveMemberOf raises AzureADNotFoundError."""
     mock_response = MagicMock()
-    mock_response.status_code = 200
-    mock_response.json.return_value = {"value": None}
-    azure_ad_manager.session.post.return_value = mock_response
+    mock_response.status_code = 404
+    mock_response.json.return_value = {
+        "error": {"code": "Request_ResourceNotFound", "message": "User not found"}
+    }
+    mock_response.raise_for_status.side_effect = HTTPError("404 Not Found")
+    azure_ad_manager.session.request.return_value = mock_response
 
-    result = azure_ad_manager.get_user_groups(
-        username=USER_IDENTIFIER,
-        only_security_enabled_groups=True,
-        limit=10,
-    )
-
-    assert result == []
+    with pytest.raises(AzureADNotFoundError):
+        azure_ad_manager.get_user_groups_membership(
+            username=USER_IDENTIFIER,
+            query=GroupMembershipQuery(limit=10),
+        )
 
 
 def test_get_user_groups_membership_stops_on_repeated_next_link_and_logs_warning(
     azure_ad_manager: AzureADManager,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Verify pagination breaks and logs a warning when Graph repeats an @odata.nextLink."""
+    """Verify pagination raises AzureADPaginationError and logs a warning on repeated nextLink."""
     page_1 = MagicMock()
     page_1.status_code = 200
     page_1.json.return_value = {
@@ -956,13 +943,14 @@ def test_get_user_groups_membership_stops_on_repeated_next_link_and_logs_warning
     }
     azure_ad_manager.session.request.side_effect = [page_1, page_2]
 
-    with caplog.at_level(logging.WARNING):
-        groups = azure_ad_manager.get_user_groups_membership(
+    with caplog.at_level(logging.WARNING), pytest.raises(
+        AzureADPaginationError, match="repeated @odata.nextLink"
+    ):
+        azure_ad_manager.get_user_groups_membership(
             username=USER_IDENTIFIER,
             query=GroupMembershipQuery(limit=10),
         )
 
-    assert [g.id for g in groups] == ["g-1", "g-2"]
     assert azure_ad_manager.session.request.call_count == 2
     assert "repeated @odata.nextLink" in caplog.text
 
@@ -972,7 +960,7 @@ def test_get_user_groups_membership_stops_at_max_pagination_pages_and_logs_warni
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Verify pagination stops at MAX_PAGINATION_PAGES and logs a warning."""
+    """Verify pagination raises AzureADPaginationError at MAX_PAGINATION_PAGES and logs a warning."""
     monkeypatch.setattr(manager_module, "MAX_PAGINATION_PAGES", 2)
 
     def _make_page(page_index: int) -> MagicMock:
@@ -997,13 +985,14 @@ def test_get_user_groups_membership_stops_at_max_pagination_pages_and_logs_warni
         _make_page(3),
     ]
 
-    with caplog.at_level(logging.WARNING):
-        groups = azure_ad_manager.get_user_groups_membership(
+    with caplog.at_level(logging.WARNING), pytest.raises(
+        AzureADPaginationError, match="maximum pagination page limit"
+    ):
+        azure_ad_manager.get_user_groups_membership(
             username=USER_IDENTIFIER,
             query=GroupMembershipQuery(limit=50),
         )
 
-    assert [g.id for g in groups] == ["g-1", "g-2"]
     assert azure_ad_manager.session.request.call_count == 2
     assert "maximum pagination page limit (2)" in caplog.text
 
@@ -1011,7 +1000,7 @@ def test_get_user_groups_membership_stops_at_max_pagination_pages_and_logs_warni
 def test_get_user_groups_membership_stops_on_execution_deadline_and_logs_warning(
     azure_ad_manager: AzureADManager,
 ) -> None:
-    """Verify pagination stops early and logs via manager logger when deadline has passed."""
+    """Verify pagination raises AzureADTimeoutError and logs via manager logger when deadline passes."""
     mock_logger = MagicMock()
     azure_ad_manager.logger = mock_logger
 
@@ -1030,13 +1019,15 @@ def test_get_user_groups_membership_stops_on_execution_deadline_and_logs_warning
     }
     azure_ad_manager.session.request.return_value = page_1
 
-    groups = azure_ad_manager.get_user_groups_membership(
-        username=USER_IDENTIFIER,
-        query=GroupMembershipQuery(limit=50),
-        execution_deadline_unix_time_ms=0,
-    )
+    with pytest.raises(
+        AzureADTimeoutError, match="Execution deadline reached during pagination"
+    ):
+        azure_ad_manager.get_user_groups_membership(
+            username=USER_IDENTIFIER,
+            query=GroupMembershipQuery(limit=50),
+            execution_deadline_unix_time_ms=0,
+        )
 
-    assert [g.id for g in groups] == ["g-1"]
     assert azure_ad_manager.session.request.call_count == 1
     mock_logger.warn.assert_called_once()
     assert "Execution deadline reached during pagination" in mock_logger.warn.call_args.args[0]

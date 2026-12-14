@@ -18,6 +18,7 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+import requests
 from soar_sdk.ScriptResult import (
     EXECUTION_STATE_COMPLETED,
     EXECUTION_STATE_FAILED,
@@ -27,13 +28,14 @@ from soar_sdk.SiemplifyDataModel import EntityTypes
 
 from azure_active_directory.actions import ListUsersGroupsMembership
 from azure_active_directory.actions.ListUsersGroupsMembership import main
+from azure_active_directory.core import AzureADManager as manager_module
 from azure_active_directory.tests.conftest import (
     LegacyActionOutput,
     LegacyJsonResults,
     MockSiemplifyEntity,
 )
 from azure_active_directory.tests.core.product import AzureADProduct
-from azure_active_directory.tests.core.session import AzureADSession
+from azure_active_directory.tests.core.session import AzureADSession, MockResponse
 
 USER_EMAIL = "alice@contoso.com"
 SECOND_USER_EMAIL = "bob@contoso.com"
@@ -682,3 +684,194 @@ class TestListUsersGroupsMembership:
             if "/transitiveMemberOf/microsoft.graph.group" in call.args[1]
         ]
         assert len(membership_calls) == 1
+
+    def test_list_groups_http_timeout_reports_timeout_not_no_groups(
+        self,
+        _product: AzureADProduct,
+        script_session: AzureADSession,
+        action_output: LegacyActionOutput,
+        mock_siemplify: MagicMock,
+        action_params: dict[str, Any],
+    ) -> None:
+        """Test that a 60s HTTP timeout surfaces TIMEDOUT instead of 'No groups were found'."""
+        mock_siemplify.target_entities = [
+            MockSiemplifyEntity(identifier=USER_EMAIL, entity_type=EntityTypes.USER)
+        ]
+        script_session.request.side_effect = requests.ReadTimeout(
+            "HTTPSConnectionPool: Read timed out. (read timeout=60)"
+        )
+        _set_default_params(action_params)
+
+        main()
+
+        assert action_output.status == EXECUTION_STATE_TIMEDOUT
+        assert action_output.result_value is False
+        assert "timed out" in action_output.output_message.lower()
+        assert USER_EMAIL in action_output.output_message
+        assert "No groups were found" not in action_output.output_message
+        assert "were not found" not in action_output.output_message
+
+    def test_list_groups_http_timeout_after_partial_success(
+        self,
+        product: AzureADProduct,
+        script_session: AzureADSession,
+        action_output: LegacyActionOutput,
+        json_results: LegacyJsonResults,
+        mock_siemplify: MagicMock,
+        action_params: dict[str, Any],
+    ) -> None:
+        """Test HTTP timeout on second user reports both first user's groups and timeout."""
+        product.add_group(GROUP_ID_1, _GROUP_1)
+        product.add_user_group_membership(USER_EMAIL, [GROUP_ID_1])
+        mock_siemplify.target_entities = [
+            MockSiemplifyEntity(identifier=USER_EMAIL, entity_type=EntityTypes.USER),
+            MockSiemplifyEntity(
+                identifier=SECOND_USER_EMAIL, entity_type=EntityTypes.USER
+            ),
+        ]
+
+        def _request_side_effect(method: str, url: str, **kwargs: Any) -> MockResponse:
+            if SECOND_USER_EMAIL.replace("@", "%40") in url or SECOND_USER_EMAIL in url:
+                raise requests.ReadTimeout("Read timed out. (read timeout=60)")
+            return AzureADSession.request(script_session, method, url, **kwargs)
+
+        script_session.request.side_effect = _request_side_effect
+        _set_default_params(action_params)
+
+        main()
+
+        assert action_output.status == EXECUTION_STATE_TIMEDOUT
+        assert action_output.result_value is True
+        assert "Successfully found groups" in action_output.output_message
+        assert USER_EMAIL in action_output.output_message
+        assert "timed out" in action_output.output_message.lower()
+        assert SECOND_USER_EMAIL in action_output.output_message
+        assert "were not found" not in action_output.output_message
+        assert len(json_results.json_results) == 1
+
+    def test_list_groups_graph_500_reports_failure_not_not_found(
+        self,
+        _product: AzureADProduct,
+        script_session: AzureADSession,
+        action_output: LegacyActionOutput,
+        mock_siemplify: MagicMock,
+        action_params: dict[str, Any],
+    ) -> None:
+        """Test that a Graph 500 error reports FAILED instead of 'not found' or 'No groups were found'."""
+        mock_siemplify.target_entities = [
+            MockSiemplifyEntity(identifier=USER_EMAIL, entity_type=EntityTypes.USER)
+        ]
+        script_session.request.return_value = MockResponse(
+            {"error": {"code": "InternalServerError", "message": "Backend unavailable"}},
+            500,
+        )
+        _set_default_params(action_params)
+
+        main()
+
+        assert action_output.status == EXECUTION_STATE_FAILED
+        assert action_output.result_value is False
+        assert "Failed to retrieve groups" in action_output.output_message
+        assert USER_EMAIL in action_output.output_message
+        assert "No groups were found" not in action_output.output_message
+        assert "were not found" not in action_output.output_message
+
+    def test_list_groups_mid_pagination_deadline_reports_timedout(
+        self,
+        product: AzureADProduct,
+        _script_session: AzureADSession,
+        action_output: LegacyActionOutput,
+        mock_siemplify: MagicMock,
+        action_params: dict[str, Any],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Test that hitting execution deadline mid-pagination reports TIMEDOUT, not success."""
+        group_ids = []
+        for idx in range(120):
+            gid = f"grp-{idx}"
+            group_ids.append(gid)
+            product.add_group(
+                gid,
+                {
+                    "id": gid,
+                    "displayName": "Target VIP Group" if idx == 115 else f"Group {idx}",
+                    "description": f"Desc {idx}",
+                    "securityEnabled": True,
+                },
+            )
+        product.add_user_group_membership(USER_EMAIL, group_ids)
+        mock_siemplify.target_entities = [
+            MockSiemplifyEntity(identifier=USER_EMAIL, entity_type=EntityTypes.USER),
+            MockSiemplifyEntity(
+                identifier=SECOND_USER_EMAIL, entity_type=EntityTypes.USER
+            ),
+        ]
+        mock_siemplify.execution_deadline_unix_time_ms = 1500
+        monkeypatch.setattr(ListUsersGroupsMembership, "unix_now", lambda: 1000)
+        monkeypatch.setattr(manager_module.time, "time", lambda: 2.0)
+        _set_default_params(
+            action_params,
+            **{
+                "Filter Key": "Group Display Name",
+                "Filter Logic": "Equal",
+                "Filter Value": "Target VIP Group",
+                "Max Records To Return": 5,
+            },
+        )
+
+        main()
+
+        assert action_output.status == EXECUTION_STATE_TIMEDOUT
+        assert action_output.result_value is False
+        assert "timed out" in action_output.output_message.lower()
+        assert USER_EMAIL in action_output.output_message
+        assert SECOND_USER_EMAIL in action_output.output_message
+        assert "No groups were found" not in action_output.output_message
+        assert "Successfully found groups" not in action_output.output_message
+
+    def test_list_groups_pagination_limit_reports_failure_not_partial_success(
+        self,
+        product: AzureADProduct,
+        _script_session: AzureADSession,
+        action_output: LegacyActionOutput,
+        mock_siemplify: MagicMock,
+        action_params: dict[str, Any],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Test that hitting MAX_PAGINATION_PAGES surfaces FAILED instead of silent partial success."""
+        group_ids = []
+        for idx in range(120):
+            gid = f"grp-{idx}"
+            group_ids.append(gid)
+            product.add_group(
+                gid,
+                {
+                    "id": gid,
+                    "displayName": "VIP Group" if idx in (0, 115) else f"Group {idx}",
+                    "description": f"Desc {idx}",
+                    "securityEnabled": True,
+                },
+            )
+        product.add_user_group_membership(USER_EMAIL, group_ids)
+        mock_siemplify.target_entities = [
+            MockSiemplifyEntity(identifier=USER_EMAIL, entity_type=EntityTypes.USER)
+        ]
+        monkeypatch.setattr(manager_module, "MAX_PAGINATION_PAGES", 1)
+        _set_default_params(
+            action_params,
+            **{
+                "Filter Key": "Group Display Name",
+                "Filter Logic": "Equal",
+                "Filter Value": "VIP Group",
+                "Max Records To Return": 5,
+            },
+        )
+
+        main()
+
+        assert action_output.status == EXECUTION_STATE_FAILED
+        assert action_output.result_value is False
+        assert "Failed to retrieve groups" in action_output.output_message
+        assert "maximum pagination page limit (1)" in action_output.output_message
+        assert "Successfully found groups" not in action_output.output_message
+        assert "No groups were found" not in action_output.output_message
