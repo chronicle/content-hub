@@ -31,7 +31,7 @@ import dns.resolver
 import dnslib
 import pytest
 import tldextract
-from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED
+from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
 
 from ..actions import AnalyzeHeaders
 
@@ -412,6 +412,64 @@ def test_analyze_headers_with_from_header_without_value(network: NetworkMocks, f
         FROM_HEADER_MISSING_OUTPUT_MESSAGE,
         None,
         EXECUTION_STATE_COMPLETED,
+    )
+    network.check_domains.assert_not_called()
+    assert network.blocked_connections == []
+
+
+def test_coalesce_skips_empty_lists() -> None:
+    """Test coalesce returns None or falls through to the next key when a list is empty."""
+    assert AnalyzeHeaders.coalesce({"from": []}, "from") is None
+    assert (
+        AnalyzeHeaders.coalesce(
+            {"to": [], "delivered-to": ["soc@example.net"]},
+            "to",
+            "delivered-to",
+        )
+        == "soc@example.net"
+    )
+
+
+@pytest.mark.parametrize("raw_headers_json", ["{not-valid-json", "", None])
+def test_analyze_headers_with_malformed_json_fails_cleanly(
+    network: NetworkMocks,
+    raw_headers_json: Any,
+) -> None:
+    """Test malformed Headers JSON fails cleanly via siemplify.end instead of crashing."""
+    siemplify = MagicMock()
+    siemplify.extract_action_param.return_value = raw_headers_json
+
+    AnalyzeHeaders.main(siemplify)
+
+    siemplify.result.add_result_json.assert_not_called()
+    siemplify.result.add_json.assert_not_called()
+    siemplify.LOGGER.error.assert_called_once()
+    output_message, result_value, status = siemplify.end.call_args.args
+    assert output_message.startswith("Failed to parse 'Headers JSON' parameter:")
+    assert result_value is None
+    assert status == EXECUTION_STATE_FAILED
+    network.check_domains.assert_not_called()
+    assert network.blocked_connections == []
+
+
+@pytest.mark.parametrize("raw_headers_json", ["[]", "null", "123", '"plain-string"'])
+def test_analyze_headers_with_non_object_json_fails_cleanly(
+    network: NetworkMocks,
+    raw_headers_json: str,
+) -> None:
+    """Test valid JSON that is not an object fails cleanly via siemplify.end."""
+    siemplify = MagicMock()
+    siemplify.extract_action_param.return_value = raw_headers_json
+
+    AnalyzeHeaders.main(siemplify)
+
+    siemplify.result.add_result_json.assert_not_called()
+    siemplify.result.add_json.assert_not_called()
+    siemplify.LOGGER.error.assert_called_once()
+    siemplify.end.assert_called_once_with(
+        "Failed to parse 'Headers JSON' parameter: expected a JSON object.",
+        None,
+        EXECUTION_STATE_FAILED,
     )
     network.check_domains.assert_not_called()
     assert network.blocked_connections == []

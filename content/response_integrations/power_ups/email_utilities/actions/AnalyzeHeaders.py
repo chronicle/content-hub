@@ -27,7 +27,7 @@ import pydnsbl
 import tldextract
 from dateutil.parser import parse
 from ipwhois import IPWhois
-from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED
+from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
 from soar_sdk.SiemplifyAction import SiemplifyAction
 from soar_sdk.SiemplifyUtils import output_handler
 
@@ -328,7 +328,9 @@ def coalesce(input_dict, *arg):
     for el in arg:
         if el in input_dict:
             if isinstance(input_dict[el], list):
-                return input_dict[el][0]
+                if input_dict[el]:
+                    return input_dict[el][0]
+                continue
             return input_dict[el]
     return None
 
@@ -462,7 +464,21 @@ def main(siemplify):
     result_value = (
         None  # Set a simple result value, used for playbook if\else and placeholders.
     )
-    h = json.loads(headers_json)
+    try:
+        h = json.loads(headers_json)
+    except (json.JSONDecodeError, TypeError) as err:
+        output_message = f"Failed to parse 'Headers JSON' parameter: {err}"
+        siemplify.LOGGER.error(output_message)
+        siemplify.end(output_message, result_value, EXECUTION_STATE_FAILED)
+        return
+
+    if not isinstance(h, dict):
+        output_message = (
+            "Failed to parse 'Headers JSON' parameter: expected a JSON object."
+        )
+        siemplify.LOGGER.error(output_message)
+        siemplify.end(output_message, result_value, EXECUTION_STATE_FAILED)
+        return
 
     headers_res = buildResult(h, siemplify)
     if headers_res["FromDomain"] is None:

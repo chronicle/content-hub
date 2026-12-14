@@ -18,7 +18,7 @@ import base64
 import datetime
 import json
 import os
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED
 from soar_sdk.SiemplifyAction import SiemplifyAction
@@ -26,6 +26,9 @@ from soar_sdk.SiemplifyUtils import output_handler
 
 from ..core.AttachmentsManager import AttachmentsManager, ExecutionScope
 from ..core.EmailManager import EmailManager
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 SUPPORTED_ATTACHMENTS = [".eml", ".msg"]
 ORIG_EMAIL_DESCRIPTION = [
@@ -43,6 +46,27 @@ def json_serial(obj):
     if isinstance(obj, bytes):
         return base64.b64encode(obj).decode()
     raise TypeError("Type not serializable")
+
+
+def _get_bool_param(
+    parameters: Mapping[str, Any],
+    name: str,
+    default: str = "true",
+) -> bool:
+    """Returns a boolean action parameter with a safe fallback default.
+
+    Args:
+        parameters: Action parameters dictionary from the SOAR SDK.
+        name: Parameter name to read.
+        default: Fallback string value when the parameter is missing or empty.
+
+    Returns:
+        True if the normalized parameter value equals "true", otherwise False.
+    """
+    value = parameters.get(name)
+    if value is None or value == "":
+        value = default
+    return str(value).lower() == "true"
 
 
 @output_handler
@@ -63,18 +87,19 @@ def main():
     )
     siemplify.LOGGER.info(f"Running in {execution_scope.name.lower()} scope")
 
-    save_to_case_wall = (
-        siemplify.parameters["Save Attachments to Case Wall"].lower() == "true"
+    save_to_case_wall = _get_bool_param(
+        siemplify.parameters,
+        "Save Attachments to Case Wall",
     )
-    create_base_entities = siemplify.parameters["Create Entities"].lower() == "true"
+    create_base_entities = _get_bool_param(siemplify.parameters, "Create Entities")
     create_observed_entity_types = siemplify.parameters.get(
         "Create Observed Entities",
         "All",
     )
-    original_eml_only = siemplify.parameters["Original EML Only"].lower() == "true"
+    original_eml_only = _get_bool_param(siemplify.parameters, "Original EML Only")
 
     exclude_regex = siemplify.parameters.get("Exclude Entities Regex", None)
-    fang_entities = siemplify.parameters["Fang Entities"].lower() == "true"
+    fang_entities = _get_bool_param(siemplify.parameters, "Fang Entities")
     custom_regex = siemplify.parameters.get("Custom Entity Regexes", "{}")
 
     try:
