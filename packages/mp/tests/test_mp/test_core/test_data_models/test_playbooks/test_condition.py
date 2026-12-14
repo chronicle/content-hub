@@ -108,6 +108,31 @@ class TestConditionDataModel:
         assert custom_cond.match_type.to_string() == "custom"
         assert Condition.from_non_built(custom_cond.to_non_built()).to_built() == custom_built
 
+    def test_nullable_and_omitted_field_name_round_trip(self) -> None:
+        built_null_field: BuiltCondition = {
+            "FieldName": None,
+            "Value": None,
+            "MatchType": 0,
+            "CustomOperatorName": None,
+        }
+        cond_null: Condition = Condition.from_built(built_null_field)
+        assert cond_null.field_name is None
+        non_built_null: NonBuiltCondition = cond_null.to_non_built()
+        assert non_built_null["field_name"] is None
+        assert Condition.from_non_built(non_built_null).to_built() == built_null_field
+
+        omitted_built = cast(
+            "BuiltCondition",
+            cast("object", {"Value": "", "MatchType": 0, "CustomOperatorName": None}),
+        )
+        assert Condition.from_built(omitted_built).field_name is None
+
+        omitted_non_built = cast(
+            "NonBuiltCondition",
+            cast("object", {"value": "", "match_type": "equal", "custom_operator_name": None}),
+        )
+        assert Condition.from_non_built(omitted_non_built).field_name is None
+
 
 class TestConditionGroupDataModel:
     def test_from_built_with_valid_data(self) -> None:
@@ -147,3 +172,10 @@ class TestConditionGroupDataModel:
 
     def test_from_non_built_to_non_built_is_idempotent(self) -> None:
         assert ConditionGroup.from_non_built(NON_BUILT_CONDITION_GROUP).to_non_built() == NON_BUILT_CONDITION_GROUP
+
+    def test_null_conditions_list_defaults_to_empty(self) -> None:
+        built_null_list: BuiltConditionGroup = {"Conditions": None, "LogicalOperator": 0}
+        assert ConditionGroup.from_built(built_null_list) == CONDITION_GROUP_WITH_NONE
+
+        non_built_null_list: NonBuiltConditionGroup = {"conditions": None, "logical_operator": "and"}
+        assert ConditionGroup.from_non_built(non_built_null_list) == CONDITION_GROUP_WITH_NONE
