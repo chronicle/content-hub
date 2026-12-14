@@ -94,10 +94,9 @@ class WizApiClient(Apiable):
 
         issue = data_parser.build_issue_object(response.json())
         if include_comments:
-            comments = self._get_issue_comments_or_skip(issue_id)
-            if comments is not None:
-                issue.comments = comments
-                issue.raw_data["comments"] = [c.raw_comment for c in comments]
+            comments = self._get_issue_comments_or_skip(issue_id) or []
+            issue.comments = comments
+            issue.raw_data["comments"] = [c.raw_comment for c in comments]
         return issue
 
     def get_issue_comments(
@@ -137,7 +136,14 @@ class WizApiClient(Apiable):
                 response.json()
             )
             comments.extend(page_comments)
-            if not has_next_page or not end_cursor or end_cursor in seen_cursors:
+            if not has_next_page or not end_cursor:
+                has_next_page = False
+                break
+            if end_cursor in seen_cursors:
+                self.logger.warn(
+                    f"Detected repeated comment pagination cursor for Wiz issue "
+                    f"{issue_id}; stopping pagination."
+                )
                 has_next_page = False
                 break
             seen_cursors.add(end_cursor)
@@ -155,31 +161,25 @@ class WizApiClient(Apiable):
         self,
         issue_id: str,
     ) -> list[datamodels.WizIncidentComment] | None:
-        """Fetch issue comments, skipping gracefully if read:comments scope is missing.
+        """Fetch issue comments, skipping gracefully if comments permission is missing.
 
         Args:
             issue_id (str): The ID of the issue to fetch comments for.
 
         Returns:
             list[datamodels.WizIncidentComment] | None: Comments list, or None if
-            the service account lacks the read:comments scope.
-
-        Raises:
-            exceptions.WizManagerError: If the GraphQL query fails for a reason
-                other than missing read:comments scope.
+            the service account lacks the required comments permission.
 
         """
         try:
             return self.get_issue_comments(issue_id)
 
-        except exceptions.WizManagerError as err:
-            if constants.READ_COMMENTS_SCOPE in str(err).lower():
-                self.logger.warn(
-                    f"Skipping comments for Wiz issue {issue_id}: missing "
-                    f"'{constants.READ_COMMENTS_SCOPE}' scope. Error: {err}"
-                )
-                return None
-            raise
+        except exceptions.WizPermissionError as err:
+            self.logger.warn(
+                f"Skipping comments for Wiz issue {issue_id}: missing "
+                f"'{constants.READ_COMMENTS_SCOPE}' permission. Error: {err}"
+            )
+            return None
 
     def add_comment_to_issue(
         self,
@@ -426,6 +426,7 @@ class WizApiClient(Apiable):
             exceptions.InvalidCredsError,
             exceptions.IssueNotFoundError,
             requests.RequestException,
+            KeyError,
             ValueError,
         ) as err:
             self.logger.warn(
@@ -433,7 +434,7 @@ class WizApiClient(Apiable):
                 f"failed: {err}"
             )
 
-    def get_resource_vulnerability_findings(  # ruff:ignore[too-many-arguments]
+    def get_resource_vulnerability_findings(  # ruff:ignore[too-many-parameters]
         self,
         resource_name: str,
         *,

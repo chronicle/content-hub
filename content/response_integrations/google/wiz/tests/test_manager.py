@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 
 from wiz.core import constants
 from wiz.core.auth_manager import SessionAuthenticationParameters, _generate_token, get_auth_url
@@ -360,7 +361,7 @@ class TestApiManager:
     ) -> None:
         """Verify get_issue_details succeeds when service account lacks read:comments scope."""
         issue_resp = MagicMock(status_code=200)
-        issue_resp.json.return_value = common.GET_ISSUE_DETAILS
+        issue_resp.json.return_value = copy.deepcopy(common.GET_ISSUE_DETAILS)
         scope_err_resp = MagicMock(status_code=200)
         scope_err_resp.json.return_value = {
             "errors": [{"message": "access denied: [read:all read:comments]"}]
@@ -371,6 +372,7 @@ class TestApiManager:
 
         assert issue.issue_id == "abc"
         assert issue.comments == []
+        assert issue.to_json()["comments"] == []
 
     def test_ignore_issue_retries_legacy_note_when_rejection_note_required(
         self,
@@ -428,7 +430,7 @@ class TestApiManager:
     ) -> None:
         """Verify get_issue_details(include_comments=False) skips the IssueComments query."""
         issue_resp = MagicMock(status_code=200)
-        issue_resp.json.return_value = common.GET_ISSUE_DETAILS
+        issue_resp.json.return_value = copy.deepcopy(common.GET_ISSUE_DETAILS)
 
         with patch.object(manager.session, "post", return_value=issue_resp) as mock_post:
             issue = manager.get_issue_details("abc", include_comments=False)
@@ -443,7 +445,7 @@ class TestApiManager:
     ) -> None:
         """Verify get_issue_details re-raises non-scope GraphQL errors from IssueComments."""
         issue_resp = MagicMock(status_code=200)
-        issue_resp.json.return_value = common.GET_ISSUE_DETAILS
+        issue_resp.json.return_value = copy.deepcopy(common.GET_ISSUE_DETAILS)
         non_scope_err = MagicMock(status_code=200)
         non_scope_err.json.return_value = {
             "errors": [{"message": "internal server error"}]
@@ -579,11 +581,73 @@ class TestCommentsApiEdgeCases:
             }
         }
 
-        with patch.object(manager.session, "post", side_effect=[page1, page2, page3]) as mock_post:
+        with (
+            patch.object(manager.session, "post", side_effect=[page1, page2, page3]) as mock_post,
+            patch.object(manager.logger, "warn") as mock_warn,
+        ):
             comments = manager.get_issue_comments("issue-cycle")
 
         assert mock_post.call_count == 3
         assert [c.message for c in comments] == ["Page 1", "Page 2", "Cycle back"]
+        mock_warn.assert_called_once()
+
+    def test_get_issue_details_skips_comments_on_http_403_and_graphql_forbidden(
+        self,
+        manager: WizApiClient,
+    ) -> None:
+        """Verify HTTP 403 and GraphQL FORBIDDEN codes degrade gracefully with comments=[]."""
+        issue_resp = MagicMock(status_code=200)
+        issue_resp.json.side_effect = lambda: copy.deepcopy(common.GET_ISSUE_DETAILS)
+        forbidden_http_resp = MagicMock(status_code=403)
+        forbidden_http_resp.raise_for_status.side_effect = requests.exceptions.HTTPError(
+            "403 Client Error: Forbidden"
+        )
+
+        with patch.object(
+            manager.session, "post", side_effect=[issue_resp, forbidden_http_resp]
+        ):
+            issue_http_403 = manager.get_issue_details("abc")
+
+        assert issue_http_403.comments == []
+        assert issue_http_403.to_json()["comments"] == []
+
+        gql_forbidden_resp = MagicMock(status_code=200)
+        gql_forbidden_resp.json.return_value = {
+            "errors": [{"message": "Permission denied", "extensions": {"code": "FORBIDDEN"}}]
+        }
+
+        with patch.object(
+            manager.session, "post", side_effect=[issue_resp, gql_forbidden_resp]
+        ):
+            issue_gql_403 = manager.get_issue_details("abc")
+
+        assert issue_gql_403.comments == []
+        assert issue_gql_403.to_json()["comments"] == []
+
+    def test_resolve_issue_succeeds_when_comment_thread_payload_missing_id(
+        self,
+        manager: WizApiClient,
+    ) -> None:
+        """Verify resolve_issue keeps status success if commentThread lacks an id key."""
+        resolve_resp = MagicMock(status_code=200)
+        resolve_resp.json.return_value = common.RESOLVE_ISSUE
+        empty_thread_resp = MagicMock(status_code=200)
+        empty_thread_resp.json.return_value = {
+            "data": {"createCommentThreadComment": {"commentThread": None}}
+        }
+
+        with (
+            patch.object(manager.session, "post", side_effect=[resolve_resp, empty_thread_resp]),
+            patch.object(manager.logger, "warn") as mock_warn,
+        ):
+            result = manager.resolve_issue(
+                issue_id="issue-1",
+                resolution_reason="Malicious Threat",
+                resolution_note="Resolved with note",
+            )
+
+        assert result.status == constants.STATUS_RESOLVED
+        mock_warn.assert_called_once()
 
     def test_issue_from_json_skips_non_dict_comments(self) -> None:
         """Verify Issue.from_json ignores non-dict entries in comments list."""
@@ -634,7 +698,7 @@ class TestAuthManager:
         params = SessionAuthenticationParameters(
             api_root="https://api.us1.app.wiz.us",
             client_id="test_client_id",
-            client_secret="test_client_secret",  # ruff: ignore[hardcoded-password-func-arg]
+            client_secret="test_client_secret",  # ruff: ignore[hardcoded-password-argument]
             verify_ssl=True,
             auth_url="https://auth.app.wiz.us",
         )
@@ -663,7 +727,7 @@ class TestAuthManager:
         params = SessionAuthenticationParameters(
             api_root="https://api.us100.app.wiz.io",
             client_id="test_client_id",
-            client_secret="test_client_secret",  # ruff: ignore[hardcoded-password-func-arg]
+            client_secret="test_client_secret",  # ruff: ignore[hardcoded-password-argument]
             verify_ssl=True,
             auth_url="https://auth.app.wiz.io",
         )

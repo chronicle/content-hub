@@ -1,4 +1,4 @@
-# ruff: file-ignore[too-many-arguments, too-many-positional-arguments]
+# ruff: file-ignore[too-many-parameters, too-many-positional-parameters]
 # Copyright 2026 Google LLC
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -23,7 +23,7 @@ from TIPCommon.data_models import AlertCard, CaseDataStatus, CaseDetails, UserPr
 
 from wiz.core.constants import SYNC_JOB_IDENTIFIER, SYNC_JOB_SCRIPT_NAME
 from wiz.core.datamodels import Issue, WizIncidentComment
-from wiz.core.exceptions import WizManagerError
+from wiz.core.exceptions import WizPermissionError
 from wiz.jobs.wiz_secops_bidirectional_sync_job import (
     WizSecopsBidirectionalSyncJob,
 )
@@ -820,43 +820,53 @@ class TestWizCommentsApiSync:
         assert len(res) == 1
         assert res[0][0] == 1234
 
-    def test_modified_synced_case_ids_skips_comments_when_disabled_or_missing_scope(self) -> None:
-        """Verifies status/severity polling continues when comments sync is disabled or lacks scope."""
-        job_disabled = _make_job()
-        job_disabled.sync_comments_enabled = False
-        job_disabled.last_run_time = 1000000
-        job_disabled.processed_items = {1234: ["wiz_threat_1"]}
+    def test_modified_synced_case_ids_skips_comments_when_updated_or_missing_scope(self) -> None:
+        """Verifies redundant comment fetches are skipped and missing scope disables checks for run."""
+        job_updated = _make_job()
+        job_updated.last_run_time = 1000000
+        job_updated.processed_items = {1234: ["wiz_threat_1"]}
         threat = Issue(
             raw_data={},
             issue_id="wiz_threat_1",
             updated_at="2026-11-27T14:15:00Z",
             comments=[],
         )
-        job_disabled.api_client.get_updated_threats = MagicMock(return_value=[threat])
-        job_disabled.api_client.get_issue_comments = MagicMock()
+        job_updated.api_client.get_updated_threats = MagicMock(return_value=[threat])
+        job_updated.api_client.get_issue_comments = MagicMock()
 
-        res_disabled = job_disabled.modified_synced_case_ids_by_product(["wiz_threat_1"], [])
+        res_updated = job_updated.modified_synced_case_ids_by_product(["wiz_threat_1"], [])
 
-        job_disabled.api_client.get_issue_comments.assert_not_called()
-        assert len(res_disabled) == 1
+        job_updated.api_client.get_issue_comments.assert_not_called()
+        assert len(res_updated) == 1
 
         job_missing_scope = _make_job()
-        job_missing_scope.last_run_time = 1000000
-        job_missing_scope.processed_items = {1234: ["wiz_threat_1"]}
-        threat_missing_scope = Issue(
-            raw_data={},
-            issue_id="wiz_threat_1",
-            updated_at="2026-11-27T14:15:00Z",
-            comments=[],
-        )
-        job_missing_scope.api_client.get_updated_threats = MagicMock(return_value=[threat_missing_scope])
+        job_missing_scope.last_run_time = 1795780000000
+        job_missing_scope.processed_items = {1234: ["wiz_threat_1", "wiz_threat_2"]}
+        stale_threats = [
+            Issue(
+                raw_data={},
+                issue_id="wiz_threat_1",
+                updated_at="2026-10-27T06:43:08Z",
+                comments=[],
+            ),
+            Issue(
+                raw_data={},
+                issue_id="wiz_threat_2",
+                updated_at="2026-10-27T06:43:08Z",
+                comments=[],
+            ),
+        ]
+        job_missing_scope.api_client.get_updated_threats = MagicMock(return_value=stale_threats)
         job_missing_scope.api_client.get_issue_comments = MagicMock(
-            side_effect=WizManagerError("access denied: [read:all read:comments]")
+            side_effect=WizPermissionError("An error occurred: access denied: [read:comments]")
         )
 
-        res_missing_scope = job_missing_scope.modified_synced_case_ids_by_product(["wiz_threat_1"], [])
+        res_missing_scope = job_missing_scope.modified_synced_case_ids_by_product(
+            ["wiz_threat_1", "wiz_threat_2"], []
+        )
 
-        assert len(res_missing_scope) == 1
+        assert res_missing_scope == []
+        job_missing_scope.api_client.get_issue_comments.assert_called_once_with("wiz_threat_1")
         job_missing_scope.logger.warn.assert_called_once()
 
     def test_latest_comment_handles_none_timestamps_and_missing_updated_at(self) -> None:

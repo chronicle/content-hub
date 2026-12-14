@@ -607,7 +607,7 @@ class WizSecopsBidirectionalSyncJob(BaseSyncJob[WizApiClient]):
                         f"SecOps case {case_id} is still open."
                     )
                     return True
-        except Exception as error:  # ruff: ignore[blind-except]
+        except Exception as error:  # ruff: ignore[catch-exception-or-base-exception]
             self.logger.warn(f"Could not verify status of linked SecOps case {case_id}: {error}")
         return False
 
@@ -627,7 +627,7 @@ class WizSecopsBidirectionalSyncJob(BaseSyncJob[WizApiClient]):
         """
         try:
             threat_issue: Issue = self.api_client.get_issue_details(threat_id)
-        except Exception as error:  # ruff: ignore[blind-except]
+        except Exception as error:  # ruff: ignore[catch-exception-or-base-exception]
             self.logger.warn(f"Could not fetch latest details for Wiz threat {threat_id}: {error}")
             return True
 
@@ -741,7 +741,7 @@ class WizSecopsBidirectionalSyncJob(BaseSyncJob[WizApiClient]):
         try:
             closure_details: list[SingleJson] = self.soar_job.get_case_closure_details([job_case.case_detail.id_])
 
-        except Exception as error:  # ruff: ignore[blind-except]
+        except Exception as error:  # ruff: ignore[catch-exception-or-base-exception]
             self.logger.warn(f"Could not fetch closure details for case {job_case.case_detail.id_}: {error}.")
             return None
 
@@ -1448,23 +1448,42 @@ class WizSecopsBidirectionalSyncJob(BaseSyncJob[WizApiClient]):
             return []
 
         modified_cases: list[tuple[str, int]] = []
+        skip_comments_for_run: bool = False
         for threat in updated_threats:
             if threat.issue_id not in product_ids_list:
                 continue
 
-            if self.sync_comments_enabled and not threat.comments:
-                self._populate_threat_comments(threat)
+            if self._is_threat_timestamp_updated(threat, last_run_dt):
+                self._map_threat_to_cases(threat, modified_cases)
+                continue
+
+            if (
+                self.sync_comments_enabled
+                and not skip_comments_for_run
+                and not threat.comments
+            ):
+                skip_comments_for_run = not self._populate_threat_comments(
+                    threat
+                )
 
             if self._is_threat_modified_since_last_run(threat, last_run_dt):
                 self._map_threat_to_cases(threat, modified_cases)
 
         return modified_cases
 
-    def _populate_threat_comments(self, threat: Issue) -> None:
+    def _populate_threat_comments(self, threat: Issue) -> bool:
         try:
             comments = self.api_client.get_issue_comments(threat.issue_id)
             if isinstance(comments, list):
                 threat.comments = comments
+
+        except exceptions.WizPermissionError as err:
+            self.logger.warn(
+                f"Missing '{constants.READ_COMMENTS_SCOPE}' permission while "
+                f"fetching comments for Wiz threat {threat.issue_id}; skipping "
+                f"remaining comment checks for this run. Error: {err}"
+            )
+            return False
 
         except (
             exceptions.WizManagerError,
@@ -1478,6 +1497,8 @@ class WizSecopsBidirectionalSyncJob(BaseSyncJob[WizApiClient]):
                 f"continuing with status/severity sync. Error: {err}"
             )
 
+        return True
+
     def _get_updated_threats_since_last_run(
         self, last_run_dt: datetime
     ) -> list[Issue]:
@@ -1490,23 +1511,31 @@ class WizSecopsBidirectionalSyncJob(BaseSyncJob[WizApiClient]):
             self.logger.exception("Failed to fetch updated threats from Wiz.")
             return []
 
-    def _is_threat_modified_since_last_run(
-        self, threat: Issue, last_run_dt: datetime
+    @staticmethod
+    def _is_threat_timestamp_updated(
+        threat: Issue, last_run_dt: datetime
     ) -> bool:
         try:
             clean_time: str = threat.updated_at.replace("Z", "+00:00")
             updated_at_dt: datetime = datetime.fromisoformat(clean_time)
 
         except (AttributeError, ValueError, TypeError):
-            updated_at_dt: datetime = datetime.now(UTC)
+            updated_at_dt = datetime.now(UTC)
 
+        return updated_at_dt > last_run_dt
+
+    def _is_threat_modified_since_last_run(
+        self, threat: Issue, last_run_dt: datetime
+    ) -> bool:
+        is_threat_updated: bool = self._is_threat_timestamp_updated(
+            threat, last_run_dt
+        )
         latest_comment_dt: datetime | None
         is_latest_comment_automation: bool
         latest_comment_dt, is_latest_comment_automation = (
             self._get_latest_comment_details(threat)
         )
 
-        is_threat_updated: bool = updated_at_dt > last_run_dt
         is_comment_updated: bool = (
             latest_comment_dt is not None
             and latest_comment_dt > last_run_dt
@@ -1621,8 +1650,7 @@ class WizJobCase(JobCase):
         user: SingleJson = raw.get("user") or {}
         service_account: SingleJson = raw.get("serviceAccount") or {}
         creator: str = (
-            author.get("email")
-            or author.get("name")
+            author.get("name")
             or user.get("email")
             or user.get("name")
             or service_account.get("email")
