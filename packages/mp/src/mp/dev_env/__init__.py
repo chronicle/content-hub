@@ -21,12 +21,14 @@ from .sub_commands.custom_field.push import push_custom_field
 from .sub_commands.integration.pull import pull_integration
 from .sub_commands.integration.push import push_integration
 from .sub_commands.login import login
+from .sub_commands.playbook.duplicate import duplicate_playbook
 from .sub_commands.playbook.pull import pull_playbook
 from .sub_commands.playbook.push import push_playbook
 from .sub_commands.view.pull import pull_view
 from .sub_commands.view.push import push_view
 
 __all__: list[str] = [
+    "duplicate_playbook",
     "login",
     "pull_alert_grouping_rule",
     "pull_custom_field",

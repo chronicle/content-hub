@@ -15,17 +15,16 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Annotated, Any, NamedTuple, NotRequired, Self, TypedDict, cast
+from typing import TYPE_CHECKING, Annotated, Any, NamedTuple, NotRequired, Self, TypedDict, cast
 
 import pydantic
-from PIL.GifImagePlugin import TYPE_CHECKING
 
 import mp.core.constants
 import mp.core.file_utils
 import mp.core.utils
 import mp.core.validators
 from mp.core import exclusions
-from mp.core.data_models.abc import ComponentMetadata
+from mp.core.data_models.abc import ComponentMetadata, parse_built_enum_list
 from mp.core.data_models.integrations.action.ai.outcome_categories import (
     OUTCOME_CATEGORIES_TO_DEF_OUTCOME_CATEGORIES_ENUM,
     OutcomeCategoriesEnum,
@@ -264,9 +263,9 @@ class ActionMetadata(ComponentMetadata[BuiltActionMetadata, NonBuiltActionMetada
             ai_description=built.get("AiDescription"),
             ai_short_description=built.get("AiShortDescription"),
             parameters_description=built.get("ParametersDescription"),
-            categories=[ActionAiCategory(c) for c in (built.get("AiCategories") or [])],
-            entity_types=[EntityType(e) for e in (built.get("EntityTypes") or [])],
-            outcome_categories=[OutcomeCategoriesEnum(c) for c in (built.get("OutcomeCategories") or [])],
+            categories=parse_built_enum_list(built.get("AiCategories"), ActionAiCategory),
+            entity_types=parse_built_enum_list(built.get("EntityTypes"), EntityType),
+            outcome_categories=parse_built_enum_list(built.get("OutcomeCategories"), OutcomeCategoriesEnum),
         )
 
     @classmethod
@@ -497,7 +496,12 @@ def _determine_ai_categories(
 
 
 def _update_non_built_with_ai_fields(non_built: NonBuiltActionMetadata, ai_fields: AiFields) -> None:
-    non_built["ai_description"] = f"{ai_fields.description}\n {ai_fields.parameters_description}"
+    if ai_fields.description is not None or ai_fields.parameters_description is not None:
+        desc_part: str = ai_fields.description or ""
+        params_part: str = ai_fields.parameters_description or ""
+        non_built["ai_description"] = f"{desc_part}\n {params_part}".strip()
+    else:
+        non_built["ai_description"] = None
     non_built["ai_short_description"] = ai_fields.short_description
     non_built["parameters_description"] = ai_fields.parameters_description
     non_built["categories"] = [c.value for c in ai_fields.categories]
