@@ -1348,3 +1348,99 @@ def test_write_processed_incident_timestamps_caps_and_preserves_recency(
     written = mock_write.call_args.kwargs["content_to_write"]
     assert list(written.keys()) == ["3", "1", "4"]
     assert written["1"] == "2026-11-01T00:05:00Z"
+
+
+@pytest.mark.parametrize(
+    "existing_incidents",
+    [
+        {},
+        {"2": ["alert_2_p1"]},
+    ],
+)
+def test_get_incidents_stops_without_caching_when_alert_pagination_times_out(
+    manager: Microsoft365DefenderManager,
+    mocker: MockerFixture,
+    existing_incidents: dict[str, list[str]],
+) -> None:
+    """Verify alert pagination timeout marks fetch incomplete without caching partial incident."""
+    manager.siemplify = MagicMock()
+    base_time = datetime(2026, 11, 26, 10, 0, 0, tzinfo=timezone.utc)
+    incidents_data = [
+        {
+            "id": "1",
+            "displayName": "Incident 1",
+            "severity": "high",
+            "createdDateTime": "2026-11-26T10:00:10.000000Z",
+            "lastUpdateDateTime": "2026-11-26T10:00:10.000000Z",
+        },
+        {
+            "id": "2",
+            "displayName": "Incident 2",
+            "severity": "high",
+            "createdDateTime": "2026-11-26T10:00:20.000000Z",
+            "lastUpdateDateTime": "2026-11-26T10:00:20.000000Z",
+        },
+    ]
+
+    incidents_resp = _make_mock_response(200, payload={"value": incidents_data})
+    inc1_alerts_resp = _make_mock_response(
+        200,
+        payload={
+            "value": [
+                {
+                    "id": "alert_1_p1",
+                    "incidentId": "1",
+                    "title": "Alert 1",
+                    "severity": "high",
+                    "createdDateTime": "2026-11-26T10:00:10Z",
+                    "lastUpdateDateTime": "2026-11-26T10:00:10Z",
+                }
+            ]
+        },
+    )
+    inc2_alerts_page1_resp = _make_mock_response(
+        200,
+        payload={
+            "value": [
+                {
+                    "id": "alert_2_p1",
+                    "incidentId": "2",
+                    "title": "Alert 2 Page 1",
+                    "severity": "high",
+                    "createdDateTime": "2026-11-26T10:00:20Z",
+                    "lastUpdateDateTime": "2026-11-26T10:00:20Z",
+                }
+            ],
+            "@odata.nextLink": "https://graph.microsoft.com/v1.0/security/alerts_V2?$skiptoken=next",
+        },
+    )
+    manager.session.request.side_effect = [
+        incidents_resp,
+        inc1_alerts_resp,
+        inc2_alerts_page1_resp,
+    ]
+    mocker.patch.object(manager, "_pace_request")
+    # Sequence of is_approaching_timeout calls:
+    # 1. before processing inc 1 -> False
+    # 2. before processing inc 2 -> False
+    # 3. inside _should_stop_pagination before inc 2 alerts page 2 -> True
+    mocker.patch(
+        "microsoft365_defender.core.Microsoft365DefenderManager.is_approaching_timeout",
+        side_effect=[False, False, True],
+    )
+
+    incidents = manager.get_incidents(
+        existing_incidents=existing_incidents,
+        limit=10,
+        start_time=base_time,
+        end_time=base_time + timedelta(minutes=5),
+        statuses=["active"],
+        detection_source=[],
+        service_source=[],
+        connector_starting_time=unix_now(),
+        python_process_timeout=180,
+    )
+
+    assert [inc.incident_id for inc in incidents] == ["1"]
+    assert manager.is_fetch_incomplete is True
+    assert "2" not in manager.checked_empty_incident_timestamps

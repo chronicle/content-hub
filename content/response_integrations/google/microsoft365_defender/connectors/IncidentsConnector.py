@@ -326,6 +326,7 @@ def main(is_test_run):
             )
             filtered_incidents = filtered_incidents[:1]
 
+        processing_timed_out = False
         for incident in filtered_incidents:
             if is_approaching_timeout(
                 connector_starting_time=connector_starting_time,
@@ -334,6 +335,7 @@ def main(is_test_run):
                 siemplify.LOGGER.info(
                     "Timeout is approaching. Connector will gracefully exit"
                 )
+                processing_timed_out = True
                 break
 
             incident_failed = False
@@ -460,11 +462,14 @@ def main(is_test_run):
                 siemplify,
                 existing_incident_timestamps,
                 updated_incident_timestamps,
-                limit_of_incidents=LIMIT_OF_INCIDENTS_TO_STORE,
             )
 
             if not fetched_incidents:
-                is_fetch_incomplete = manager.is_fetch_incomplete is True
+                is_fetch_incomplete = (
+                    manager.is_fetch_incomplete is True
+                    or processing_timed_out
+                    or bool(filtered_incidents)
+                )
                 completed_window_end = (
                     manager.completed_window_end
                     if isinstance(manager.completed_window_end, datetime)
@@ -483,7 +488,9 @@ def main(is_test_run):
                     siemplify.LOGGER.info(f"Last timestamp is: {last_timestamp}")
                     siemplify.save_timestamp(new_timestamp=last_timestamp)
                 elif (
-                    completed_window_end is not None
+                    not processing_timed_out
+                    and not filtered_incidents
+                    and completed_window_end is not None
                     and completed_window_end > last_success_time
                 ):
                     last_timestamp = convert_datetime_to_unix_time(completed_window_end)

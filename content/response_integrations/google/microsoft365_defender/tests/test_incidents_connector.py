@@ -1157,3 +1157,64 @@ def test_incidents_connector_advances_to_completed_subwindow_on_incomplete_fetch
         mock_siemplify.save_timestamp.assert_called_once_with(
             new_timestamp=convert_datetime_to_unix_time(completed_end)
         )
+
+
+def test_incidents_connector_does_not_advance_timestamp_when_processing_times_out_immediately(
+    mock_siemplify: MagicMock,
+) -> None:
+    """Verify timestamp does not advance when timeout triggers before first incident."""
+    fixed_last_success = datetime(2026, 11, 26, 6, 0, 0, tzinfo=timezone.utc)
+    completed_end = datetime(2026, 11, 26, 8, 0, 0, tzinfo=timezone.utc)
+    incident_obj = Incident(
+        raw_data={
+            "id": "inc_11",
+            "displayName": "Incident 11",
+            "severity": "high",
+            "createdDateTime": "2026-11-26T06:10:00Z",
+            "lastUpdateDateTime": "2026-11-26T06:15:00Z",
+        },
+        incident_id="inc_11",
+        incident_name="Incident 11",
+        severity="high",
+        classification="Unknown",
+        created_time="2026-11-26T06:10:00Z",
+        last_update_time="2026-11-26T06:15:00Z",
+        alerts=[],
+    )
+
+    with patch(
+        f"{_INCIDENTS_CONNECTOR_PATH}.extract_connector_param",
+        side_effect=_mock_default_extract_param,
+    ), patch(
+        f"{_INCIDENTS_CONNECTOR_PATH}.get_last_success_time",
+        return_value=fixed_last_success,
+    ), patch(
+        f"{_INCIDENTS_CONNECTOR_PATH}.is_approaching_timeout",
+        return_value=True,
+    ), patch(
+        f"{_INCIDENTS_CONNECTOR_PATH}.read_existing_incidents", return_value={}
+    ), patch(
+        f"{_INCIDENTS_CONNECTOR_PATH}.write_existing_incidents",
+    ) as mock_write_existing, patch(
+        f"{_INCIDENTS_CONNECTOR_PATH}.write_processed_incident_timestamps",
+    ) as mock_write_ts, patch(
+        f"{_INCIDENTS_CONNECTOR_PATH}.read_last_too_many_requests_occurrence",
+        return_value=None,
+    ), patch(
+        f"{_INCIDENTS_CONNECTOR_PATH}.write_last_too_many_requests_occurrence",
+    ), patch(
+        f"{_INCIDENTS_CONNECTOR_PATH}.Microsoft365DefenderManager"
+    ) as mock_manager_cls:
+        mock_manager = MagicMock()
+        mock_manager_cls.return_value = mock_manager
+        mock_manager.too_many_request_last_occurrence = None
+        mock_manager.is_fetch_incomplete = False
+        mock_manager.completed_window_end = completed_end
+        mock_manager.checked_empty_incident_timestamps = {}
+        mock_manager.get_incidents.return_value = [incident_obj]
+
+        IncidentsConnector.main(is_test_run=False)
+
+        mock_siemplify.save_timestamp.assert_not_called()
+        mock_write_existing.assert_not_called()
+        assert mock_write_ts.call_args.args[2] == {}

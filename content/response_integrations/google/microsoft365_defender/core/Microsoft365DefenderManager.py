@@ -754,6 +754,7 @@ class Microsoft365DefenderManager:
                 context.existing_incidents.get(str(incident.incident_id), [])
             )
 
+            self._last_pagination_timed_out = False
             try:
                 if self.siemplify:
                     self.siemplify.LOGGER.info(
@@ -778,6 +779,17 @@ class Microsoft365DefenderManager:
                         "alerts and process only fully fetched incidents."
                     )
                 self.too_many_request_last_occurrence = err.encountered_at
+                self.is_fetch_incomplete = True
+
+                return False
+
+            if self._last_pagination_timed_out:
+                if self.siemplify:
+                    self.siemplify.LOGGER.info(
+                        f"Timeout approached while paginating alerts for incident "
+                        f"{incident.incident_id}. Stopping fetch so remaining alerts "
+                        f"are retried on the next run."
+                    )
                 self.is_fetch_incomplete = True
 
                 return False
@@ -841,6 +853,7 @@ class Microsoft365DefenderManager:
         :return: {list} The list of filtered Incident objects
         """
 
+        self._last_pagination_timed_out = False
         alerts = [
             self.parser.build_alert_object(raw_data=raw_json)
             for raw_json in incident.raw_data.get("alerts", [])
