@@ -118,6 +118,33 @@ class Host(BaseModel):
     def get_from_raw_json(self, key, default_value=None):
         return self.raw_data.get(key, default_value)
 
+    def matches_identifier(self, identifier: str) -> bool:
+        """Check whether this host matches an entity identifier by hostname or IP.
+
+        Args:
+            identifier: Entity identifier (hostname or IP address).
+
+        Returns:
+            True if the identifier matches a non-empty host hostname or network
+            interface IP (case-insensitively), False otherwise.
+
+        """
+        if not identifier:
+            return False
+        normalized_identifier = identifier.lower()
+        hostname_match = (
+            isinstance(self.hostname, str)
+            and bool(self.hostname)
+            and normalized_identifier == self.hostname.lower()
+        )
+        ip_match = any(
+            isinstance(item.ip, str)
+            and bool(item.ip)
+            and normalized_identifier == item.ip.lower()
+            for item in self.net_interfaces
+        )
+        return hostname_match or ip_match
+
     def to_csv(self):
         return flat_dict_to_csv(
             {
@@ -126,7 +153,7 @@ class Host(BaseModel):
                 "OS": self.desc,
                 "lastBootTime": self.last_boot_time,
                 "certainty": self.certainty,
-                "ips": f'{" ".join([item.ip for item in self.net_interfaces])}',
+                "ips": " ".join(item.ip for item in self.net_interfaces if item.ip),
             }
         )
 
@@ -137,7 +164,7 @@ class Host(BaseModel):
             "OS": self.desc,
             "lastBootTime": self.last_boot_time,
             "certainty": self.certainty,
-            "ips": f'{" ".join([item.ip for item in self.net_interfaces])}',
+            "ips": " ".join(item.ip for item in self.net_interfaces if item.ip),
         }
         data = dict_to_flat(new_dict)
         return add_prefix_to_dict(data, prefix) if prefix else data

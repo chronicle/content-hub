@@ -94,23 +94,22 @@ def main():
             siemplify.LOGGER.info(f"Started processing entity: {entity.identifier}")
             for host in hosts:
                 if (
-                    entity.identifier.lower() == host.hostname.lower()
-                    or entity.identifier in [item.ip for item in host.net_interfaces]
+                    host.matches_identifier(entity.identifier)
+                    and entity not in enriched_entities
                 ):
-                    if entity not in enriched_entities:
-                        enrichment_data = host.to_enrichment_data(prefix="MMV_EDR")
-                        entity.additional_properties.update(enrichment_data)
-                        entity.is_enriched = True
+                    enrichment_data = host.to_enrichment_data(prefix="MMV_EDR")
+                    entity.additional_properties.update(enrichment_data)
+                    entity.is_enriched = True
 
-                        # JSON result
-                        json_results[entity.identifier] = host.to_json()
-                        siemplify.result.add_entity_table(
-                            entity.identifier, host.to_csv()
-                        )
-                        siemplify.LOGGER.info(
-                            f"Successfully enriched the following endpoint from McAfee Mvision EDR {entity.identifier}"
-                        )
-                        enriched_entities.append(entity)
+                    # JSON result
+                    json_results[entity.identifier] = host.to_json()
+                    siemplify.result.add_entity_table(
+                        entity.identifier, host.to_csv()
+                    )
+                    siemplify.LOGGER.info(
+                        f"Successfully enriched the following endpoint from McAfee Mvision EDR {entity.identifier}"
+                    )
+                    enriched_entities.append(entity)
 
             if entity not in enriched_entities:
                 failed_entities.append(entity)
