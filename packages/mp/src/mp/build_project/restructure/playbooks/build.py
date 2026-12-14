@@ -55,7 +55,8 @@ class PlaybookBuilder:
         for w in widgets:
             if w.type is WidgetType.HTML:
                 html_file_path = widgets_folder_path / f"{w.title}.html"
-                w.data_definition.html_content = html_file_path.read_text(encoding="utf-8")
+                if html_file_path.exists():
+                    w.data_definition.html_content = html_file_path.read_text(encoding="utf-8")
 
     def _load_widgets_html_content_to_overviews(self) -> None:
         overviews: list[Overview] = self.playbook.overviews
