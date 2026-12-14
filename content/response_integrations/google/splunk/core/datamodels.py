@@ -45,6 +45,7 @@ from .UtilsManager import (
 
 if TYPE_CHECKING:
     from soar_sdk.SiemplifyLogger import SiemplifyLogger
+    from TIPCommon.types import SingleJson
 
 DETECT_VAR_PATTERN = r"\$(\S[^\$]*?)\|s\$"
 DETECT_RAW_VAR_PATTERN = r"\$(\S[^\$]*?)(?<!\|s)\$"
@@ -301,7 +302,7 @@ class NotableEvent(BaseModel):
 
         return queries
 
-    def _render_drilldown_query(self, combination: dict[str, Any]) -> str:
+    def _render_drilldown_query(self, combination: SingleJson) -> str:
         """Substitute a single combination of variable values into ``drilldown_search``.
 
         Uses a single-pass regex replacement to prevent second-order token expansion.
@@ -314,7 +315,7 @@ class NotableEvent(BaseModel):
     def _format_drilldown_token(
         self,
         token_match: re.Match[str],
-        combination: dict[str, Any],
+        combination: SingleJson,
     ) -> str:
         """Format and SPL-escape a matched drilldown variable token."""
         s_var = token_match.group("s_var")
