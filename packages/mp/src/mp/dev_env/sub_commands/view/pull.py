@@ -26,6 +26,13 @@ import mp.core.file_utils
 from mp.build_project.restructure.views.deconstruct import ViewDeconstructor
 from mp.core.data_models.common.overview.metadata import Overview
 from mp.dev_env.sub_commands.pull import pull_app
+from mp.dev_env.sub_commands.quick_actions import (
+    IntegrationInstanceIndex,
+    LazyInstanceIndex,
+    config_has_quick_actions_instances,
+    is_quick_actions_widget_type,
+    replace_quick_actions_ids_with_display_names,
+)
 from mp.dev_env.sub_commands.utils import get_backend_api_clean as get_backend_api
 from mp.dev_env.utils import find_entity_identifier, load_dev_env_config
 from mp.telemetry import track_command
@@ -238,6 +245,8 @@ def _normalize_downloaded_view(flat_view: dict[str, Any], backend_api: BackendAP
 
     id_to_cf_name = {cf.get("id"): cf.get("displayName") for cf in installed_cf if cf.get("id") is not None}
 
+    instance_loader = LazyInstanceIndex(backend_api=backend_api, context="view normalization")
+
     built_widgets = []
     for w in flat_view.get("widgets") or []:  # ruff:ignore[too-many-nested-blocks]
         meta = w.get("metadata") or {}
@@ -266,6 +275,16 @@ def _normalize_downloaded_view(flat_view: dict[str, Any], backend_api: BackendAP
                     else:
                         logger.warning("Could not resolve custom field ID %s to a displayName.", cf_id)
                         cf_item["id"] = cf_id  # Put it back
+
+        # Resolve Quick Actions Integration Instance IDs -> Display Names
+        if (
+            is_quick_actions_widget_type(meta.get("type"))
+            and isinstance(config, dict)
+            and config_has_quick_actions_instances(config)
+        ):
+            instance_index: IntegrationInstanceIndex | None = instance_loader.get()
+            if instance_index is not None:
+                replace_quick_actions_ids_with_display_names(config, instance_index)
 
         # Serialize the config back into DataDefinitionJson
         data_definition_json = json.dumps(config)
