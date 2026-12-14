@@ -630,7 +630,7 @@ class AzureADManager:
 
         response = self.session.post(url, json=payload, timeout=self.timeout)
         self.validate_response(response)
-        response_value = response.json().get("value", [])
+        response_value = response.json().get("value") or []
         return response_value[:limit] if limit else response_value
 
     def get_user_groups_membership(

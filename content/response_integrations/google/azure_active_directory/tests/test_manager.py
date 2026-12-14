@@ -886,3 +886,21 @@ def test_get_group_id_empty_name_returns_none_without_request(
     """Verify empty or None group_name returns None without making an HTTP call."""
     assert azure_ad_manager.get_group_id(group_name) is None
     azure_ad_manager.session.request.assert_not_called()
+
+
+def test_get_user_groups_handles_null_value(
+    azure_ad_manager: AzureADManager,
+) -> None:
+    """Verify get_user_groups handles an explicit null 'value' field without raising TypeError."""
+    mock_response = MagicMock()
+    mock_response.status_code = 200
+    mock_response.json.return_value = {"value": None}
+    azure_ad_manager.session.post.return_value = mock_response
+
+    result = azure_ad_manager.get_user_groups(
+        username=USER_IDENTIFIER,
+        only_security_enabled_groups=True,
+        limit=10,
+    )
+
+    assert result == []
