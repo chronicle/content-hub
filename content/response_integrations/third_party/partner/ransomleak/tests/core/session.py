@@ -17,15 +17,20 @@
 from __future__ import annotations
 
 import uuid
-from typing import Iterable
+from typing import TYPE_CHECKING
 
 from integration_testing import router
 from integration_testing.common import get_request_payload
 from integration_testing.request import MockRequest
 from integration_testing.requests.response import MockResponse
-from integration_testing.requests.session import MockSession, Response, RouteFunction
+from integration_testing.requests.session import MockSession
 
 from ransomleak.tests.core.product import RansomLeak
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from integration_testing.requests.session import Response, RouteFunction
 
 PREFIX = "/api/integration"
 UUID = r"[0-9a-fA-F-]{36}"
@@ -109,7 +114,8 @@ class RansomLeakSession(MockSession[MockRequest, MockResponse, RansomLeak]):
         external_ids, emails = body.get("externalUserIds") or [], body.get("emails") or []
         if not external_ids and not emails:
             return MockResponse(
-                content={"message": "Provide at least one of externalUserIds or emails"}, status_code=400
+                content={"message": "Provide at least one of externalUserIds or emails"},
+                status_code=400,
             )
         result = self._product.enroll(learning_path_id, external_ids, emails, body.get("dueDays"))
         return MockResponse(content=result, status_code=201)

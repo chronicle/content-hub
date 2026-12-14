@@ -143,7 +143,9 @@ class GetTrainingStatusAction(BaseAction):
         }
         self._add_data_tables(users, assignments)
 
-        found = [u["email"] for u in users] + [a.get("assignmentId") for a in assignments]
+        found = [str(u["email"]) for u in users if u.get("email")] + [
+            str(a["assignmentId"]) for a in assignments if a.get("assignmentId")
+        ]
         if found:
             self.output_message = "Successfully retrieved RansomLeak training status for:\n" + "\n".join(found)
         else:

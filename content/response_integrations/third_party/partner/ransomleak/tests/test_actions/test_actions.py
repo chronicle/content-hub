@@ -15,10 +15,10 @@
 from __future__ import annotations
 
 import json
+from typing import TYPE_CHECKING
 
 import pytest
 from integration_testing.common import create_entity
-from integration_testing.platform.script_output import MockActionOutput
 from integration_testing.set_meta import set_metadata
 from TIPCommon.base.action import EntityTypesEnum, ExecutionState
 
@@ -30,8 +30,12 @@ from ransomleak.actions import (
     ping,
 )
 from ransomleak.tests.common import CONFIG_PATH, INTEGRATION_PATH
-from ransomleak.tests.core.product import RansomLeak
-from ransomleak.tests.core.session import RansomLeakSession
+
+if TYPE_CHECKING:
+    from integration_testing.platform.script_output import MockActionOutput
+
+    from ransomleak.tests.core.product import RansomLeak
+    from ransomleak.tests.core.session import RansomLeakSession
 
 JANE = "jane.doe@example.com"
 JOHN = "john.smith@example.com"
@@ -100,7 +104,9 @@ class TestPing:
         integration_config={"API Root": "http://acme.ransomleak.com", "API Key": "rl_acme.x", "Verify SSL": True},
     )
     def test_plain_http_api_root_fails_without_request(
-        self, action_output: MockActionOutput, script_session: RansomLeakSession
+        self,
+        action_output: MockActionOutput,
+        script_session: RansomLeakSession,
     ) -> None:
         ping.main()
         assert action_output.results.execution_state == ExecutionState.FAILED
@@ -137,7 +143,9 @@ class TestEnrichUsers:
         entities=[create_entity(JANE, EntityTypesEnum.USER)],
     )
     def test_older_backend_without_risk_still_enriches(
-        self, action_output: MockActionOutput, seeded: RansomLeak
+        self,
+        action_output: MockActionOutput,
+        seeded: RansomLeak,
     ) -> None:
         seeded.risk_endpoint_available = False
         enrich_users.main()

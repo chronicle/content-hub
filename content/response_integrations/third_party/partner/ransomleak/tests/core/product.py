@@ -17,8 +17,10 @@
 from __future__ import annotations
 
 import dataclasses
+from typing import TYPE_CHECKING
 
-from TIPCommon.types import SingleJson
+if TYPE_CHECKING:
+    from TIPCommon.types import SingleJson
 
 VALID_API_KEY = "rl_acme.0000000000000000000000000000000000000000000000000000000000000000"
 
