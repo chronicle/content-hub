@@ -421,7 +421,8 @@ def is_position_in_double_quotes(text: str, position: int) -> bool:
     """
     in_quotes = False
     index = 0
-    while index < position:
+    end = min(position, len(text))
+    while index < end:
         char = text[index]
         if char == "\\" and in_quotes:
             index += 2

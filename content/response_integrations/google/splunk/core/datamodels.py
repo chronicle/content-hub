@@ -280,11 +280,10 @@ class NotableEvent(BaseModel):
             f'Drilldown_search is "{self.drilldown_search}" for alert "{self.event_id}"'
         )
         queries = []
-        matches_variables = re.findall(DETECT_VAR_PATTERN, self.drilldown_search)
-        matches_row_variables = re.findall(
-            DETECT_RAW_VAR_PATTERN, self.drilldown_search
-        )
-        matches = set(matches_variables + matches_row_variables)
+        matches = {
+            match.group("s_var") or match.group("raw_var")
+            for match in DRILLDOWN_TOKEN_PATTERN.finditer(self.drilldown_search)
+        }
         variable_values = {}
         if not matches:
             return [self.drilldown_search]
@@ -322,7 +321,10 @@ class NotableEvent(BaseModel):
         if s_var is not None:
             if s_var not in combination:
                 return token_match.group(0)
-            return f'"{escape_spl_string(combination[s_var])}"'
+            escaped_value = escape_spl_string(combination[s_var])
+            if is_position_in_double_quotes(self.drilldown_search, token_match.start()):
+                return escaped_value
+            return f'"{escaped_value}"'
 
         raw_var = token_match.group("raw_var")
         if raw_var not in combination:

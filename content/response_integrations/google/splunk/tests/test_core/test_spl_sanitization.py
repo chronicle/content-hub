@@ -14,8 +14,8 @@
 
 from __future__ import annotations
 
-from integration_testing.logger import Logger
 import pytest
+from integration_testing.logger import Logger
 
 from splunk.core.datamodels import NotableEvent
 from splunk.core.UtilsManager import escape_spl_string, is_position_in_double_quotes
@@ -76,6 +76,22 @@ def test_is_position_in_double_quotes_tracks_open_and_escaped_quotes(
 ) -> None:
     pos = text.index(marker)
     assert is_position_in_double_quotes(text, pos) is expected
+
+
+@pytest.mark.parametrize(
+    ("text", "position", "expected"),
+    [
+        ('index=main host="open', 100, True),
+        ('index=main host="closed"', 100, False),
+        ('index=main host="abc\\', 100, True),
+        ('index=main host="open', 0, False),
+        ('index=main host="open', -5, False),
+    ],
+)
+def test_is_position_in_double_quotes_handles_out_of_bounds_positions(
+    text: str, position: int, expected: bool
+) -> None:
+    assert is_position_in_double_quotes(text, position) is expected
 
 
 def _make_drilldown_event(
@@ -243,3 +259,51 @@ def test_drilldown_multivalue_combinations_sanitizes_each_element() -> None:
         f'index=main host="{BENIGN_HOST}"',
         f'index=main host="bad\\" OR host=\\"{TARGET_HOST}"',
     ]
+
+
+@pytest.mark.parametrize(
+    ("host_payload", "expected_query"),
+    [
+        (
+            BENIGN_HOST,
+            f'index=main host="{BENIGN_HOST}"',
+        ),
+        (
+            f" OR host={TARGET_HOST} | makeresults ",
+            f'index=main host=" OR host={TARGET_HOST} | makeresults "',
+        ),
+        (
+            f'x" OR host="{TARGET_HOST}',
+            f'index=main host="x\\" OR host=\\"{TARGET_HOST}"',
+        ),
+    ],
+)
+def test_drilldown_quoted_s_token_prevents_quote_inversion(
+    host_payload: str, expected_query: str
+) -> None:
+    logger = Logger()
+    event = _make_drilldown_event('index=main host="$host|s$"', {"host": host_payload})
+    assert event.get_drilldown_event_queries(logger) == [expected_query]
+
+
+@pytest.mark.parametrize(
+    ("template", "fields", "expected_query"),
+    [
+        (
+            "index=main host=$host|s$|head 10 | search user=$user$",
+            {"host": BENIGN_HOST, "user": "alice"},
+            f'index=main host="{BENIGN_HOST}"|head 10 | search user="alice"',
+        ),
+        (
+            "index=main (src=$src|s$,dest=$dest|s$)",
+            {"src": "192.0.2.1", "dest": f'bad" OR dest="{TARGET_HOST}'},
+            f'index=main (src="192.0.2.1",dest="bad\\" OR dest=\\"{TARGET_HOST}")',
+        ),
+    ],
+)
+def test_drilldown_adjacent_tokens_without_whitespace_extract_and_escape(
+    template: str, fields: dict[str, object], expected_query: str
+) -> None:
+    logger = Logger()
+    event = _make_drilldown_event(template, fields)
+    assert event.get_drilldown_event_queries(logger) == [expected_query]

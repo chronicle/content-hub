@@ -14,10 +14,10 @@
 
 from __future__ import annotations
 
+import pytest
 from integration_testing.platform.script_output import MockActionOutput
 from integration_testing.requests.response import MockResponse
 from integration_testing.set_meta import set_metadata
-import pytest
 from soar_sdk.SiemplifyDataModel import DomainEntityInfo, EntityTypes
 from TIPCommon.base.action import ExecutionState
 
@@ -82,7 +82,9 @@ def _make_entity(
         (
             f'nonexistent_poc\\" OR host=\\"{TARGET_HOST}',
             "main",
-            f'search index="main" | where host="nonexistent_poc\\\\\\" OR host=\\\\\\"{TARGET_HOST}" | head {DEFAULT_LIMIT}',
+            'search index="main" | where '
+            f'host="nonexistent_poc\\\\\\" OR host=\\\\\\"{TARGET_HOST}" '
+            f"| head {DEFAULT_LIMIT}",
         ),
         (
             "trailing-slash\\",
@@ -92,17 +94,39 @@ def _make_entity(
         (
             'x" | makeresults | eval _raw="injected" | eval y="',
             "",
-            f'search host="x\\" | makeresults | eval _raw=\\"injected\\" | eval y=\\"" | head {DEFAULT_LIMIT}',
+            'search host="x\\" | makeresults | eval _raw=\\"injected\\" | eval y=\\"" '
+            f"| head {DEFAULT_LIMIT}",
         ),
         (
             f'x" [| makeresults | eval host="{TARGET_HOST}" | fields host] OR host="y',
             "",
-            f'search host="x\\" [| makeresults | eval host=\\"{TARGET_HOST}\\" | fields host] OR host=\\"y" | head {DEFAULT_LIMIT}',
+            'search host="x\\" [| makeresults | '
+            f'eval host=\\"{TARGET_HOST}\\" | fields host] OR host=\\"y" '
+            f"| head {DEFAULT_LIMIT}",
         ),
         (
-            "host1\n| makeresults | eval _raw=\"injected\"",
+            'host1\n| makeresults | eval _raw="injected"',
             "main",
-            f'search index="main" | where host="host1\\n| makeresults | eval _raw=\\"injected\\"" | head {DEFAULT_LIMIT}',
+            'search index="main" | where '
+            'host="host1\\n| makeresults | eval _raw=\\"injected\\"" '
+            f"| head {DEFAULT_LIMIT}",
+        ),
+        (
+            BENIGN_HOST,
+            "sec_*",
+            f'search index="sec_*" | where host="{BENIGN_HOST}" | head {DEFAULT_LIMIT}',
+        ),
+        (
+            BENIGN_HOST,
+            'main" OR index="_internal',
+            'search index="main\\" OR index=\\"_internal" '
+            f'| where host="{BENIGN_HOST}" | head {DEFAULT_LIMIT}',
+        ),
+        (
+            BENIGN_HOST,
+            'main\\" | makeresults | eval a="',
+            'search index="main\\\\\\" | makeresults | eval a=\\"" '
+            f'| where host="{BENIGN_HOST}" | head {DEFAULT_LIMIT}',
         ),
     ],
 )
