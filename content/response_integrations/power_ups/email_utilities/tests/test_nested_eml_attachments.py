@@ -50,6 +50,7 @@ DECODED_LONG_SUBJECT = "Example Corp - Quarterly Policy Review Campaign - Remind
 
 SHORT_SUBJECT = b"Subject: Password reset"
 SHORT_MESSAGE_ID = b"Message-ID: <synthetic-id-0001@example.com>"
+RAW_8BIT_SUBJECT = "Subject: R\u00e9initialisation du mot de passe".encode()
 
 NESTED_COMMON_HEADERS = {
     "received",
@@ -259,4 +260,20 @@ def test_eml_parser_prepare_attachment_keeps_original_headers(
     assert attachment["filename"] == NESTED_FILENAME
     assert attachment["size"] == len(nested_eml)
     assert long_header_line in attachment_data.split(b"\n")
+    assert attachment_data == nested_eml
+
+
+def test_eml_parser_prepare_attachment_keeps_raw_8bit_headers_with_compat32_policy() -> None:
+    """Test EmlParser keeps unencoded non-ASCII headers of a compat32 message/rfc822 part."""
+    nested_eml = build_nested_eml([RAW_8BIT_SUBJECT, SHORT_MESSAGE_ID])
+    rfc822_part = get_rfc822_part(build_outer_eml(nested_eml), email.policy.compat32)
+
+    attachments = EmlParser(
+        include_attachment_data=True,
+        policy=email.policy.compat32,
+    ).prepare_multipart_part_attachment(rfc822_part)
+
+    [attachment] = attachments.values()
+    attachment_data = base64.b64decode(attachment["raw"])
+    assert RAW_8BIT_SUBJECT in attachment_data.split(b"\n")
     assert attachment_data == nested_eml

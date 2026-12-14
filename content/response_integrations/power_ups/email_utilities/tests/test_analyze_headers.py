@@ -297,6 +297,9 @@ def test_return_domain_without_text_returns_none(value: Any) -> None:
         ("sender@example.com", "example.com"),
         ("<sender@example.com>", "example.com"),
         ("undisclosed sender", None),
+        ("sender@", None),
+        ("<sender@>", None),
+        ("sender@ ", None),
     ],
 )
 def test_return_domain_with_text(value: str, expected_domain: str | None) -> None:
@@ -379,4 +382,36 @@ def test_analyze_headers_with_from_header_is_unchanged(network: NetworkMocks) ->
         None,
         EXECUTION_STATE_COMPLETED,
     )
+    assert network.blocked_connections == []
+
+
+@pytest.mark.parametrize("from_header", ["sender@", "<sender@>"])
+def test_analyze_headers_with_from_header_with_empty_domain(network: NetworkMocks, from_header: str) -> None:
+    """Test the action completes when the "from" address has no domain after the "@"."""
+    expected_result = {**EXPECTED_RESULT_WITHOUT_FROM, "From": from_header}
+
+    siemplify = run_action({**HEADERS_WITHOUT_FROM, "from": [from_header]})
+
+    siemplify.result.add_result_json.assert_called_once_with(expected_result)
+    siemplify.end.assert_called_once_with(
+        FROM_DOMAIN_NOT_FOUND_OUTPUT_MESSAGE,
+        None,
+        EXECUTION_STATE_COMPLETED,
+    )
+    network.check_domains.assert_not_called()
+    assert network.blocked_connections == []
+
+
+@pytest.mark.parametrize("from_header", [None, []])
+def test_analyze_headers_with_from_header_without_value(network: NetworkMocks, from_header: Any) -> None:
+    """Test the action treats a "from" header without a value as a missing header."""
+    siemplify = run_action({**HEADERS_WITHOUT_FROM, "from": from_header})
+
+    siemplify.result.add_result_json.assert_called_once_with(EXPECTED_RESULT_WITHOUT_FROM)
+    siemplify.end.assert_called_once_with(
+        FROM_HEADER_MISSING_OUTPUT_MESSAGE,
+        None,
+        EXECUTION_STATE_COMPLETED,
+    )
+    network.check_domains.assert_not_called()
     assert network.blocked_connections == []

@@ -38,8 +38,6 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
-NO_REFOLD_POLICY = email.policy.default.clone(refold_source="none")
-
 
 def as_bytes_without_refolding(msg: email.message.Message) -> bytes:
     """Serialize an e-mail message without refolding its source header lines.
@@ -55,7 +53,7 @@ def as_bytes_without_refolding(msg: email.message.Message) -> bytes:
     if isinstance(policy, email.policy.EmailPolicy):
         policy = policy.clone(refold_source="none")
     else:
-        policy = NO_REFOLD_POLICY
+        policy = policy.clone(max_line_length=None)
 
     return msg.as_bytes(policy=policy)
 
