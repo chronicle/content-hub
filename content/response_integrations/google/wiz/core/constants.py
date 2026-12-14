@@ -251,4 +251,3 @@ PERMISSION_ERROR_INDICATORS: tuple[str, ...] = (
     READ_COMMENTS_SCOPE,
     WRITE_COMMENTS_SCOPE,
 )
-REJECTION_NOTE_REQUIRED_ERROR: str = "a note is required for rejection"

@@ -248,10 +248,9 @@ class TestApiManager:
         )
 
         assert issue.status == constants.STATUS_REJECTED
-        assert len(script_session.request_history) == 2
+        assert len(script_session.request_history) == 1
         assert script_session.request_history[0].response.status_code == 200
         assert script_session.request_history[0].response.json() == common.IGNORE_ISSUE
-        assert script_session.request_history[1].response.json() == common.ADD_COMMENT_TO_ISSUE
 
     def test_resolve_issue_success(
         self,
@@ -261,8 +260,8 @@ class TestApiManager:
     ) -> None:
         """Test resolve issue success.
 
-        Verify that the resolve_issue method updates status and posts the
-        resolution note via the Wiz Comments API.
+        Verify that the resolve_issue method updates status and sends
+        resolutionNote in the updateIssue mutation.
 
         Args:
             manager (WizApiClient): WizApiClient object.
@@ -281,10 +280,9 @@ class TestApiManager:
         )
 
         assert issue.status == constants.STATUS_RESOLVED
-        assert len(script_session.request_history) == 2
+        assert len(script_session.request_history) == 1
         assert script_session.request_history[0].response.status_code == 200
         assert script_session.request_history[0].response.json() == common.RESOLVE_ISSUE
-        assert script_session.request_history[1].response.json() == common.ADD_COMMENT_TO_ISSUE
 
     def test_add_comment_uses_comments_api_mutation(
         self,
@@ -374,55 +372,49 @@ class TestApiManager:
         assert issue.comments == []
         assert issue.to_json()["comments"] == []
 
-    def test_ignore_issue_retries_legacy_note_when_rejection_note_required(
+    def test_ignore_and_resolve_issue_send_resolution_note_in_update_patch(
         self,
         manager: WizApiClient,
     ) -> None:
-        """Verify ignore_issue falls back to legacy patch.note if tenant requires a rejection note."""
-        require_note_resp = MagicMock(status_code=200)
-        require_note_resp.json.return_value = {
-            "errors": [{"message": "A note is required for rejection"}]
-        }
-        retry_ok_resp = MagicMock(status_code=200)
-        retry_ok_resp.json.return_value = common.IGNORE_ISSUE
+        """Verify ignore_issue and resolve_issue send patch.resolutionNote in a single update."""
+        ignore_resp = MagicMock(status_code=200)
+        ignore_resp.json.return_value = common.IGNORE_ISSUE
+        resolve_resp = MagicMock(status_code=200)
+        resolve_resp.json.return_value = common.RESOLVE_ISSUE
 
         with patch.object(
-            manager.session, "post", side_effect=[require_note_resp, retry_ok_resp]
+            manager.session, "post", side_effect=[ignore_resp, resolve_resp]
         ) as mock_post:
-            result = manager.ignore_issue(
+            ignore_result = manager.ignore_issue(
                 issue_id="issue-1",
                 resolution_reason="False Positive",
                 note="Required rejection note",
             )
-
-        assert result.status == constants.STATUS_REJECTED
-        assert mock_post.call_count == 2
-        assert "note" not in mock_post.call_args_list[0].kwargs["json"]["variables"]["patch"]
-        assert (
-            mock_post.call_args_list[1].kwargs["json"]["variables"]["patch"]["note"]
-            == "Required rejection note"
-        )
-
-    def test_resolve_issue_succeeds_when_post_comment_fails(
-        self,
-        manager: WizApiClient,
-    ) -> None:
-        """Verify resolve_issue keeps status update success if adding the comment fails."""
-        resolve_resp = MagicMock(status_code=200)
-        resolve_resp.json.return_value = common.RESOLVE_ISSUE
-        comment_err_resp = MagicMock(status_code=200)
-        comment_err_resp.json.return_value = {
-            "errors": [{"message": "access denied: [write:comments]"}]
-        }
-
-        with patch.object(manager.session, "post", side_effect=[resolve_resp, comment_err_resp]):
-            result = manager.resolve_issue(
-                issue_id="issue-1",
+            resolve_result = manager.resolve_issue(
+                issue_id="issue-2",
                 resolution_reason="Malicious Threat",
                 resolution_note="Resolved with note",
             )
 
-        assert result.status == constants.STATUS_RESOLVED
+        assert ignore_result.status == constants.STATUS_REJECTED
+        assert resolve_result.status == constants.STATUS_RESOLVED
+        assert mock_post.call_count == 2
+
+        ignore_payload = mock_post.call_args_list[0].kwargs["json"]
+        assert ignore_payload["variables"]["patch"] == {
+            "status": constants.STATUS_REJECTED,
+            "resolutionReason": "FALSE_POSITIVE",
+            "resolutionNote": "Required rejection note",
+        }
+        assert "resolutionNote" in ignore_payload["query"]
+
+        resolve_payload = mock_post.call_args_list[1].kwargs["json"]
+        assert resolve_payload["variables"]["patch"] == {
+            "status": constants.STATUS_RESOLVED,
+            "resolutionReason": "MALICIOUS_THREAT",
+            "resolutionNote": "Resolved with note",
+        }
+        assert "resolutionNote" in resolve_payload["query"]
 
     def test_get_issue_details_without_comments_skips_comments_query(
         self,
@@ -495,11 +487,11 @@ class TestApiManager:
         assert mock_post.call_count == 2
         assert [c.message for c in comments] == ["Valid", "Second"]
 
-    def test_ignore_and_resolve_issue_skip_comment_when_disabled_or_blank(
+    def test_ignore_and_resolve_issue_omit_resolution_note_when_blank(
         self,
         manager: WizApiClient,
     ) -> None:
-        """Verify post_comment=False or whitespace notes do not send createCommentThreadComment."""
+        """Verify blank or whitespace notes omit resolutionNote from updateIssue patch."""
         ignore_resp = MagicMock(status_code=200)
         ignore_resp.json.return_value = common.IGNORE_ISSUE
         resolve_resp = MagicMock(status_code=200)
@@ -507,30 +499,11 @@ class TestApiManager:
 
         with patch.object(manager.session, "post", side_effect=[ignore_resp, resolve_resp]) as mock_post:
             manager.ignore_issue("issue-1", "False Positive", note="   ")
-            manager.resolve_issue("issue-1", "Malicious Threat", resolution_note="Note", post_comment=False)
+            manager.resolve_issue("issue-1", "Malicious Threat", resolution_note="")
 
         assert mock_post.call_count == 2
-
-    def test_ignore_issue_succeeds_when_post_comment_fails(
-        self,
-        manager: WizApiClient,
-    ) -> None:
-        """Verify ignore_issue keeps status update success if adding the comment fails."""
-        ignore_resp = MagicMock(status_code=200)
-        ignore_resp.json.return_value = common.IGNORE_ISSUE
-        comment_err_resp = MagicMock(status_code=200)
-        comment_err_resp.json.return_value = {
-            "errors": [{"message": "access denied: [write:comments]"}]
-        }
-
-        with patch.object(manager.session, "post", side_effect=[ignore_resp, comment_err_resp]):
-            result = manager.ignore_issue(
-                issue_id="issue-1",
-                resolution_reason="False Positive",
-                note="Rejected with note",
-            )
-
-        assert result.status == constants.STATUS_REJECTED
+        assert "resolutionNote" not in mock_post.call_args_list[0].kwargs["json"]["variables"]["patch"]
+        assert "resolutionNote" not in mock_post.call_args_list[1].kwargs["json"]["variables"]["patch"]
 
 
 class TestCommentsApiEdgeCases:
@@ -623,31 +596,6 @@ class TestCommentsApiEdgeCases:
 
         assert issue_gql_403.comments == []
         assert issue_gql_403.to_json()["comments"] == []
-
-    def test_resolve_issue_succeeds_when_comment_thread_payload_missing_id(
-        self,
-        manager: WizApiClient,
-    ) -> None:
-        """Verify resolve_issue keeps status success if commentThread lacks an id key."""
-        resolve_resp = MagicMock(status_code=200)
-        resolve_resp.json.return_value = common.RESOLVE_ISSUE
-        empty_thread_resp = MagicMock(status_code=200)
-        empty_thread_resp.json.return_value = {
-            "data": {"createCommentThreadComment": {"commentThread": None}}
-        }
-
-        with (
-            patch.object(manager.session, "post", side_effect=[resolve_resp, empty_thread_resp]),
-            patch.object(manager.logger, "warn") as mock_warn,
-        ):
-            result = manager.resolve_issue(
-                issue_id="issue-1",
-                resolution_reason="Malicious Threat",
-                resolution_note="Resolved with note",
-            )
-
-        assert result.status == constants.STATUS_RESOLVED
-        mock_warn.assert_called_once()
 
     def test_issue_from_json_skips_non_dict_comments(self) -> None:
         """Verify Issue.from_json ignores non-dict entries in comments list."""

@@ -198,7 +198,6 @@ class TestWizSecopsBidirectionalSyncJob:
             issue_id="wiz_threat_1",
             resolution_reason="Malicious Threat",
             resolution_note="Closed via SecOps Case Sync",
-            post_comment=False,
         )
         job.soar_job.add_comment.assert_called_once()
         assert "status was updated to CLOSED" in job.soar_job.add_comment.call_args[1]["comment"]
@@ -486,7 +485,6 @@ class TestWizSecopsBidirectionalSyncJob:
             issue_id="wiz_threat_1",
             resolution_reason="Inconclusive Threat",
             resolution_note="Closed via SecOps Case Sync",
-            post_comment=False,
         )
 
     def test_sync_status_inbound_reopens_alert_on_wiz_reopen_transition(self) -> None:
@@ -612,13 +610,11 @@ class TestWizSecopsBidirectionalSyncJob:
                 issue_id="wiz_threat_1",
                 resolution_reason=expected_wiz_reason,
                 resolution_note="Closed via SecOps Case Sync",
-                post_comment=False,
             )
             job.api_client.resolve_issue.assert_any_call(
                 issue_id="wiz_threat_2",
                 resolution_reason=expected_wiz_reason,
                 resolution_note="Closed via SecOps Case Sync",
-                post_comment=False,
             )
 
     def test_sync_status_outbound_uses_alert_closure_details_in_open_case(self) -> None:
@@ -642,7 +638,6 @@ class TestWizSecopsBidirectionalSyncJob:
             issue_id="wiz_threat_1",
             resolution_reason="Malicious Threat",
             resolution_note="Closed via SecOps Case Sync",
-            post_comment=False,
         )
 
     def test_get_wiz_threat_id_from_source_grouping_identifier(self) -> None:

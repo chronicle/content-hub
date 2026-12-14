@@ -792,7 +792,6 @@ class WizSecopsBidirectionalSyncJob(BaseSyncJob[WizApiClient]):
                 issue_id=threat_id,
                 resolution_reason="False Positive",
                 note="Closed via SecOps Case Sync",
-                post_comment=False,
             )
             return constants.STATUS_REJECTED, constants.WIZ_REASON_FALSE_POSITIVE
 
@@ -811,7 +810,6 @@ class WizSecopsBidirectionalSyncJob(BaseSyncJob[WizApiClient]):
             issue_id=threat_id,
             resolution_reason=resolve_labels.get(target_reason, "Inconclusive Threat"),
             resolution_note="Closed via SecOps Case Sync",
-            post_comment=False,
         )
         return constants.STATUS_RESOLVED, target_reason
 

@@ -256,7 +256,7 @@ class AssociateServiceTicketMutationBuilder:
 class UpdateIssuePatch:
     status: str | None = None
     resolution_reason: str | None = None
-    note: str | None = None
+    resolution_note: str | None = None
 
     def to_dict(self) -> SingleJson:
         """Convert instance to dict, mapping specific fields and excluding None values.
@@ -267,6 +267,7 @@ class UpdateIssuePatch:
         """
         field_map = {
             "resolution_reason": "resolutionReason",
+            "resolution_note": "resolutionNote",
         }
         return {
             field_map.get(k, k): v for k, v in dataclasses.asdict(self).items() if v is not None
@@ -303,7 +304,7 @@ class UpdateIssueMutationBuilder:
             Argument(name="id", value=issue_id_var),
             Argument(name="patch", value=patch_var),
         ]
-        issue_fields = ["id", "status", "resolutionReason", "dueAt"]
+        issue_fields = ["id", "status", "resolutionReason", "resolutionNote", "dueAt"]
 
         mutation = Query(
             name=self.mutation_name,

@@ -16,7 +16,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, NamedTuple
 
-import requests
 from TIPCommon.base.interfaces import Apiable
 
 from . import api_utils, auth_manager, constants, data_parser, datamodels, exceptions, query_builder
@@ -24,6 +23,7 @@ from . import api_utils, auth_manager, constants, data_parser, datamodels, excep
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    import requests
     from TIPCommon.base.interfaces.logger import ScriptLogger
 
 
@@ -281,8 +281,6 @@ class WizApiClient(Apiable):
         issue_id: str,
         resolution_reason: str,
         note: str | None = None,
-        *,
-        post_comment: bool = True,
     ) -> datamodels.Issue:
         """Reject an issue.
 
@@ -290,111 +288,19 @@ class WizApiClient(Apiable):
             issue_id (str): The ID of the issue to reject.
             resolution_reason (str): The reason for rejecting the issue.
             note (str | None): An optional note to add to the rejection.
-            post_comment (bool): Whether to post the note via the Wiz Comments
-                API after updating the issue status. Defaults to True.
 
         Returns:
             datamodels.Issue: An Issue object containing the details of the rejected
             issue.
 
-        Raises:
-            exceptions.WizManagerError: If Wiz returns a GraphQL error other than
-                the retryable rejection-note requirement.
-
         """
-        url: str = api_utils.get_full_url(
-            api_root=self.api_root,
-            url_id="graphql",
-        )
-        resolved_reason: str = constants.IGNORE_ISSUE_RESOLUTION_REASONS[resolution_reason]
+        clean_note: str | None = note if note and note.strip() else None
         mutation_query: query_builder.UpdateIssueMutationBuilder = query_builder.UpdateIssueMutationBuilder(
             issue_id=issue_id,
             patch=query_builder.UpdateIssuePatch(
                 status=constants.STATUS_REJECTED,
-                resolution_reason=resolved_reason,
-            ),
-        )
-        try:
-            response: requests.Response = self.session.post(
-                url=url,
-                json=mutation_query.build_mutation(),
-            )
-            api_utils.validate_response(response=response)
-
-        except exceptions.WizManagerError as err:
-            if (
-                not note
-                or not note.strip()
-                or constants.REJECTION_NOTE_REQUIRED_ERROR not in str(err).lower()
-            ):
-                raise
-            return self._retry_ignore_issue_with_legacy_note(
-                url=url,
-                issue_id=issue_id,
-                resolved_reason=resolved_reason,
-                note=note,
-            )
-
-        issue = data_parser.build_update_issue_object(response.json())
-        if post_comment and note and note.strip():
-            self._post_status_comment_safely(issue_id=issue_id, comment=note)
-        return issue
-
-    def _retry_ignore_issue_with_legacy_note(
-        self,
-        url: str,
-        issue_id: str,
-        resolved_reason: str,
-        note: str,
-    ) -> datamodels.Issue:
-        """Retry rejecting an issue with patch.note for tenants requiring it.
-
-        Returns:
-            datamodels.Issue: The rejected issue returned by Wiz.
-
-        """
-        retry_query = query_builder.UpdateIssueMutationBuilder(
-            issue_id=issue_id,
-            patch=query_builder.UpdateIssuePatch(
-                status=constants.STATUS_REJECTED,
-                resolution_reason=resolved_reason,
-                note=note,
-            ),
-        )
-        retry_response: requests.Response = self.session.post(
-            url=url,
-            json=retry_query.build_mutation(),
-        )
-        api_utils.validate_response(response=retry_response)
-        return data_parser.build_update_issue_object(retry_response.json())
-
-    def resolve_issue(
-        self,
-        issue_id: str,
-        resolution_reason: str,
-        resolution_note: str | None = None,
-        *,
-        post_comment: bool = True,
-    ) -> datamodels.Issue:
-        """Resolve an issue.
-
-        Args:
-            issue_id (str): The ID of the issue to resolve.
-            resolution_reason (str): The reason for resolving the issue.
-            resolution_note (str | None): An optional note to add to the resolution.
-            post_comment (bool): Whether to post the note via the Wiz Comments
-                API after updating the issue status. Defaults to True.
-
-        Returns:
-            datamodels.Issue: An Issue object containing the details of the resolved
-            issue.
-
-        """
-        mutation_query: query_builder.UpdateIssueMutationBuilder = query_builder.UpdateIssueMutationBuilder(
-            issue_id=issue_id,
-            patch=query_builder.UpdateIssuePatch(
-                status=constants.STATUS_RESOLVED,
-                resolution_reason=constants.RESOLVE_ISSUE_RESOLUTION_REASONS[resolution_reason],
+                resolution_reason=constants.IGNORE_ISSUE_RESOLUTION_REASONS[resolution_reason],
+                resolution_note=clean_note,
             ),
         )
         url: str = api_utils.get_full_url(
@@ -407,32 +313,50 @@ class WizApiClient(Apiable):
         )
         api_utils.validate_response(response=response)
 
-        issue = data_parser.build_update_issue_object(response.json())
-        if post_comment and resolution_note and resolution_note.strip():
-            self._post_status_comment_safely(issue_id=issue_id, comment=resolution_note)
-        return issue
+        return data_parser.build_update_issue_object(response.json())
 
-    def _post_status_comment_safely(
+    def resolve_issue(
         self,
         issue_id: str,
-        comment: str,
-    ) -> None:
-        """Post a comment after a status update without failing the status change."""
-        try:
-            self.add_comment_to_issue(issue_id=issue_id, comment=comment)
+        resolution_reason: str,
+        resolution_note: str | None = None,
+    ) -> datamodels.Issue:
+        """Resolve an issue.
 
-        except (
-            exceptions.WizManagerError,
-            exceptions.InvalidCredsError,
-            exceptions.IssueNotFoundError,
-            requests.RequestException,
-            KeyError,
-            ValueError,
-        ) as err:
-            self.logger.warn(
-                f"Issue {issue_id} status was updated, but adding the comment "
-                f"failed: {err}"
-            )
+        Args:
+            issue_id (str): The ID of the issue to resolve.
+            resolution_reason (str): The reason for resolving the issue.
+            resolution_note (str | None): An optional note to add to the resolution.
+
+        Returns:
+            datamodels.Issue: An Issue object containing the details of the resolved
+            issue.
+
+        """
+        clean_note: str | None = (
+            resolution_note
+            if resolution_note and resolution_note.strip()
+            else None
+        )
+        mutation_query: query_builder.UpdateIssueMutationBuilder = query_builder.UpdateIssueMutationBuilder(
+            issue_id=issue_id,
+            patch=query_builder.UpdateIssuePatch(
+                status=constants.STATUS_RESOLVED,
+                resolution_reason=constants.RESOLVE_ISSUE_RESOLUTION_REASONS[resolution_reason],
+                resolution_note=clean_note,
+            ),
+        )
+        url: str = api_utils.get_full_url(
+            api_root=self.api_root,
+            url_id="graphql",
+        )
+        response: requests.Response = self.session.post(
+            url=url,
+            json=mutation_query.build_mutation(),
+        )
+        api_utils.validate_response(response=response)
+
+        return data_parser.build_update_issue_object(response.json())
 
     def get_resource_vulnerability_findings(  # ruff:ignore[too-many-parameters]
         self,
