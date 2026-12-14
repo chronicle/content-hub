@@ -170,7 +170,7 @@ def return_domain(email):
     else:
         domain = re.search("@(.*)", email)
 
-    if domain is None:
+    if domain is None or not domain.group(1).strip():
         return None
     return domain.group(1)
 
@@ -339,6 +339,7 @@ def buildResult(header, siemplify):
     :param mail_data:
     :return:
     """
+    header = {name: values for name, values in header.items() if values}
     result = {
         "From": coalesce(header, "from"),
         "To": coalesce(header, "to", "delivered-to"),
