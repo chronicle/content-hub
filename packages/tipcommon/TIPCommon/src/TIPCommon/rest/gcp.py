@@ -129,7 +129,7 @@ def extract_project_id_from_sa_email(service_account_email: str | None) -> str:
     """Extract the project id from the service account email.
 
     Args:
-        service_account_email (str | None): The service account email.
+        service_account_email: The service account email.
 
     Returns:
         str: The project id.

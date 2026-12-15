@@ -58,18 +58,13 @@ def test_extract_project_id_from_sa_email_returns_project_id(
         None,
     ],
 )
-def test_extract_project_id_from_sa_email_invalid_input_raises_not_found(
-    service_account_email: str | None,
-) -> None:
+def test_extract_project_id_from_sa_email_invalid_input_raises_not_found(service_account_email: str | None) -> None:
     with pytest.raises(NotFoundError, match=NOT_FOUND_MESSAGE):
         extract_project_id_from_sa_email(service_account_email)
 
 
 def test_retrieve_project_id_uses_service_account_email() -> None:
-    project_id = retrieve_project_id(
-        user_service_account=None,
-        service_account_email=VALID_SA_EMAIL,
-    )
+    project_id = retrieve_project_id(user_service_account=None, service_account_email=VALID_SA_EMAIL)
 
     assert project_id == VALID_PROJECT_ID
 
@@ -86,7 +81,4 @@ def test_retrieve_project_id_invalid_email_returns_default_project_id() -> None:
 
 def test_retrieve_project_id_invalid_email_without_default_raises_not_found() -> None:
     with pytest.raises(NotFoundError, match=NOT_FOUND_MESSAGE):
-        retrieve_project_id(
-            user_service_account=None,
-            service_account_email="sa@project",
-        )
+        retrieve_project_id(user_service_account=None, service_account_email="sa@project")
