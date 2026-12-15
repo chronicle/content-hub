@@ -262,7 +262,11 @@ class AzureADSession:
             return MockResponse({"value": []}, 200)
 
     def _handle_transitive_member_of_request(
-        self, url: str, path: str, params: dict, headers: dict[str, Any]
+        self,
+        url: str,
+        path: str,
+        params: dict[str, str],
+        headers: dict[str, str],
     ) -> MockResponse:
         """Return a user's transitive group memberships with $filter, $select, $top, and nextLink."""
         if headers.get("ConsistencyLevel") != "eventual":

@@ -14,7 +14,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING
 
 from .constants import (
     GRAPH_GROUP_ODATA_TYPE,
@@ -25,6 +25,9 @@ from .constants import (
 from .datamodels import Group, Host, Manager, User
 from .exceptions import AzureADError
 from .utils import filter_items
+
+if TYPE_CHECKING:
+    from TIPCommon.types import SingleJson
 
 
 class AzureADParser:
@@ -184,7 +187,7 @@ class AzureADParser:
 
     def build_user_groups_membership_list(
         self,
-        raw_data: dict[str, Any],
+        raw_data: SingleJson,
         filter_value: str | None = None,
         filter_logic: str | None = None,
         filter_key: str | None = None,
@@ -201,10 +204,10 @@ class AzureADParser:
                 ``securityEnabled`` set to True.
 
         Returns:
-            list[Group]: Filtered Group objects for the page.
+            Filtered Group objects for the page.
         """
         raw_items = raw_data.get("value") or []
-        groups = []
+        groups: list[Group] = []
         for item in raw_items:
             if not isinstance(item, dict):
                 continue

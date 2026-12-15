@@ -141,11 +141,11 @@ def main():
     status = EXECUTION_STATE_COMPLETED
     output_message = ""
     successful_entities = []
-    not_found_entities = []
-    error_entities = []
-    timed_out_entities = []
+    not_found_entities: list[str] = []
+    error_entities: list[str] = []
+    timed_out_entities: list[str] = []
     no_groups_entities = []
-    skipped_entities = []
+    skipped_entities: list[str] = []
     json_results = {}
     suitable_entities = [
         entity
@@ -263,7 +263,7 @@ def main():
 
             siemplify.LOGGER.info(f"Finished processing entity {username}\n")
 
-        output_messages = []
+        output_messages: list[str] = []
 
         if successful_entities:
             siemplify.result.add_result_json(
@@ -285,7 +285,8 @@ def main():
         if error_entities:
             error_entities_str = "\n".join(error_entities)
             output_messages.append(
-                f"Failed to retrieve groups in {INTEGRATION_DISPLAY_NAME} for the following entities: \n{error_entities_str}"
+                f"Failed to retrieve groups in {INTEGRATION_DISPLAY_NAME} "
+                f"for the following entities: \n{error_entities_str}"
             )
 
         if no_groups_entities:

@@ -18,7 +18,7 @@ import logging
 import time
 from copy import deepcopy
 from dataclasses import dataclass
-from typing import Any, Union
+from typing import TYPE_CHECKING, Union
 from urllib.parse import urljoin
 
 import requests
@@ -50,6 +50,15 @@ from .exceptions import (
     AzurePasswordComplexityError,
 )
 from .utils import sanitize_odata_filter_value
+
+if TYPE_CHECKING:
+    from typing import Protocol
+
+    from TIPCommon.base.interfaces.logger import Logger
+    from TIPCommon.types import SingleJson
+
+    class _WarnLogger(Protocol):
+        def warn(self, msg: str, /) -> None: ...
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -119,8 +128,8 @@ class AzureADManager:
         api_root=DEFAULT_API_ROOT,
         login_api_root=DEFAULT_LOGIN_API_ROOT,
         force_check_connectivity=False,
-        timeout=DEFAULT_REQUEST_TIMEOUT,
-        logger: Any = None,
+        timeout: int | float = DEFAULT_REQUEST_TIMEOUT,
+        logger: Logger | logging.Logger | _WarnLogger | None = None,
     ):
         self.api_root = api_root.rstrip("/") + "/"
         self.login_api_root = login_api_root.rstrip("/") + "/"
@@ -801,16 +810,16 @@ class AzureADManager:
         method=None,
         params=None,
         body=None,
-        headers=None,
+        headers: dict[str, str] | None = None,
         limit=None,
         err_msg=None,
         filter_value=None,
         filter_logic=None,
         filter_key=None,
-        max_pages=None,
-        execution_deadline_unix_time_ms=None,
-        handle_404=False,
-        **parser_kwargs,
+        max_pages: int | None = None,
+        execution_deadline_unix_time_ms: int | None = None,
+        handle_404: bool = False,
+        **parser_kwargs: object,
     ):
         """
         Paginate the results of a job
@@ -845,7 +854,7 @@ class AzureADManager:
 
         response = self.session.request(method, url, **request_kwargs)
         self.validate_response(response, err_msg, handle_404=handle_404)
-        response_json = response.json()
+        response_json: SingleJson = response.json()
         results = getattr(self.parser, parser_method)(
             raw_data=response_json,
             filter_value=filter_value,
@@ -898,7 +907,7 @@ class AzureADManager:
 
             response = self.session.request(method, next_link, **next_kwargs)
             self.validate_response(response, err_msg, handle_404=handle_404)
-            response_json = response.json()
+            response_json: SingleJson = response.json()
             results.extend(
                 getattr(self.parser, parser_method)(
                     raw_data=response_json,
