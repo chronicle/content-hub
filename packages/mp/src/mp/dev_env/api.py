@@ -29,12 +29,14 @@ from mp.dev_env.interfaces import DevEnvClient
 logger: logging.Logger = logging.getLogger(__name__)
 
 
+DEFAULT_TIMEOUT: int = 60
+
 if TYPE_CHECKING:
     from collections.abc import Iterator
     from pathlib import Path
 
 
-class BackendAPI(DevEnvClient):
+class BackendAPI(DevEnvClient):  # ruff:ignore[too-many-public-methods]
     """Handles backend API operations for the dev environment."""
 
     def __init__(
@@ -165,18 +167,23 @@ class BackendAPI(DevEnvClient):
         resp.raise_for_status()
         return resp.json()
 
-    def download_integration(self, integration_name: str) -> bytes:
+    def download_integration(self, integration_name: str, *, is_staging: bool = False) -> bytes:
         """Download an integration package from the SOAR backend.
 
         Args:
             integration_name: The name of the integration to download.
+            is_staging: Download from staging if True.
 
         Returns:
             The integration package as raw ZIP bytes.
 
         """
-        url: str = f"{self.api_root}/api/external/v1/ide/ExportPackage/{integration_name}?format=camel"
-        resp = self.session.get(url)
+        url: str = (
+            f"{self.api_root}/api/external/v1/ide/ExportPackage/{integration_name}?format=camel"
+        )
+        if is_staging:
+            url += "&isStaging=true"
+        resp = self.session.get(url, timeout=DEFAULT_TIMEOUT)
         resp.raise_for_status()
         return resp.content
 
@@ -311,11 +318,11 @@ class BackendAPI(DevEnvClient):
         url: str = f"{self.api_root}/api/1p/external/v1/integrations"
         return self._paginate_1p_get(url, root_response_key="integrations")
 
-    def list_integration_instances(self, integration_id: str = "$all") -> list[dict[str, Any]]:
+    def list_integration_instances(self, integration_id: str = "-") -> list[dict[str, Any]]:
         """List integration instances for a given integration identifier or all integrations.
 
         Args:
-            integration_id: The integration identifier, defaults to '$all'.
+            integration_id: The integration identifier, defaults to '-'.
 
         Returns:
             The list of integration instances.
@@ -337,7 +344,7 @@ class BackendAPI(DevEnvClient):
         upload_url: str = f"{self.api_root}/api/external/v1/playbooks/ImportDefinitions?format=camel"
         data = base64.b64encode(zip_path.read_bytes()).decode()
         upload_payload = {"blob": data, "fileName": zip_path.name}
-        resp = self.session.post(upload_url, json=upload_payload)
+        resp = self.session.post(upload_url, json=upload_payload, timeout=DEFAULT_TIMEOUT)
         resp.raise_for_status()
         return resp.json()
 
@@ -349,14 +356,11 @@ class BackendAPI(DevEnvClient):
 
         """
         url: str = f"{self.api_root}/api/external/v1/playbooks/GetWorkflowMenuCardsWithEnvFilter?format=camel"
-        resp = self.session.post(url, json=[1, 0])
+        resp = self.session.post(url, json=[1, 0], timeout=DEFAULT_TIMEOUT)
         resp.raise_for_status()
         return resp.json()
 
-    def download_playbook(
-        self,
-        playbook_identifier: str,
-    ) -> dict[str, Any]:
+    def download_playbook(self, playbook_identifier: str) -> dict[str, Any]:
         """Download a playbook from the SOAR platform.
 
         Args:
@@ -369,9 +373,110 @@ class BackendAPI(DevEnvClient):
         url: str = f"{self.api_root}/api/external/v1/playbooks/ExportDefinitions?format=camel"
         payload = {"identifiers": [playbook_identifier]}
 
-        resp = self.session.post(url, json=payload)
+        resp = self.session.post(url, json=payload, timeout=DEFAULT_TIMEOUT)
         resp.raise_for_status()
         return resp.json()
+
+    def list_playbook_categories(self) -> list[dict[str, Any]]:
+        """List all playbook categories (folders) from the SOAR platform.
+
+        Returns:
+            list[dict[str, Any]]: Playbook category objects.
+
+        """
+        url: str = f"{self.api_root}/api/external/v1/playbooks/GetWorkflowCategories?format=camel"
+        resp = self.session.get(url, timeout=DEFAULT_TIMEOUT)
+        resp.raise_for_status()
+        return resp.json()
+
+    def create_playbook_category(self, name: str) -> dict[str, Any]:
+        """Create a new playbook category (folder) on the SOAR platform.
+
+        Args:
+            name: The category display name.
+
+        Returns:
+            dict[str, Any]: The created category metadata.
+
+        """
+        url: str = (
+            f"{self.api_root}/api/external/v1/playbooks/AddOrUpdatePlaybookCategory?format=camel"
+        )
+        payload: dict[str, Any] = {
+            "id": 0,
+            "name": name,
+            "categoryState": 0,
+            "isDefaultCategory": False,
+            "type": 1,
+        }
+        resp = self.session.post(url, json=payload, timeout=DEFAULT_TIMEOUT)
+        resp.raise_for_status()
+        return resp.json()
+
+    def move_playbooks_to_category(self, category_id: int, identifiers: list[str]) -> None:
+        """Move playbooks to a specific category ID on the SOAR platform.
+
+        Args:
+            category_id: Target category numeric ID.
+            identifiers: Playbook identifiers to move.
+
+        """
+        if not identifiers:
+            return
+        url: str = (
+            f"{self.api_root}/api/external/v1/playbooks/MoveDefinitionsToCategory?format=camel"
+        )
+        payload: dict[str, Any] = {"category": category_id, "identifiers": identifiers}
+        resp = self.session.post(url, json=payload, timeout=DEFAULT_TIMEOUT)
+        resp.raise_for_status()
+
+    def get_playbook_full_info(self, playbook_identifier: str) -> dict[str, Any]:
+        """Fetch full workflow definition details by identifier.
+
+        Args:
+            playbook_identifier: Playbook or block UUID.
+
+        Returns:
+            dict[str, Any]: Full workflow definition object.
+
+        """
+        url: str = (
+            f"{self.api_root}/api/external/v1/playbooks/"
+            f"GetWorkflowFullInfoByIdentifier/{playbook_identifier}?format=camel"
+        )
+        resp = self.session.get(url, timeout=DEFAULT_TIMEOUT)
+        resp.raise_for_status()
+        return resp.json()
+
+    def save_playbook_definition(self, workflow_definition: dict[str, Any]) -> dict[str, Any]:
+        """Save or update a workflow definition in place.
+
+        Args:
+            workflow_definition: Full workflow definition object.
+
+        Returns:
+            dict[str, Any]: Saved workflow definition object.
+
+        """
+        url: str = (
+            f"{self.api_root}/api/external/v1/playbooks/SaveWorkflowDefinitions?format=camel"
+        )
+        resp = self.session.post(url, json=workflow_definition, timeout=DEFAULT_TIMEOUT)
+        resp.raise_for_status()
+        return resp.json()
+
+    def delete_playbooks(self, identifiers: list[str]) -> None:
+        """Delete one or more playbooks or blocks by identifier.
+
+        Args:
+            identifiers: Playbook or block UUIDs to delete.
+
+        """
+        if not identifiers:
+            return
+        url: str = f"{self.api_root}/api/external/v1/playbooks/DeleteWorkflows?format=camel"
+        resp = self.session.post(url, json={"identifiers": identifiers}, timeout=DEFAULT_TIMEOUT)
+        resp.raise_for_status()
 
     def list_views(self) -> list[dict[str, Any]]:
         """Get all installed view templates (cards) from the SOAR platform.
