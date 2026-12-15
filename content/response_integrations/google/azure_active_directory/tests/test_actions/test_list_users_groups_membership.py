@@ -720,14 +720,14 @@ class TestListUsersGroupsMembership:
         mock_siemplify: MagicMock,
         action_params: dict[str, Any],
     ) -> None:
-        """Test HTTP timeout on second user reports both first user's groups and timeout."""
+        """Test per-user HTTP timeout with another succeeding user completes with partial success."""
         product.add_group(GROUP_ID_1, _GROUP_1)
         product.add_user_group_membership(USER_EMAIL, [GROUP_ID_1])
         mock_siemplify.target_entities = [
-            MockSiemplifyEntity(identifier=USER_EMAIL, entity_type=EntityTypes.USER),
             MockSiemplifyEntity(
                 identifier=SECOND_USER_EMAIL, entity_type=EntityTypes.USER
             ),
+            MockSiemplifyEntity(identifier=USER_EMAIL, entity_type=EntityTypes.USER),
         ]
 
         def _request_side_effect(method: str, url: str, **kwargs: Any) -> MockResponse:
@@ -740,7 +740,7 @@ class TestListUsersGroupsMembership:
 
         main()
 
-        assert action_output.status == EXECUTION_STATE_TIMEDOUT
+        assert action_output.status == EXECUTION_STATE_COMPLETED
         assert action_output.result_value is True
         assert "Successfully found groups" in action_output.output_message
         assert USER_EMAIL in action_output.output_message
@@ -748,6 +748,7 @@ class TestListUsersGroupsMembership:
         assert SECOND_USER_EMAIL in action_output.output_message
         assert "were not found" not in action_output.output_message
         assert len(json_results.json_results) == 1
+        assert json_results.json_results[0]["Entity"] == USER_EMAIL
 
     def test_list_groups_graph_500_reports_failure_not_not_found(
         self,

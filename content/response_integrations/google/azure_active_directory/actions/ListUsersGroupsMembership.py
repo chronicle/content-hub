@@ -249,7 +249,6 @@ def main():
                 siemplify.LOGGER.error(
                     f"Request timed out while processing entity {username}: {e}"
                 )
-                status = EXECUTION_STATE_TIMEDOUT
                 timed_out_entities.append(username)
             except AzureADPaginationError as e:
                 siemplify.LOGGER.error(
@@ -299,7 +298,7 @@ def main():
         if timed_out_entities:
             timed_out_entities_str = "\n".join(timed_out_entities)
             output_messages.append(
-                f"Action execution timed out while retrieving groups for the following entities: \n{timed_out_entities_str}"
+                f"Timed out while retrieving groups for the following entities: \n{timed_out_entities_str}"
             )
 
         if skipped_entities:
@@ -311,7 +310,9 @@ def main():
         if not successful_entities:
             result_value = False
             if status != EXECUTION_STATE_TIMEDOUT:
-                if error_entities:
+                if timed_out_entities:
+                    status = EXECUTION_STATE_TIMEDOUT
+                elif error_entities:
                     status = EXECUTION_STATE_FAILED
                 else:
                     output_messages = [
