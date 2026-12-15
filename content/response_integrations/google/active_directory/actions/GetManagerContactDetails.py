@@ -21,7 +21,7 @@ from soar_sdk.SiemplifyUtils import (
 )
 from soar_sdk.SiemplifyDataModel import EntityTypes
 from soar_sdk.SiemplifyAction import SiemplifyAction
-from TIPCommon import extract_configuration_param
+from TIPCommon import extract_configuration_param, extract_action_param
 from soar_sdk.ScriptResult import (
     EXECUTION_STATE_COMPLETED,
     EXECUTION_STATE_FAILED,
@@ -101,6 +101,19 @@ def main():
         param_name="CA Certificate File - parsed into Base64 String",
     )
 
+    attribute_names_to_return_str = extract_action_param(
+        siemplify,
+        param_name="Specific Attribute Names To Return",
+        is_mandatory=False,
+        print_value=True,
+    )
+    # Empty parameter means no filtering: the JSON result contains all attributes.
+    attribute_names_to_return = [
+        attribute_name.strip()
+        for attribute_name in (attribute_names_to_return_str or "").split(",")
+        if attribute_name.strip()
+    ]
+
     siemplify.LOGGER.info("----------------- Main - Started -----------------")
     try:
         manager = ActiveDirectoryManager(
@@ -145,7 +158,14 @@ def main():
                         successful_entities_without_manager.append(entity)
 
                         continue
-                    json_results[entity.identifier] = entry_report.to_json()
+                    json_entity_result = entry_report.to_json()
+                    if attribute_names_to_return:
+                        json_entity_result = {
+                            key: value
+                            for key, value in json_entity_result.items()
+                            if key in attribute_names_to_return
+                        }
+                    json_results[entity.identifier] = json_entity_result
                     entity.additional_properties["AD_Manager_Name"] = entry_report.name
                     entity.additional_properties["AD_Manager_phone"] = (
                         entry_report.telephone_num
