@@ -32,6 +32,7 @@ SUPPORTED_ENTITY_TYPES: list[str] = [EntityTypes.URL, EntityTypes.HOSTNAME, Enti
 
 @dataclass(slots=True)
 class _ProfileOutcome:
+    domain_entity_map: dict[str, list[DomainEntityInfo]] = field(default_factory=dict)
     json_results: list[SingleJson] = field(default_factory=list)
     csv_rows: list[SingleJson] = field(default_factory=list)
     success_entities: list[DomainEntityInfo] = field(default_factory=list)
@@ -107,6 +108,53 @@ def _build_domain_profile(
     }
 
 
+def _extract_unique_domains(siemplify: SiemplifyAction) -> dict[str, list[DomainEntityInfo]]:
+    result: dict[str, list[DomainEntityInfo]] = {}
+    for entity in siemplify.target_entities:
+        if entity.entity_type not in SUPPORTED_ENTITY_TYPES:
+            continue
+        if domain := extract_domain_from_string(entity.identifier):
+            result.setdefault(domain, []).append(entity)
+    return result
+
+
+def _profile_domains(
+    siemplify: SiemplifyAction,
+    dt_manager: DomainToolsManager,
+    outcome: _ProfileOutcome,
+) -> bool:
+    """Call Iris Investigate and populate outcome. Returns False if the API call fails."""
+    try:
+        iris_models = dt_manager.investigate_domains(domains=list(outcome.domain_entity_map.keys()))
+    except Exception as api_err:
+        siemplify.LOGGER.error(f"Failed to retrieve domain profiles: {api_err}")
+        return False
+
+    iris_model_map = {m.domain: m for m in iris_models}
+    outcome.missing_domains = [d for d in outcome.domain_entity_map if d not in iris_model_map]
+
+    for domain, entities in outcome.domain_entity_map.items():
+        iris_model = iris_model_map.get(domain)
+        if not iris_model:
+            continue
+        siemplify.LOGGER.info(f"Building profile for: {domain}")
+        try:
+            domain_age_days = parse_domain_age_days(iris_model.registration.create_date)
+            risk_category = classify_domain_risk(iris_model.analytics.overall_risk_score, domain_age_days)
+            profile = _build_domain_profile(iris_model, domain_age_days, risk_category)
+            outcome.csv_rows.append(iris_model.to_table_data())
+            for entity in entities:
+                outcome.json_results.append({"Entity": entity.identifier, "EntityResult": profile})
+                entity.is_enriched = True
+                outcome.success_entities.append(entity)
+        except Exception as e:
+            outcome.failed_entities.extend(entities)
+            siemplify.LOGGER.error(f"Failed to build profile for {domain}. Reason: {str(e)}")
+            siemplify.LOGGER.exception(e)
+
+    return True
+
+
 def _write_results(siemplify: SiemplifyAction, outcome: _ProfileOutcome) -> None:
     siemplify.update_entities(outcome.success_entities)
     if outcome.missing_domains:
@@ -140,22 +188,14 @@ def main() -> None:
     output_message: str = ""
     result_value: bool = True
 
-    domain_entity_map: dict[str, list[DomainEntityInfo]] = {}
-    for entity in siemplify.target_entities:
-        if entity.entity_type not in SUPPORTED_ENTITY_TYPES:
-            continue
-        if domain := extract_domain_from_string(entity.identifier):
-            domain_entity_map.setdefault(domain, []).append(entity)
-
-    if not domain_entity_map:
-        output_message = "No domain profiles could be built."
-        result_value = False
-        siemplify.end(output_message, result_value, status)
-        return
-
-    outcome = _ProfileOutcome()
-
     try:
+        outcome = _ProfileOutcome(domain_entity_map=_extract_unique_domains(siemplify))
+        if not outcome.domain_entity_map:
+            output_message = "No domain profiles could be built."
+            result_value = False
+            siemplify.end(output_message, result_value, status)
+            return
+
         dt_manager = DomainToolsManager(
             username=username,
             api_key=api_key,
@@ -163,36 +203,11 @@ def main() -> None:
             siemplify_logger=siemplify.LOGGER,
         )
 
-        try:
-            iris_models = dt_manager.investigate_domains(domains=list(domain_entity_map.keys()))
-        except Exception as api_err:
-            siemplify.LOGGER.error(f"Failed to retrieve domain profiles: {api_err}")
+        if not _profile_domains(siemplify, dt_manager, outcome):
             output_message = "No domain profiles could be built."
             result_value = False
             siemplify.end(output_message, result_value, status)
             return
-
-        iris_model_map = {m.domain: m for m in iris_models}
-        outcome.missing_domains = [d for d in domain_entity_map if d not in iris_model_map]
-
-        for domain, entities in domain_entity_map.items():
-            iris_model = iris_model_map.get(domain)
-            if not iris_model:
-                continue
-            siemplify.LOGGER.info(f"Building profile for: {domain}")
-            try:
-                domain_age_days = parse_domain_age_days(iris_model.registration.create_date)
-                risk_category = classify_domain_risk(iris_model.analytics.overall_risk_score, domain_age_days)
-                profile = _build_domain_profile(iris_model, domain_age_days, risk_category)
-                outcome.csv_rows.append(iris_model.to_table_data())
-                for entity in entities:
-                    outcome.json_results.append({"Entity": entity.identifier, "EntityResult": profile})
-                    entity.is_enriched = True
-                    outcome.success_entities.append(entity)
-            except Exception as e:
-                outcome.failed_entities.extend(entities)
-                siemplify.LOGGER.error(f"Failed to build profile for {domain}. Reason: {str(e)}")
-                siemplify.LOGGER.exception(e)
 
         if outcome.success_entities:
             _write_results(siemplify, outcome)
