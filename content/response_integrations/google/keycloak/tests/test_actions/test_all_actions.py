@@ -108,6 +108,23 @@ class TestGetUserMetadata:
         assert props["Keycloak_username"] == "alice"
         assert props["Keycloak_attr_department"] == "Security"
 
+    @set_metadata(
+        integration_config_file_path=CONFIG_PATH,
+        parameters={"User Identifiers": "alice", "Enrich Entities": "false"},
+    )
+    def test_get_user_metadata_fails_on_forbidden_api_error(
+        self,
+        keycloak_product: KeycloakProduct,
+        action_output: MockActionOutput,
+    ) -> None:
+        keycloak_product.fail_api_status = 403
+
+        get_user_metadata.main()
+
+        assert action_output.results.execution_state == ExecutionState.FAILED
+        assert action_output.results.result_value is False
+        assert 'Error executing action "Get User Metadata". Reason:' in action_output.results.output_message
+
 
 @pytest.mark.usefixtures("script_session")
 class TestGetGroupMembership:
@@ -122,6 +139,16 @@ class TestGetGroupMembership:
         assert action_output.results.result_value is True
         assert action_output.results.json_output is not None
         assert len(action_output.results.json_output.json_result[0]["EntityResult"]) == 2
+
+    @set_metadata(
+        integration_config_file_path=CONFIG_PATH,
+        parameters={"User Identifiers": "alice", "Max Groups To Return": "0"},
+    )
+    def test_get_group_membership_invalid_limit_fails(self, action_output: MockActionOutput) -> None:
+        get_group_membership.main()
+
+        assert action_output.results.execution_state == ExecutionState.FAILED
+        assert action_output.results.result_value is False
 
 
 @pytest.mark.usefixtures("script_session")
@@ -140,6 +167,17 @@ class TestGetUserRoles:
         assert result["realm_mappings"][0]["name"] == "offline_access"
         assert result["client_mappings"][0]["client"] == "realm-management"
 
+    @set_metadata(
+        integration_config_file_path=CONFIG_PATH,
+        parameters={"User Identifiers": "missing_user"},
+    )
+    def test_get_user_roles_missing_user_returns_false(self, action_output: MockActionOutput) -> None:
+        get_user_roles.main()
+
+        assert action_output.results.execution_state == ExecutionState.COMPLETED
+        assert action_output.results.result_value is False
+        assert "missing_user" in action_output.results.output_message
+
 
 @pytest.mark.usefixtures("script_session")
 class TestListUserSessions:
@@ -156,6 +194,16 @@ class TestListUserSessions:
         sessions = action_output.results.json_output.json_result[0]["EntityResult"]
         assert len(sessions) == 1
         assert isinstance(sessions[0]["clients"], list)
+
+    @set_metadata(
+        integration_config_file_path=CONFIG_PATH,
+        parameters={"User Identifiers": "alice", "Max Sessions To Return": "0"},
+    )
+    def test_list_user_sessions_invalid_limit_fails(self, action_output: MockActionOutput) -> None:
+        list_user_sessions.main()
+
+        assert action_output.results.execution_state == ExecutionState.FAILED
+        assert action_output.results.result_value is False
 
 
 @pytest.mark.usefixtures("script_session")
@@ -240,6 +288,17 @@ class TestAccountStateActions:
         assert action_output.results.result_value is True
         assert keycloak_product.users_by_realm["corp"]["u-bob"]["enabled"] is True
 
+    @set_metadata(
+        integration_config_file_path=CONFIG_PATH,
+        parameters={"User Identifiers": "missing_user"},
+    )
+    def test_enable_user_account_missing_user_returns_false(self, action_output: MockActionOutput) -> None:
+        enable_user_account.main()
+
+        assert action_output.results.execution_state == ExecutionState.COMPLETED
+        assert action_output.results.result_value is False
+        assert "missing_user" in action_output.results.output_message
+
 
 @pytest.mark.usefixtures("script_session")
 class TestRevokeUserSessions:
@@ -257,6 +316,17 @@ class TestRevokeUserSessions:
         assert action_output.results.execution_state == ExecutionState.COMPLETED
         assert action_output.results.result_value is True
         assert keycloak_product.logged_out_users == [("corp", "u-alice")]
+
+    @set_metadata(
+        integration_config_file_path=CONFIG_PATH,
+        parameters={"User Identifiers": "missing_user"},
+    )
+    def test_revoke_user_sessions_missing_user_returns_false(self, action_output: MockActionOutput) -> None:
+        revoke_user_sessions.main()
+
+        assert action_output.results.execution_state == ExecutionState.COMPLETED
+        assert action_output.results.result_value is False
+        assert "missing_user" in action_output.results.output_message
 
 
 @pytest.mark.usefixtures("script_session")

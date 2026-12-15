@@ -25,6 +25,7 @@ from soar_sdk.SiemplifyUtils import (
     convert_dict_to_json_result_dict,
     output_handler,
 )
+from TIPCommon.extraction import extract_action_param
 
 from ..core.constants import ACTION_LIST_USER_SESSIONS, DEFAULT_MAX_RESULTS, INTEGRATION_NAME
 from ..core.exceptions import (
@@ -89,21 +90,24 @@ def _execute(siemplify: SiemplifyAction) -> tuple[str, bool]:
         KeycloakValidationError: If configuration or action parameters are invalid.
 
     """
-    raw_user_identifiers = siemplify.extract_action_param(
+    raw_user_identifiers = extract_action_param(
+        siemplify,
         param_name="User Identifiers",
         default_value="",
         input_type=str,
         is_mandatory=False,
         print_value=True,
     )
-    realm = siemplify.extract_action_param(
+    realm = extract_action_param(
+        siemplify,
         param_name="Realm Name",
         default_value="",
         input_type=str,
         is_mandatory=False,
         print_value=True,
     )
-    raw_max_sessions = siemplify.extract_action_param(
+    raw_max_sessions = extract_action_param(
+        siemplify,
         param_name="Max Sessions To Return",
         default_value=str(DEFAULT_MAX_RESULTS),
         input_type=str,

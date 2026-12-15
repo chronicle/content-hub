@@ -26,6 +26,7 @@ from soar_sdk.SiemplifyUtils import (
     convert_dict_to_json_result_dict,
     output_handler,
 )
+from TIPCommon.extraction import extract_action_param
 
 from ..core.constants import (
     ACTION_GET_USER_EVENTS,
@@ -69,7 +70,8 @@ def _extract_params(siemplify: SiemplifyAction) -> _ActionParams:
 
     """
     raw_user_identifiers = str(
-        siemplify.extract_action_param(
+        extract_action_param(
+            siemplify,
             param_name="User Identifiers",
             default_value="",
             input_type=str,
@@ -79,7 +81,8 @@ def _extract_params(siemplify: SiemplifyAction) -> _ActionParams:
         or ""
     )
     realm = str(
-        siemplify.extract_action_param(
+        extract_action_param(
+            siemplify,
             param_name="Realm Name",
             default_value="",
             input_type=str,
@@ -89,7 +92,8 @@ def _extract_params(siemplify: SiemplifyAction) -> _ActionParams:
         or ""
     )
     raw_event_types = str(
-        siemplify.extract_action_param(
+        extract_action_param(
+            siemplify,
             param_name="Event Types",
             default_value="",
             input_type=str,
@@ -99,7 +103,8 @@ def _extract_params(siemplify: SiemplifyAction) -> _ActionParams:
         or ""
     )
     time_frame = str(
-        siemplify.extract_action_param(
+        extract_action_param(
+            siemplify,
             param_name="Time Frame",
             default_value=TIME_FRAME_DEFAULT,
             input_type=str,
@@ -109,7 +114,8 @@ def _extract_params(siemplify: SiemplifyAction) -> _ActionParams:
         or TIME_FRAME_DEFAULT
     )
     raw_start_time = str(
-        siemplify.extract_action_param(
+        extract_action_param(
+            siemplify,
             param_name="Start Time",
             default_value="",
             input_type=str,
@@ -119,7 +125,8 @@ def _extract_params(siemplify: SiemplifyAction) -> _ActionParams:
         or ""
     )
     raw_end_time = str(
-        siemplify.extract_action_param(
+        extract_action_param(
+            siemplify,
             param_name="End Time",
             default_value="",
             input_type=str,
@@ -128,7 +135,8 @@ def _extract_params(siemplify: SiemplifyAction) -> _ActionParams:
         )
         or ""
     )
-    raw_max_events = siemplify.extract_action_param(
+    raw_max_events = extract_action_param(
+        siemplify,
         param_name="Max Events To Return",
         default_value=str(DEFAULT_MAX_RESULTS),
         input_type=str,

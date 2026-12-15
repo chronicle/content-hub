@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlparse
 
 import requests
+from TIPCommon.extraction import extract_configuration_param
 
 from .constants import (
     CONFIG_API_ROOT,
@@ -962,7 +963,8 @@ def create_manager(siemplify: SiemplifyAction) -> KeycloakManager:
 
     """
     api_root = str(
-        siemplify.extract_configuration_param(
+        extract_configuration_param(
+            siemplify,
             provider_name=INTEGRATION_NAME,
             param_name=CONFIG_API_ROOT,
             input_type=str,
@@ -972,7 +974,8 @@ def create_manager(siemplify: SiemplifyAction) -> KeycloakManager:
         or ""
     )
     realm = str(
-        siemplify.extract_configuration_param(
+        extract_configuration_param(
+            siemplify,
             provider_name=INTEGRATION_NAME,
             param_name=CONFIG_REALM,
             input_type=str,
@@ -982,7 +985,8 @@ def create_manager(siemplify: SiemplifyAction) -> KeycloakManager:
         or ""
     )
     auth_realm = str(
-        siemplify.extract_configuration_param(
+        extract_configuration_param(
+            siemplify,
             provider_name=INTEGRATION_NAME,
             param_name=CONFIG_AUTH_REALM,
             default_value="",
@@ -993,7 +997,8 @@ def create_manager(siemplify: SiemplifyAction) -> KeycloakManager:
         or ""
     )
     client_id = str(
-        siemplify.extract_configuration_param(
+        extract_configuration_param(
+            siemplify,
             provider_name=INTEGRATION_NAME,
             param_name=CONFIG_CLIENT_ID,
             input_type=str,
@@ -1003,17 +1008,20 @@ def create_manager(siemplify: SiemplifyAction) -> KeycloakManager:
         or ""
     )
     client_secret = str(
-        siemplify.extract_configuration_param(
+        extract_configuration_param(
+            siemplify,
             provider_name=INTEGRATION_NAME,
             param_name=CONFIG_CLIENT_SECRET,
             input_type=str,
             is_mandatory=True,
             print_value=False,
+            remove_whitespaces=False,
         )
         or ""
     )
     verify_ssl = bool(
-        siemplify.extract_configuration_param(
+        extract_configuration_param(
+            siemplify,
             provider_name=INTEGRATION_NAME,
             param_name=CONFIG_VERIFY_SSL,
             default_value=True,

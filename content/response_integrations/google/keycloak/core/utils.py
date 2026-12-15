@@ -481,7 +481,7 @@ def build_role_table_rows(
 
     """
     rows: list[dict[str, str]] = []
-    for role in normalized_mappings.get("realm_mappings", []):
+    for role in normalized_mappings.get("realm_mappings") or []:
         if not isinstance(role, dict):
             continue
         rows.append({
@@ -493,11 +493,11 @@ def build_role_table_rows(
             "Description": stringify_value(role.get("description")),
         })
 
-    for mapping in normalized_mappings.get("client_mappings", []):
+    for mapping in normalized_mappings.get("client_mappings") or []:
         if not isinstance(mapping, dict):
             continue
         client_name = stringify_value(mapping.get("client"))
-        for role in mapping.get("mappings", []):
+        for role in mapping.get("mappings") or []:
             if not isinstance(role, dict):
                 continue
             rows.append({

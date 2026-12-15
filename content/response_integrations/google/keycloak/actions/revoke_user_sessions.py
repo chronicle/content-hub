@@ -19,6 +19,7 @@ from __future__ import annotations
 from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
 from soar_sdk.SiemplifyAction import SiemplifyAction
 from soar_sdk.SiemplifyUtils import convert_dict_to_json_result_dict, output_handler
+from TIPCommon.extraction import extract_action_param
 
 from ..core.constants import ACTION_REVOKE_USER_SESSIONS, INTEGRATION_NAME
 from ..core.exceptions import (
@@ -76,14 +77,16 @@ def _execute(siemplify: SiemplifyAction) -> tuple[str, bool]:
         KeycloakValidationError: If configuration or action parameters are invalid.
 
     """
-    raw_user_identifiers = siemplify.extract_action_param(
+    raw_user_identifiers = extract_action_param(
+        siemplify,
         param_name="User Identifiers",
         default_value="",
         input_type=str,
         is_mandatory=False,
         print_value=True,
     )
-    realm = siemplify.extract_action_param(
+    realm = extract_action_param(
+        siemplify,
         param_name="Realm Name",
         default_value="",
         input_type=str,

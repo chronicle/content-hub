@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
 from soar_sdk.SiemplifyAction import SiemplifyAction
 from soar_sdk.SiemplifyUtils import convert_dict_to_json_result_dict, output_handler
+from TIPCommon.extraction import extract_action_param
 
 from ..core.constants import ACTION_EXECUTE_USER_ACTIONS_EMAIL, INTEGRATION_NAME
 from ..core.exceptions import (
@@ -65,7 +66,8 @@ def _extract_params(siemplify: SiemplifyAction) -> _ActionParams:
 
     """
     raw_actions = str(
-        siemplify.extract_action_param(
+        extract_action_param(
+            siemplify,
             param_name="Required Actions",
             default_value="UPDATE_PASSWORD",
             input_type=str,
@@ -75,7 +77,8 @@ def _extract_params(siemplify: SiemplifyAction) -> _ActionParams:
         or ""
     )
     raw_user_identifiers = str(
-        siemplify.extract_action_param(
+        extract_action_param(
+            siemplify,
             param_name="User Identifiers",
             default_value="",
             input_type=str,
@@ -84,7 +87,8 @@ def _extract_params(siemplify: SiemplifyAction) -> _ActionParams:
         )
         or ""
     )
-    raw_lifespan = siemplify.extract_action_param(
+    raw_lifespan = extract_action_param(
+        siemplify,
         param_name="Lifespan Seconds",
         default_value="",
         input_type=str,
@@ -92,7 +96,8 @@ def _extract_params(siemplify: SiemplifyAction) -> _ActionParams:
         print_value=True,
     )
     client_id = str(
-        siemplify.extract_action_param(
+        extract_action_param(
+            siemplify,
             param_name="Client ID",
             default_value="",
             input_type=str,
@@ -102,7 +107,8 @@ def _extract_params(siemplify: SiemplifyAction) -> _ActionParams:
         or ""
     )
     redirect_uri = str(
-        siemplify.extract_action_param(
+        extract_action_param(
+            siemplify,
             param_name="Redirect URI",
             default_value="",
             input_type=str,
@@ -112,7 +118,8 @@ def _extract_params(siemplify: SiemplifyAction) -> _ActionParams:
         or ""
     )
     realm = str(
-        siemplify.extract_action_param(
+        extract_action_param(
+            siemplify,
             param_name="Realm Name",
             default_value="",
             input_type=str,

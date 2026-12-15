@@ -63,3 +63,23 @@ class TestPing:
         assert action_output.results.execution_state == ExecutionState.FAILED
         assert action_output.results.result_value is False
         assert "Failed to connect to the Keycloak server!" in action_output.results.output_message
+
+    @set_metadata(
+        integration_config={
+            "API Root": "https://keycloak.example.com",
+            "Realm": "corp",
+            "Auth Realm": "master",
+            "Client ID": "secops-sa",
+            "Client Secret": "test-client-secret",
+            "Verify SSL": "False",
+        },
+    )
+    def test_ping_respects_verify_ssl_false(
+        self,
+        script_session: KeycloakSession,
+        action_output: MockActionOutput,
+    ) -> None:
+        ping.main()
+
+        assert action_output.results.execution_state == ExecutionState.COMPLETED
+        assert script_session.verify is False
