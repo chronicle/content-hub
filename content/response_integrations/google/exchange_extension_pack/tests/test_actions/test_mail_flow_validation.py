@@ -200,10 +200,7 @@ def test_add_senders_rejects_redos_user_entity_quickly(
 ) -> None:
     """Verifies AddSenders rejects a ReDoS payload supplied via User entity in linear time."""
     mock_siemplify.target_entities = [
-        MockSiemplifyEntity(
-            identifier=_REDOS_EMAIL_PAYLOAD,
-            entity_type=EntityTypes.USER,
-        )
+        MockSiemplifyEntity(identifier=_REDOS_EMAIL_PAYLOAD, entity_type=EntityTypes.USER)
     ]
     action_params.update({
         "Email Addresses": "",
@@ -263,10 +260,7 @@ def test_remove_senders_rejects_redos_user_entity_quickly(
 ) -> None:
     """Verifies RemoveSenders rejects a ReDoS payload supplied via User entity."""
     mock_siemplify.target_entities = [
-        MockSiemplifyEntity(
-            identifier=_REDOS_EMAIL_PAYLOAD,
-            entity_type=EntityTypes.USER,
-        )
+        MockSiemplifyEntity(identifier=_REDOS_EMAIL_PAYLOAD, entity_type=EntityTypes.USER)
     ]
     action_params.update({
         "Email Addresses": "",

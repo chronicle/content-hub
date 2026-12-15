@@ -110,7 +110,7 @@ def test_validate_domain_rejects_invalid_inputs(domain: str) -> None:
 
 
 def test_validate_email_address_prevents_redos_backtracking() -> None:
-    """Verifies ``EMAIL_REGEX`` runs in linear time (<10ms) on ReDoS payloads (b/590791535)."""
+    """Verifies ``EMAIL_REGEX`` runs in linear time (<10ms) on ReDoS payloads."""
     adversarial_email = "+@" + "-." * 500 + "!"
 
     start = time.perf_counter()
@@ -124,7 +124,7 @@ def test_validate_email_address_prevents_redos_backtracking() -> None:
 
 
 def test_validate_domain_prevents_redos_backtracking() -> None:
-    """Verifies ``DOMAIN_REGEX`` runs in linear time (<10ms) on ReDoS payloads (b/590791535)."""
+    """Verifies ``DOMAIN_REGEX`` runs in linear time (<10ms) on ReDoS payloads."""
     adversarial_domain = "-." * 500 + "!"
 
     start = time.perf_counter()

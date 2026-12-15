@@ -182,17 +182,11 @@ def integration_config() -> dict[str, ParamValue]:
 
 
 @pytest.fixture
-def powershell_boundary(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: pathlib.Path,
-) -> MockPowerShellBoundary:
+def powershell_boundary(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> MockPowerShellBoundary:
     """Patches the external PowerShell ``subprocess.Popen`` boundary and isolates CWD."""
     monkeypatch.chdir(tmp_path)
     boundary = MockPowerShellBoundary(workdir=tmp_path)
-    monkeypatch.setattr(
-        "exchange_extension_pack.core.ExchangeExtensionPackManager.subprocess.Popen",
-        boundary.popen,
-    )
+    monkeypatch.setattr("exchange_extension_pack.core.ExchangeExtensionPackManager.subprocess.Popen", boundary.popen)
     return boundary
 
 
@@ -232,13 +226,7 @@ def mock_siemplify(
     for action_name in _MAIL_FLOW_ACTIONS:
         action_module = f"{_ACTION_MODULE_PREFIX}.{action_name}"
         monkeypatch.setattr(f"{action_module}.SiemplifyAction", lambda: mock_api)
-        monkeypatch.setattr(
-            f"{action_module}.extract_action_param",
-            mock_extract_action_param,
-        )
-        monkeypatch.setattr(
-            f"{action_module}.extract_configuration_param",
-            mock_extract_config_param,
-        )
+        monkeypatch.setattr(f"{action_module}.extract_action_param", mock_extract_action_param)
+        monkeypatch.setattr(f"{action_module}.extract_configuration_param", mock_extract_config_param)
 
     return mock_api
