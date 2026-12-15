@@ -40,8 +40,10 @@ class TestBulkEnrichDomains:
 
     @set_metadata(integration_config_file_path=CONFIG_PATH, entities=[DOMAIN_ENTITY])
     def test_bulk_enrich_from_entities(
-        self, action_output: MockActionOutput, dt_manager: MockDomainToolsManager
-    ):
+        self,
+        action_output: MockActionOutput,
+        dt_manager: MockDomainToolsManager,
+    ) -> None:
         dt_manager.set_enrich_domains_response(BULK_RESULTS)
 
         BulkEnrichDomains.main()
@@ -57,8 +59,10 @@ class TestBulkEnrichDomains:
         entities=[],
     )
     def test_bulk_enrich_from_param(
-        self, action_output: MockActionOutput, dt_manager: MockDomainToolsManager
-    ):
+        self,
+        action_output: MockActionOutput,
+        dt_manager: MockDomainToolsManager,
+    ) -> None:
         dt_manager.set_enrich_domains_response(BULK_RESULTS)
 
         BulkEnrichDomains.main()
@@ -68,8 +72,10 @@ class TestBulkEnrichDomains:
 
     @set_metadata(integration_config_file_path=CONFIG_PATH, entities=[])
     def test_no_domains(
-        self, action_output: MockActionOutput, dt_manager: MockDomainToolsManager
-    ):
+        self,
+        action_output: MockActionOutput,
+        dt_manager: MockDomainToolsManager,
+    ) -> None:
         BulkEnrichDomains.main()
 
         assert action_output.results.execution_state == ExecutionState.COMPLETED
@@ -78,8 +84,10 @@ class TestBulkEnrichDomains:
 
     @set_metadata(integration_config_file_path=CONFIG_PATH, entities=[DOMAIN_ENTITY])
     def test_api_failure(
-        self, action_output: MockActionOutput, dt_manager: MockDomainToolsManager
-    ):
+        self,
+        action_output: MockActionOutput,
+        dt_manager: MockDomainToolsManager,
+    ) -> None:
         dt_manager.simulate_enrich_failure()
 
         BulkEnrichDomains.main()
@@ -93,8 +101,10 @@ class TestBulkEnrichDomains:
         entities=[DOMAIN_ENTITY],
     )
     def test_exclude_young_domains(
-        self, action_output: MockActionOutput, dt_manager: MockDomainToolsManager
-    ):
+        self,
+        action_output: MockActionOutput,
+        dt_manager: MockDomainToolsManager,
+    ) -> None:
         young_result = EnrichedDomainSummary(
             domain="evil.com",
             risk_category="young_domain",
