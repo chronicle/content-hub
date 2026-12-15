@@ -84,8 +84,8 @@ class _PaginationRequest:
 
     method: str
     url: str
-    params: dict[str, Any] | None = None
-    body: dict[str, Any] | None = None
+    params: SingleJson | None = None
+    body: SingleJson | None = None
     err_msg: str = "Unable to get results"
 
 
@@ -107,7 +107,7 @@ class _IncidentFetchContext:
     existing_incident_timestamps: dict[str, str]
     limit: int
     start_time: datetime.datetime
-    additional_filters: dict[str, Any]
+    additional_filters: SingleJson
     detection_source: list[str]
     service_source: list[str]
     assignees: list[str] | None
@@ -527,7 +527,7 @@ class Microsoft365DefenderManager:
         self.is_fetch_incomplete = False
         self.completed_window_end = None
 
-        additional_filters: dict[str, Any] = {"status": statuses}
+        additional_filters: SingleJson = {"status": statuses}
         if assignees:
             additional_filters["assignedTo"] = assignees
 

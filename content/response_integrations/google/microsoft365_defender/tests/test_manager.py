@@ -1283,7 +1283,7 @@ def test_pace_request_enforces_minimum_interval_between_consecutive_calls(
         (None, RETRY_SLEEP),
     ],
 )
-def test_parse_retry_after_seconds(raw_value, expected: int) -> None:
+def test_parse_retry_after_seconds(raw_value: str | int | float | None, expected: int) -> None:
     """Verify parse_retry_after_seconds safely handles valid and invalid values."""
     assert parse_retry_after_seconds(raw_value, RETRY_SLEEP) == expected
 
