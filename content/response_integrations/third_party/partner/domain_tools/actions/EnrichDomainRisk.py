@@ -36,6 +36,7 @@ SUPPORTED_ENTITY_TYPES: list[str] = [EntityTypes.URL, EntityTypes.HOSTNAME, Enti
 
 @dataclass(slots=True)
 class _RiskEnrichmentOutcome:
+    extracted_domains: dict[str, list[DomainEntityInfo]] = field(default_factory=dict)
     enriched_results: list[EnrichedDomainSummary] = field(default_factory=list)
     success_entities: list[DomainEntityInfo] = field(default_factory=list)
     failed_entities: list[DomainEntityInfo] = field(default_factory=list)
@@ -85,16 +86,13 @@ def _extract_unique_domains(siemplify: SiemplifyAction) -> dict[str, list[Domain
     return result
 
 
-def _enrich_and_mark_entities(
+def _mark_entities(
     siemplify: SiemplifyAction,
-    dt_manager: DomainToolsManager,
-    extracted_domains: dict[str, list[DomainEntityInfo]],
+    outcome: _RiskEnrichmentOutcome,
     risk_threshold: int,
-) -> _RiskEnrichmentOutcome:
-    outcome = _RiskEnrichmentOutcome()
-    outcome.enriched_results = dt_manager.enrich_domains_with_risk(list(extracted_domains.keys()))
+) -> None:
     for enriched in outcome.enriched_results:
-        entities = extracted_domains.get(enriched.domain)
+        entities = outcome.extracted_domains.get(enriched.domain)
         if not entities:
             continue
         enriched_dict = enriched.to_dict()
@@ -113,16 +111,11 @@ def _enrich_and_mark_entities(
                 siemplify.LOGGER.error(f"Unable to enrich entity: {entity.identifier}. Reason: {str(e)}")
                 siemplify.LOGGER.exception(e)
     outcome.missing_domains = [
-        d for d in extracted_domains if d not in {e.domain for e in outcome.enriched_results}
+        d for d in outcome.extracted_domains if d not in {e.domain for e in outcome.enriched_results}
     ]
-    return outcome
 
 
-def _write_results(
-    siemplify: SiemplifyAction,
-    extracted_domains: dict[str, list[DomainEntityInfo]],
-    outcome: _RiskEnrichmentOutcome,
-) -> None:
+def _write_results(siemplify: SiemplifyAction, outcome: _RiskEnrichmentOutcome) -> None:
     siemplify.update_entities(outcome.success_entities)
     if outcome.missing_domains:
         outcome.json_results.append(
@@ -133,7 +126,7 @@ def _write_results(
     csv_rows = [
         enriched.to_table_data()
         for enriched in outcome.enriched_results
-        if any(id(e) in success_set for e in extracted_domains.get(enriched.domain, []))
+        if any(id(e) in success_set for e in outcome.extracted_domains.get(enriched.domain, []))
     ]
     if csv_rows:
         siemplify.result.add_data_table("Domain Risk Enrichment", construct_csv(csv_rows))
@@ -165,8 +158,8 @@ def main() -> None:
     result_value: bool = True
 
     try:
-        extracted_domains = _extract_unique_domains(siemplify)
-        if not extracted_domains:
+        outcome = _RiskEnrichmentOutcome(extracted_domains=_extract_unique_domains(siemplify))
+        if not outcome.extracted_domains:
             output_message = "No domain entities found to enrich."
             result_value = False
             siemplify.end(output_message, result_value, status)
@@ -179,10 +172,11 @@ def main() -> None:
             siemplify_logger=siemplify.LOGGER,
         )
 
-        outcome = _enrich_and_mark_entities(siemplify, dt_manager, extracted_domains, risk_threshold)
+        outcome.enriched_results = dt_manager.enrich_domains_with_risk(list(outcome.extracted_domains.keys()))
+        _mark_entities(siemplify, outcome, risk_threshold)
 
         if outcome.success_entities:
-            _write_results(siemplify, extracted_domains, outcome)
+            _write_results(siemplify, outcome)
             output_message = _build_summary_message(outcome, risk_threshold)
         else:
             output_message = "No entities were enriched."

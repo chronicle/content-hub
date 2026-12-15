@@ -1,6 +1,8 @@
 """Unit tests for DomainToolsParser against real mock_responses.json fixtures."""
 from __future__ import annotations
 
+from datetime import datetime, timedelta
+
 from domain_tools.core.constants import RISK_CATEGORY_HIGH, RISK_CATEGORY_LOW, RISK_CATEGORY_YOUNG
 from domain_tools.core.DomainToolsParser import DomainToolsParser
 from domain_tools.tests.common import MOCK_RESPONSES
@@ -26,7 +28,8 @@ class TestParseIrisEnrichData:
         assert result.create_date == "2024-01-15"
 
     def test_young_domain_classified_as_young(self) -> None:
-        raw = MOCK_RESPONSES["iris_enrich_young"]["results"][0]
+        raw = {**MOCK_RESPONSES["iris_enrich_young"]["results"][0],
+               "create_date": {"value": (datetime.now() - timedelta(days=10)).strftime("%Y-%m-%d")}}
         result = parser.parse_iris_enrich_data("newdomain.com", raw)
 
         assert result.domain == "newdomain.com"
