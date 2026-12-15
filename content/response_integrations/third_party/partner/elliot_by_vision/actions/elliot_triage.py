@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import datetime as dt
 import json
-from typing import Any
+from collections.abc import Callable
+from typing import TypeVar
 
 import requests
-from TIPCommon.base.action import Action, CaseInsight, InsightSeverity, InsightType
+from TIPCommon.base.action import CaseInsight, InsightSeverity, InsightType
 from TIPCommon.extraction import extract_action_param
 from TIPCommon.rest.soar_api import remove_case_tag
 from TIPCommon.types import SingleJson
@@ -28,8 +29,8 @@ from ..core.assessment import (
     is_verdict_tag,
     parse_triage_response,
 )
+from ..core.base_action import BaseVisionAction
 from ..core.case_reader import read_case
-from ..core.config import read_config
 from ..core.constants import (
     CONTEXT_KEY_FINGERPRINT,
     CONTEXT_KEY_HISTORY,
@@ -39,6 +40,7 @@ from ..core.constants import (
     INTEGRATION_IDENTIFIER,
     MAX_HISTORY,
 )
+from ..core.exceptions import VisionApiError, VisionAuthError, VisionNotFoundError
 from ..core.intel import (
     DomainFacts,
     IpFacts,
@@ -54,14 +56,15 @@ from ..core.snapshot import (
     infrastructure,
     material_change,
 )
-from ..core.vision_client import VisionApiError, VisionAuthError, VisionClient, VisionNotFoundError
 
 HIGH_PRIORITY = 80
 RESULT_NO_CHANGE = "No Material Change"
 RESULT_UNAVAILABLE = "Unavailable"
 
+_T = TypeVar("_T")
 
-class ElliotTriage(Action):
+
+class ElliotTriage(BaseVisionAction):
     def _extract_action_parameters(self) -> None:
         soar = self.soar_action
         self.params.max_entities = extract_action_param(
@@ -86,12 +89,9 @@ class ElliotTriage(Action):
         if not 1 <= self.params.max_entities <= 50:
             raise ValueError("Max Entities must be between 1 and 50")
 
-    def _init_api_clients(self) -> VisionClient:
-        return VisionClient(read_config(self.soar_action))
-
     # ------------------------------------------------------------------ main
 
-    def _perform_action(self, _=None) -> None:
+    def _perform_action(self, _: object = None) -> None:
         case = read_case(self.soar_action)
         current = fingerprint(case)
         previous = _json_property(self.soar_action.get_case_context_property(CONTEXT_KEY_FINGERPRINT), {})
@@ -114,36 +114,8 @@ class ElliotTriage(Action):
         assessment = assess(triage, ips, domain_facts, coverage, previous_verdict_tag=previous_verdict)
         assessment.omitted_sentence = omitted_sentence
 
-        assessed_at = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M")
-        number = len(history) + 1
+        applied_tags, priority_changed = self._record_assessment(case, assessment, current, history, previous_tags)
         detection = detection_id(case.case_id)
-        self.soar_action.add_comment(comment_text(assessment, detection, assessed_at, number))
-        self.case_insights.append(
-            CaseInsight(
-                triggered_by=INTEGRATION_IDENTIFIER,
-                title=f"{INTEGRATION_DISPLAY_NAME}: {_title(assessment)}",
-                content=insight_html(assessment, detection, assessed_at, number),
-                severity=InsightSeverity.WARN
-                if assessment.verdict in ("High risk", "Suspicious")
-                else InsightSeverity.INFO,
-                insight_type=InsightType.General,
-            )
-        )
-        applied_tags = self._apply_tags(assessment, previous_tags) if self.params.add_tags else []
-        priority_changed = self._maybe_raise_priority(case, assessment)
-
-        history.append({
-            "assessed_at": assessed_at,
-            "verdict": triage.verdict or RESULT_UNAVAILABLE,
-            "confidence": triage.confidence,
-            "infrastructure": assessment.verdict,
-            "explanation": triage.explanation[:500],
-        })
-        self.soar_action.set_case_context_property(CONTEXT_KEY_FINGERPRINT, json.dumps(current))
-        self.soar_action.set_case_context_property(CONTEXT_KEY_HISTORY, json.dumps(history[-MAX_HISTORY:]))
-        if self.params.add_tags:
-            self.soar_action.set_case_context_property(CONTEXT_KEY_TAGS, json.dumps(applied_tags))
-
         self.json_results = _result(assessment, detection, reasons, applied_tags, priority_changed)
         self._set_verdict_result(triage.verdict if triage.ok else RESULT_UNAVAILABLE)
         self.output_message = _message(assessment, reasons)
@@ -178,7 +150,7 @@ class ElliotTriage(Action):
                     coverage.errors.append(f"{value}: unexpected profile")
         return ips, domain_facts, coverage
 
-    def _lookup(self, fetch: Any, value: str, coverage: Coverage) -> SingleJson | None:
+    def _lookup(self, fetch: Callable[[str], SingleJson], value: str, coverage: Coverage) -> SingleJson | None:
         try:
             profile = fetch(value)
         except VisionAuthError:
@@ -205,6 +177,47 @@ class ElliotTriage(Action):
             label = f"HTTP {e.status_code}" if e.status_code else "no response (timeout or connection failure)"
             return TriageResult(ok=False, note=label), omitted.sentence()
         return parse_triage_response(body), omitted.sentence()
+
+    def _record_assessment(
+        self,
+        case: CaseView,
+        assessment: Assessment,
+        current: SingleJson,
+        history: list[SingleJson],
+        previous_tags: list[str],
+    ) -> tuple[list[str], bool]:
+        """Write the comment, insight, tags and priority, and store the fingerprint and history on the case."""
+        triage = assessment.triage
+        assessed_at = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M")
+        number = len(history) + 1
+        detection = detection_id(case.case_id)
+        self.soar_action.add_comment(comment_text(assessment, detection, assessed_at, number))
+        self.case_insights.append(
+            CaseInsight(
+                triggered_by=INTEGRATION_IDENTIFIER,
+                title=f"{INTEGRATION_DISPLAY_NAME}: {_title(assessment)}",
+                content=insight_html(assessment, detection, assessed_at, number),
+                severity=InsightSeverity.WARN
+                if assessment.verdict in ("High risk", "Suspicious")
+                else InsightSeverity.INFO,
+                insight_type=InsightType.General,
+            )
+        )
+        applied_tags = self._apply_tags(assessment, previous_tags) if self.params.add_tags else []
+        priority_changed = self._maybe_raise_priority(case, assessment)
+
+        history.append({
+            "assessed_at": assessed_at,
+            "verdict": triage.verdict or RESULT_UNAVAILABLE,
+            "confidence": triage.confidence,
+            "infrastructure": assessment.verdict,
+            "explanation": triage.explanation[:500],
+        })
+        self.soar_action.set_case_context_property(CONTEXT_KEY_FINGERPRINT, json.dumps(current))
+        self.soar_action.set_case_context_property(CONTEXT_KEY_HISTORY, json.dumps(history[-MAX_HISTORY:]))
+        if self.params.add_tags:
+            self.soar_action.set_case_context_property(CONTEXT_KEY_TAGS, json.dumps(applied_tags))
+        return applied_tags, priority_changed
 
     def _apply_tags(self, assessment: Assessment, previous_tags: list[str]) -> list[str]:
         for tag in previous_tags:
@@ -238,7 +251,7 @@ class ElliotTriage(Action):
 # ---------------------------------------------------------------------- helpers
 
 
-def _json_property(value: Any, default: Any) -> Any:
+def _json_property(value: object, default: _T) -> _T:
     if not value:
         return default
     if isinstance(value, (list, dict)):

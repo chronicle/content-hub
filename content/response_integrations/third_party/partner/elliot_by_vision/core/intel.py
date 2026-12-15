@@ -132,98 +132,86 @@ def normalise_domain(value: str) -> str:
 # -------------------------------------------------------------------- IP facts
 
 
+@dataclass(slots=True)
+class _IpSignals:
+    """The anonymity, hosting and ownership flags of an IP profile."""
+
+    tor: bool
+    vpn: bool
+    vpn_exit: bool
+    vpn_vendors: list[str]
+    resi: bool
+    resi_providers: list[str]
+    dc_proxy: bool
+    dc_vendors: list[str]
+    icloud: bool
+    anonymizer: bool
+    datacenter: bool
+    mobile: bool
+    halo: bool
+
+    @property
+    def relay(self) -> bool:
+        return self.vpn or self.resi or self.dc_proxy or self.icloud or self.anonymizer
+
+
+@dataclass(slots=True)
+class _IpContext:
+    """The parsed blocks of an IP profile that the class tags are derived from."""
+
+    risk: str
+    owner: str
+    tags: list[Any]
+    detail_tags: set[str]
+    all_tags: set[str]
+    scanner: SingleJson
+    behaviour: str
+    signals: _IpSignals
+
+
 def read_ip_profile(value: str, profile: SingleJson) -> IpFacts:
     """Reduce a Vision IP profile to the facts the assessment uses."""
     risk_block = _dict(profile.get("risk"))
-    attributes = _dict(profile.get("ip_attributes"))
-    anonymizer = _dict(profile.get("anonymizer"))
-    vpn = _dict(anonymizer.get("commercial_vpn"))
-    dc_proxy = _dict(anonymizer.get("datacenter_proxy"))
-    resi = _dict(profile.get("residential_proxy"))
-    scanner = _dict(profile.get("scanner_activity"))
     pulse = _dict(profile.get("pulse_activity"))
     entity = _dict(profile.get("entity"))
     infra = _dict(profile.get("infrastructure"))
     location = _dict(profile.get("location"))
     tags = _list(profile.get("tags"))
     details = [_dict(d) for d in _list(risk_block.get("details"))]
-
+    scanner = _dict(profile.get("scanner_activity"))
     detail_tags = _lower_set([d.get("tag") for d in details])
     profile_tags = _lower_set(tags)
-    all_tags = detail_tags | profile_tags
-    risk = _text(risk_block.get("latest_risk")).upper() or RISK_UNRATED
-    owner = _text(entity.get("name")) or _text(infra.get("isp"))
-
-    is_tor = attributes.get("tor_exit_node") is True
-    is_vpn = vpn.get("is_commercial_vpn") is True
-    is_resi = resi.get("is_residential_proxy") is True
-    is_dc_proxy = dc_proxy.get("is_datacenter_proxy") is True
-    is_icloud = attributes.get("icloud_private_relay") is True
-    is_anonymizer = anonymizer.get("is_anonymizer") is True
-    is_halo = "halo" in profile_tags or any(t.startswith("halo_entity=") for t in profile_tags)
-
     behaviour, behaviour_line = _behaviour(scanner)
-    c2_family = next((name for tag, name in C2_FAMILIES if tag in all_tags), "")
-    scanner_name = _capitalise(_tag_value(tags, "scanner-name") or _text(scanner.get("scanner_name")))
-    halo_name = _capitalise(_tag_value(tags, "halo_entity") or owner)
-    exploit_name = _first_exploit(scanner)
-    vpn_vendor = _text(next(iter(_list(vpn.get("vendors"))), ""))
-    resi_provider = _text(next(iter(_list(resi.get("providers"))), ""))
-    dc_vendor = _text(next(iter(_list(dc_proxy.get("vendors"))), ""))
-
-    primary: tuple[int, str] | None = None
-    if detail_tags & set(C2_TAGS):
-        primary = class_tag(1, "C2", c2_family)
-    elif behaviour == BEHAVIOUR_EXPLOIT:
-        primary = class_tag(2, "Exploit attempts", exploit_name)
-    elif "noisy-scanner" in detail_tags:
-        primary = class_tag(3, "Noisy scanner", scanner_name)
-    elif "scanner" in detail_tags or behaviour == BEHAVIOUR_SCANNING:
-        primary = class_tag(3, "Scanner", scanner_name)
-    elif is_tor:
-        primary = (4, f"{TAG_PREFIX}Tor exit")
-    elif is_vpn:
-        primary = class_tag(5, "Anonymizer", vpn_vendor)
-    elif is_resi:
-        primary = class_tag(5, "Residential proxy", resi_provider)
-    elif is_dc_proxy:
-        primary = class_tag(5, "Datacenter proxy", dc_vendor)
-    elif is_icloud:
-        primary = (6, f"{TAG_PREFIX}iCloud Private Relay")
-    elif is_halo:
-        primary = class_tag(7, "Halo", halo_name)
-    elif risk == "HIGH":
-        primary = class_tag(6, "High-risk", owner)
-
-    class_tags = [primary] if primary else []
-    if is_tor:
-        class_tags.append((4, f"{TAG_PREFIX}Tor exit"))
-    if is_vpn:
-        class_tags.append(class_tag(5, "Anonymizer", vpn_vendor))
-    if is_resi:
-        class_tags.append(class_tag(5, "Residential proxy", resi_provider))
-    if is_halo:
-        class_tags.append(class_tag(7, "Halo", halo_name))
-
+    signals = _ip_signals(profile, profile_tags)
+    context = _IpContext(
+        risk=_text(risk_block.get("latest_risk")).upper() or RISK_UNRATED,
+        owner=_text(entity.get("name")) or _text(infra.get("isp")),
+        tags=tags,
+        detail_tags=detail_tags,
+        all_tags=detail_tags | profile_tags,
+        scanner=scanner,
+        behaviour=behaviour,
+        signals=signals,
+    )
     return IpFacts(
         value=value,
-        risk=risk,
-        owner=owner,
+        risk=context.risk,
+        owner=context.owner,
         owner_type=_text(entity.get("type")),
         asn=_text(infra.get("asn")),
         country=_text(location.get("country_code")),
-        role=_role(is_tor, is_vpn, vpn, is_resi, resi, is_dc_proxy, is_icloud, is_anonymizer, attributes, is_halo),
-        class_tags=list(dict.fromkeys(class_tags)),
+        role=_role(signals),
+        class_tags=_class_tags(context),
         risk_tags=sorted(detail_tags),
-        high=risk == "HIGH",
-        suspicious=risk == "SUSPICIOUS",
-        tor=is_tor,
+        high=context.risk == "HIGH",
+        suspicious=context.risk == "SUSPICIOUS",
+        tor=signals.tor,
         explicit=any(_text(d.get("score")).upper() == "HIGH" for d in details),
-        relay=is_vpn or is_resi or is_dc_proxy or is_icloud or is_anonymizer,
-        halo=is_halo,
+        relay=signals.relay,
+        halo=signals.halo,
         behaviour=behaviour,
         behaviour_line=behaviour_line,
-        c2_family=c2_family,
+        c2_family=_c2_family(context.all_tags),
         pulse_detected=pulse.get("detected") is True,
         pulse_last_seen=_text(pulse.get("last_seen")),
         scanner_detected=scanner.get("detected") is True,
@@ -231,37 +219,106 @@ def read_ip_profile(value: str, profile: SingleJson) -> IpFacts:
     )
 
 
-def _role(
-    is_tor: bool,
-    is_vpn: bool,
-    vpn: SingleJson,
-    is_resi: bool,
-    resi: SingleJson,
-    is_dc_proxy: bool,
-    is_icloud: bool,
-    is_anonymizer: bool,
-    attributes: SingleJson,
-    is_halo: bool,
-) -> str:
+def _ip_signals(profile: SingleJson, profile_tags: set[str]) -> _IpSignals:
+    attributes = _dict(profile.get("ip_attributes"))
+    anonymizer = _dict(profile.get("anonymizer"))
+    vpn = _dict(anonymizer.get("commercial_vpn"))
+    dc_proxy = _dict(anonymizer.get("datacenter_proxy"))
+    resi = _dict(profile.get("residential_proxy"))
+    return _IpSignals(
+        tor=attributes.get("tor_exit_node") is True,
+        vpn=vpn.get("is_commercial_vpn") is True,
+        vpn_exit="EXIT" in [_text(n).upper() for n in _list(vpn.get("node_types"))],
+        vpn_vendors=[_text(v) for v in _list(vpn.get("vendors"))],
+        resi=resi.get("is_residential_proxy") is True,
+        resi_providers=[_text(p) for p in _list(resi.get("providers"))],
+        dc_proxy=dc_proxy.get("is_datacenter_proxy") is True,
+        dc_vendors=[_text(v) for v in _list(dc_proxy.get("vendors"))],
+        icloud=attributes.get("icloud_private_relay") is True,
+        anonymizer=anonymizer.get("is_anonymizer") is True,
+        datacenter=attributes.get("is_datacenter") is True,
+        mobile=attributes.get("is_mobile") is True,
+        halo="halo" in profile_tags or any(t.startswith("halo_entity=") for t in profile_tags),
+    )
+
+
+def _c2_family(all_tags: set[str]) -> str:
+    return next((name for tag, name in C2_FAMILIES if tag in all_tags), "")
+
+
+def _halo_tag(context: _IpContext) -> tuple[int, str]:
+    return class_tag(7, "Halo", _capitalise(_tag_value(context.tags, "halo_entity") or context.owner))
+
+
+def _primary_class(context: _IpContext) -> tuple[int, str] | None:
+    """The one class that best describes the address, by rank."""
+    detail_tags, signals = context.detail_tags, context.signals
+    scanner_name = _capitalise(_tag_value(context.tags, "scanner-name") or _text(context.scanner.get("scanner_name")))
+    if detail_tags & set(C2_TAGS):
+        return class_tag(1, "C2", _c2_family(context.all_tags))
+    if context.behaviour == BEHAVIOUR_EXPLOIT:
+        return class_tag(2, "Exploit attempts", _first_exploit(context.scanner))
+    if "noisy-scanner" in detail_tags:
+        return class_tag(3, "Noisy scanner", scanner_name)
+    if "scanner" in detail_tags or context.behaviour == BEHAVIOUR_SCANNING:
+        return class_tag(3, "Scanner", scanner_name)
+    if signals.tor:
+        return (4, f"{TAG_PREFIX}Tor exit")
+    if signals.vpn:
+        return class_tag(5, "Anonymizer", _first(signals.vpn_vendors))
+    if signals.resi:
+        return class_tag(5, "Residential proxy", _first(signals.resi_providers))
+    if signals.dc_proxy:
+        return class_tag(5, "Datacenter proxy", _first(signals.dc_vendors))
+    if signals.icloud:
+        return (6, f"{TAG_PREFIX}iCloud Private Relay")
+    if signals.halo:
+        return _halo_tag(context)
+    if context.risk == "HIGH":
+        return class_tag(6, "High-risk", context.owner)
+    return None
+
+
+def _class_tags(context: _IpContext) -> list[tuple[int, str]]:
+    """The primary class plus every anonymity and ownership class that also applies."""
+    signals = context.signals
+    primary = _primary_class(context)
+    class_tags = [primary] if primary else []
+    if signals.tor:
+        class_tags.append((4, f"{TAG_PREFIX}Tor exit"))
+    if signals.vpn:
+        class_tags.append(class_tag(5, "Anonymizer", _first(signals.vpn_vendors)))
+    if signals.resi:
+        class_tags.append(class_tag(5, "Residential proxy", _first(signals.resi_providers)))
+    if signals.halo:
+        class_tags.append(_halo_tag(context))
+    return list(dict.fromkeys(class_tags))
+
+
+def _first(values: list[str]) -> str:
+    return values[0] if values else ""
+
+
+def _role(signals: _IpSignals) -> str:
     parts: list[str] = []
-    if is_tor:
+    if signals.tor:
         parts.append("Tor exit node")
-    if is_vpn:
-        exit_node = " exit" if "EXIT" in [_text(n).upper() for n in _list(vpn.get("node_types"))] else ""
-        parts.append(f"Commercial VPN{exit_node} ({', '.join(_text(v) for v in _list(vpn.get('vendors')))})")
-    if is_resi:
-        parts.append(f"Residential proxy ({', '.join(_text(p) for p in _list(resi.get('providers')))})")
-    if is_dc_proxy:
+    if signals.vpn:
+        exit_node = " exit" if signals.vpn_exit else ""
+        parts.append(f"Commercial VPN{exit_node} ({', '.join(signals.vpn_vendors)})")
+    if signals.resi:
+        parts.append(f"Residential proxy ({', '.join(signals.resi_providers)})")
+    if signals.dc_proxy:
         parts.append("Datacenter proxy")
-    if is_icloud:
+    if signals.icloud:
         parts.append("iCloud Private Relay")
-    if is_anonymizer and not is_vpn and not is_tor:
+    if signals.anonymizer and not signals.vpn and not signals.tor:
         parts.append("Anonymizer")
-    if attributes.get("is_datacenter") is True:
+    if signals.datacenter:
         parts.append("Datacenter / hosting")
-    if attributes.get("is_mobile") is True:
+    if signals.mobile:
         parts.append("Mobile network")
-    if is_halo:
+    if signals.halo:
         parts.append("Halo (known owner)")
     return "; ".join(parts)
 

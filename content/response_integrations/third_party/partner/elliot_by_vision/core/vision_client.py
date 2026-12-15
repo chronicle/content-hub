@@ -5,8 +5,8 @@ from __future__ import annotations
 import json
 import time
 import urllib.parse
-from dataclasses import dataclass
-from typing import Any
+from collections.abc import Callable
+from dataclasses import dataclass, field
 
 import requests
 from TIPCommon.base.utils import CreateSession
@@ -21,26 +21,11 @@ from .constants import (
     TRIAGE_READ_TIMEOUT_SECONDS,
     USER_AGENT,
 )
+from .exceptions import VisionApiError, VisionAuthError, VisionNotFoundError
 
 RATE_LIMIT_RETRIES = 6
 RATE_LIMIT_DEFAULT_WAIT_SECONDS = 15
 RATE_LIMIT_MAX_WAIT_SECONDS = 60
-
-
-class VisionApiError(Exception):
-    """The Vision API returned an error or an unreadable response."""
-
-    def __init__(self, message: str, status_code: int | None = None) -> None:
-        super().__init__(message)
-        self.status_code = status_code
-
-
-class VisionAuthError(VisionApiError):
-    """The API key was rejected."""
-
-
-class VisionNotFoundError(VisionApiError):
-    """Vision holds no profile for the requested value."""
 
 
 @dataclass(slots=True)
@@ -52,10 +37,26 @@ class VisionClientConfig:
     verify_ssl: bool = True
 
 
+@dataclass(frozen=True, slots=True)
+class _Request:
+    """One Vision API call: what is sent and how long to wait for the answer."""
+
+    method: str
+    path: str
+    params: SingleJson | None = None
+    data: bytes | None = None
+    headers: dict[str, str] = field(default_factory=dict)
+    read_timeout: int = READ_TIMEOUT_SECONDS
+
+    @property
+    def where(self) -> str:
+        return f"{self.method} {_safe_path(self.path)}"
+
+
 class VisionClient:
     """Calls the Vision API with one session, an explicit timeout and TLS verification as configured."""
 
-    def __init__(self, config: VisionClientConfig, sleep: Any = None) -> None:
+    def __init__(self, config: VisionClientConfig, sleep: Callable[[float], None] | None = None) -> None:
         self._root = config.api_root.rstrip("/")
         self._verify_ssl = config.verify_ssl
         self._sleep = sleep if sleep is not None else time.sleep
@@ -82,81 +83,97 @@ class VisionClient:
     def triage(self, payload: SingleJson) -> SingleJson:
         """Send one case snapshot to Elliot. No retry: the server may have processed it."""
         body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        response = self._request(
+        request = _Request(
             "POST",
             "/elliot/triage",
             params={"platform": TRIAGE_PLATFORM},
             data=body,
             headers={"Content-Type": "application/json"},
             read_timeout=TRIAGE_READ_TIMEOUT_SECONDS,
-            retry_rate_limit=False,
         )
-        return self._parse_json(response)
+        return self._send(request)
 
-    def _get_json(self, path: str, accept: str | None = None, params: dict[str, Any] | None = None) -> SingleJson:
-        headers = {"Accept": accept} if accept else None
-        return self._parse_json(self._request("GET", path, params=params, headers=headers))
+    def _get_json(self, path: str, accept: str | None = None) -> SingleJson:
+        headers = {"Accept": accept} if accept else {}
+        return self._send_with_retry(_Request("GET", path, headers=headers))
 
-    def _request(
-        self,
-        method: str,
-        path: str,
-        params: dict[str, Any] | None = None,
-        data: bytes | None = None,
-        headers: dict[str, str] | None = None,
-        read_timeout: int = READ_TIMEOUT_SECONDS,
-        retry_rate_limit: bool = True,
-    ) -> requests.Response:
-        attempts = RATE_LIMIT_RETRIES if retry_rate_limit else 1
-        for attempt in range(attempts):
+    def _send_with_retry(self, request: _Request) -> SingleJson:
+        """Send a read-only call, waiting and retrying while the API answers HTTP 429."""
+        for _ in range(RATE_LIMIT_RETRIES - 1):
             try:
-                response = self._session.request(
-                    method,
-                    f"{self._root}{path}",
-                    params=params,
-                    data=data,
-                    headers={**self._headers, **(headers or {})},
-                    timeout=(CONNECT_TIMEOUT_SECONDS, read_timeout),
-                    verify=self._verify_ssl,
-                    allow_redirects=False,
-                )
-            except requests.Timeout as e:
-                raise VisionApiError(f"Vision API timed out on {method} {_safe_path(path)}") from e
-            except requests.RequestException as e:
-                raise VisionApiError(f"Vision API could not be reached on {method} {_safe_path(path)}") from e
-            if response.status_code == 429 and attempt < attempts - 1:
-                self._sleep(_retry_after(response))
-                continue
-            self._raise_for_status(response, method, path)
-            return response
-        raise VisionApiError(f"Vision API rate limit persisted on {method} {_safe_path(path)}", 429)
+                return self._send(request)
+            except _RateLimitedError as e:
+                self._sleep(e.wait_seconds)
+        try:
+            return self._send(request)
+        except _RateLimitedError as e:
+            raise VisionApiError(f"Vision API rate limit persisted on {request.where}", 429) from e
 
-    @staticmethod
-    def _raise_for_status(response: requests.Response, method: str, path: str) -> None:
-        status = response.status_code
-        if status < 300:
-            return
-        where = f"{method} {_safe_path(path)}"
-        if status in (401, 403):
-            raise VisionAuthError(f"Vision API rejected the API key (HTTP {status}) on {where}", status)
-        if status == 404:
-            raise VisionNotFoundError(f"Vision API has no record (HTTP 404) on {where}", status)
-        raise VisionApiError(f"Vision API returned HTTP {status} on {where}", status)
+    def _send(self, request: _Request) -> SingleJson:
+        """Send one call and read its JSON body, without buffering more than the response size limit."""
+        try:
+            with self._session.request(
+                request.method,
+                f"{self._root}{request.path}",
+                params=request.params,
+                data=request.data,
+                headers={**self._headers, **request.headers},
+                timeout=(CONNECT_TIMEOUT_SECONDS, request.read_timeout),
+                verify=self._verify_ssl,
+                allow_redirects=False,
+                stream=True,
+            ) as response:
+                _raise_for_status(response, request)
+                raw = _read_capped(response)
+        except requests.Timeout as e:
+            raise VisionApiError(f"Vision API timed out on {request.where}") from e
+        except requests.RequestException as e:
+            raise VisionApiError(f"Vision API could not be reached on {request.where}") from e
+        return _parse_json(raw)
 
-    @staticmethod
-    def _parse_json(response: requests.Response) -> SingleJson:
-        raw = response.content or b""
+
+class _RateLimitedError(VisionApiError):
+    """HTTP 429, with the wait the API asked for."""
+
+    def __init__(self, message: str, wait_seconds: float) -> None:
+        super().__init__(message, 429)
+        self.wait_seconds = wait_seconds
+
+
+def _raise_for_status(response: requests.Response, request: _Request) -> None:
+    status = response.status_code
+    if status < 300:
+        return
+    where = request.where
+    if status == 429:
+        raise _RateLimitedError(f"Vision API rate limited (HTTP 429) on {where}", _retry_after(response))
+    if status in (401, 403):
+        raise VisionAuthError(f"Vision API rejected the API key (HTTP {status}) on {where}", status)
+    if status == 404:
+        raise VisionNotFoundError(f"Vision API has no record (HTTP 404) on {where}", status)
+    raise VisionApiError(f"Vision API returned HTTP {status} on {where}", status)
+
+
+def _read_capped(response: requests.Response) -> bytes:
+    """Read the body in chunks and stop as soon as it passes MAX_RESPONSE_BYTES."""
+    raw = bytearray()
+    for chunk in response.iter_content(chunk_size=64 * 1024):
+        raw.extend(chunk)
         if len(raw) > MAX_RESPONSE_BYTES:
             raise VisionApiError("Vision API response exceeds the 5 MB limit")
-        if not raw.strip():
-            return {}
-        try:
-            body = json.loads(raw)
-        except ValueError as e:
-            raise VisionApiError("Vision API returned a response that is not JSON") from e
-        if not isinstance(body, dict):
-            raise VisionApiError("Vision API returned an unexpected JSON shape")
-        return body
+    return bytes(raw)
+
+
+def _parse_json(raw: bytes) -> SingleJson:
+    if not raw.strip():
+        return {}
+    try:
+        body = json.loads(raw)
+    except ValueError as e:
+        raise VisionApiError("Vision API returned a response that is not JSON") from e
+    if not isinstance(body, dict):
+        raise VisionApiError("Vision API returned an unexpected JSON shape")
+    return body
 
 
 def _retry_after(response: requests.Response) -> float:

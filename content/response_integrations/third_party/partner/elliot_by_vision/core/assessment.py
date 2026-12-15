@@ -258,8 +258,6 @@ def _tags(
         tags.append(f"{TAG_PREFIX}Conflict: Elliot vs evidence")
     elif state == STATE_FAILED:
         tags.append(f"{TAG_PREFIX}Assessment failed")
-    elif verdict == "Intelligence unavailable":
-        tags.append(f"{TAG_PREFIX}Intelligence unavailable")
     return [t for t in dict.fromkeys(tags) if t and len(t) < TAG_MAX_LENGTH]
 
 

@@ -12,7 +12,7 @@ from .vision_client import VisionClientConfig
 def read_config(soar: SiemplifyAction) -> VisionClientConfig:
     """Read the integration instance parameters. The API key is never logged."""
 
-    def param(name: str, mandatory: bool = False, default: object = "", kind: type = str) -> object:
+    def param(name: str, mandatory: bool = False, default: object = "", kind: type[object] = str) -> object:
         return extract_configuration_param(
             soar,
             provider_name=INTEGRATION_IDENTIFIER,

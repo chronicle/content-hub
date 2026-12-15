@@ -57,6 +57,9 @@ def test_internal_addresses_do_not_trigger_the_gate() -> None:
 
 def test_url_host() -> None:
     assert url_host("https://user@login.example.com:8443/a?b=c") == "login.example.com"
+    assert url_host("https://example.com#section") == "example.com"
+    assert url_host("login.example.com/path") == "login.example.com"
+    assert url_host("http://[2001:db8::1]:8080/") == "2001:db8::1"
 
 
 def test_alert_events_name_the_flagged_indicators() -> None:

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import urllib.parse
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -159,9 +160,8 @@ def _values(value: Any) -> list[str]:
 def url_host(url: str) -> str:
     """The host part of a URL."""
     text = url.strip()
-    if "://" in text:
-        text = text.split("://", 1)[1]
-    return text.split("/", 1)[0].split("?", 1)[0].split("@")[-1].split(":", 1)[0]
+    parsed = urllib.parse.urlparse(text if "://" in text else f"https://{text}")
+    return parsed.hostname or ""
 
 
 # ------------------------------------------------------------------- masking
@@ -297,6 +297,7 @@ def build_snapshot(case: CaseView, history: list[SingleJson]) -> tuple[SingleJso
     ]
     entity_rows, entities_dropped = _keep_ends(entity_rows, MAX_ENTITIES)
     alerts = [_alert_row(alert) for alert in case.alerts]
+    public_ips, domain_names = infrastructure(case)
     payload: SingleJson = {}
     omitted = Omitted()
     for max_events, max_chars, max_alerts in _levels():
@@ -321,8 +322,8 @@ def build_snapshot(case: CaseView, history: list[SingleJson]) -> tuple[SingleJso
             "entities": entity_rows,
             "entity_counts": {
                 "total": len(entities),
-                "public_ips": len(infrastructure(case)[0]),
-                "domains": len(infrastructure(case)[1]),
+                "public_ips": len(public_ips),
+                "domains": len(domain_names),
             },
             "previous_assessments": history,
             "omitted": omitted.as_dict(),

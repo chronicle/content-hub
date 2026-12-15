@@ -2,18 +2,13 @@
 
 from __future__ import annotations
 
-from TIPCommon.base.action import Action
-
-from ..core.config import read_config
+from ..core.base_action import BaseVisionAction
 from ..core.constants import INTEGRATION_DISPLAY_NAME, PING_SCRIPT_NAME
-from ..core.vision_client import VisionApiError, VisionClient
+from ..core.exceptions import VisionApiError
 
 
-class Ping(Action):
-    def _init_api_clients(self) -> VisionClient:
-        return VisionClient(read_config(self.soar_action))
-
-    def _perform_action(self, _=None) -> None:
+class Ping(BaseVisionAction):
+    def _perform_action(self, _: object = None) -> None:
         try:
             self.api_client.test_connectivity()
         except VisionApiError as e:
