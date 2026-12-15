@@ -40,6 +40,15 @@ def main():
 
     user_ids_or_logins = siemplify.parameters.get("User IDs Or Logins", "")
     is_scope = siemplify.parameters.get("Also Run On Scope", "false").lower() == "true"
+    max_groups_to_return = siemplify.parameters.get("Max Groups To Return", "")
+    max_groups_to_return = str(max_groups_to_return or "").strip()
+    if max_groups_to_return:
+        try:
+            max_groups_to_return = int(max_groups_to_return)
+        except ValueError:
+            raise Exception("Max Groups To Return must be a positive integer")
+        if max_groups_to_return < 1:
+            raise Exception("Max Groups To Return must be a positive integer")
     ids = []
     res = {}
     ret = {}
@@ -66,12 +75,22 @@ def main():
             try:
                 res = okta.list_user_groups(_id)
                 if res:
+                    total_groups = len(res)
+                    if max_groups_to_return:
+                        res = res[:max_groups_to_return]
                     groups = []
                     ret[_id] = []
                     for group in res:
                         groups.append(group["profile"]["name"])
                         ret[_id].append(group)
-                    message += f"The user with id {_id} belongs to {len(groups)} groups: {', '.join(groups)}\n\n"
+                    if len(groups) < total_groups:
+                        message += (
+                            f"The user with id {_id} belongs to {total_groups} groups. "
+                            f"Only the first {len(groups)} are returned because "
+                            f"\"Max Groups To Return\" is set: {', '.join(groups)}\n\n"
+                        )
+                    else:
+                        message += f"The user with id {_id} belongs to {len(groups)} groups: {', '.join(groups)}\n\n"
                 else:
                     message += "The user with id {0} doesn't belong to any group\n\n"
                     continue
@@ -91,6 +110,9 @@ def main():
                 try:
                     res = okta.list_user_groups(entity.identifier)
                     if res:
+                        total_groups = len(res)
+                        if max_groups_to_return:
+                            res = res[:max_groups_to_return]
                         entitiesWithGroup.append(entity)
                         groups = []
                         entityGroups[entity.identifier] = {}
@@ -101,10 +123,18 @@ def main():
                                 group["profile"]["name"]
                             ] = group
                             ret[entity.identifier].append(group)
-                        message += (
-                            f'The user "{entity.identifier}" belongs to '
-                            f"{len(groups)} groups: {', '.join(groups)}\n\n"
-                        )
+                        if len(groups) < total_groups:
+                            message += (
+                                f'The user "{entity.identifier}" belongs to '
+                                f"{total_groups} groups. Only the first {len(groups)} "
+                                f'are returned because "Max Groups To Return" is set: '
+                                f"{', '.join(groups)}\n\n"
+                            )
+                        else:
+                            message += (
+                                f'The user "{entity.identifier}" belongs to '
+                                f"{len(groups)} groups: {', '.join(groups)}\n\n"
+                            )
                     else:
                         message += f'The user "{entity.identifier}" doen\'t belong to any group.\n\n'
                         continue
