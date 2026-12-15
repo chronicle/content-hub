@@ -724,7 +724,8 @@ class OnePlatformSoarApi(BaseSoarApi):
         """Get attachments metadata."""
         endpoint: str = f"/cases/{self.params.case_id}/caseComments"
         query_params = {
-            "$expand": "caseAttachment",
+            # Select only the fields AttachmentMetadata reads; a bare expand also returns every file's base64 content.
+            "$expand": "caseAttachment($select=attachmentId,fileName,fileType)",
             "$filter": ("caseAttachment/fileName ne null and caseAttachment/fileType ne null and isDeleted eq false"),
         }
         return self._make_request(HttpMethod.GET, endpoint, params=query_params)

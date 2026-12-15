@@ -516,3 +516,28 @@ def test_get_enabled_workflow_cards(
             "executionScope": "CASE",
         },
     )
+
+
+def test_get_attachments_metadata_expands_metadata_fields_only(
+    mocker: MockerFixture, mock_chronicle_soar: MagicMock, mock_get_sdk_api_uri: MagicMock
+) -> None:
+    """Test get_attachments_metadata selects attachment metadata, not the attachment content."""
+    client = OnePlatformSoarApi(mock_chronicle_soar)
+    params: Any = client.params
+    params.case_id = 123
+
+    mock_response = mocker.MagicMock()
+    mock_chronicle_soar.session.request.return_value = mock_response
+
+    res = client.get_attachments_metadata()
+
+    assert res == mock_response
+    mock_chronicle_soar.session.request.assert_called_once_with(
+        "GET",
+        "https://mock-soar-api.com/cases/123/caseComments",
+        params={
+            "$expand": "caseAttachment($select=attachmentId,fileName,fileType)",
+            "$filter": "caseAttachment/fileName ne null and caseAttachment/fileType ne null and isDeleted eq false",
+        },
+        json=None,
+    )
