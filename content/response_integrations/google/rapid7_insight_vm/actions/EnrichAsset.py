@@ -35,6 +35,12 @@ def main():
         conf.get("Verify SSL", "false").lower() == "true",
     )
 
+    fields_to_return = [
+        field.strip().lower()
+        for field in (siemplify.parameters.get("Fields To Return") or "").split(",")
+        if field.strip()
+    ]
+
     enriched_entities = []
     json_results = {}
 
@@ -49,7 +55,15 @@ def main():
                 asset_details = rapid7_manager.get_asset_by_hostname(entity.identifier)
 
             if asset_details:
-                json_results[entity.identifier] = asset_details
+                json_results[entity.identifier] = (
+                    {
+                        key: value
+                        for key, value in asset_details.items()
+                        if key.lower() in fields_to_return
+                    }
+                    if fields_to_return
+                    else asset_details
+                )
 
                 constructed_asset_details = rapid7_manager.construct_asset_info(
                     asset_details
