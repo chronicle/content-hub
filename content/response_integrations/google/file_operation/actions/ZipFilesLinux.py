@@ -39,11 +39,7 @@ def main():
             server_ip, username, password, source_folder, file_filter, output_folder
         )
     except SSH_KNOWN_HOSTS_ERRORS as err:
-        siemplify.end(
-            f'Error executing action "Zip Files Linux". Reason: {err}',
-            "False",
-            EXECUTION_STATE_FAILED,
-        )
+        siemplify.end(f'Error executing action "Zip Files Linux". Reason: {err}', "False", EXECUTION_STATE_FAILED)
         return
 
     output_message = f"Successfully created {zip_file_path}"

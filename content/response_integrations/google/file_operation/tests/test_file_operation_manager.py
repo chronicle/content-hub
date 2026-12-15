@@ -60,7 +60,7 @@ def test_get_server_ssh_session_falls_back_to_autoadd_when_omitted(
     """When Known Hosts is omitted or blank, legacy AutoAddPolicy is preserved."""
     manager = FileOperationManager(known_hosts=known_hosts)
     with mock.patch.object(paramiko.client.SSHClient, "connect") as connect_mock:
-        ssh_client = manager._get_server_ssh_session("10.0.0.1", "user", "pass")
+        ssh_client = manager._get_server_ssh_session("192.0.2.1", "user", "pass")
 
     assert isinstance(ssh_client._policy, paramiko.AutoAddPolicy)
     assert "disabled_algorithms" not in connect_mock.call_args.kwargs
@@ -73,21 +73,21 @@ def test_get_server_ssh_session_with_known_hosts_uses_known_hosts_policy(
     """Valid comma-separated entries enforce KnownHostsPolicy and restrict RSA algorithms."""
     known_hosts = ", ".join(
         [
-            f"10.0.0.1,file-host.internal {_openssh_pubkey(sample_rsa_key)}",
-            f"[10.0.0.2]:2222 {_openssh_pubkey(other_rsa_key)}",
+            f"192.0.2.1,file-host.internal {_openssh_pubkey(sample_rsa_key)}",
+            f"[192.0.2.2]:2222 {_openssh_pubkey(other_rsa_key)}",
         ]
     )
     manager = FileOperationManager(known_hosts=known_hosts)
     with mock.patch.object(paramiko.client.SSHClient, "connect") as connect_mock:
-        ssh_client = manager._get_server_ssh_session("10.0.0.1", "user", "pass")
+        ssh_client = manager._get_server_ssh_session("192.0.2.1", "user", "pass")
 
     assert isinstance(ssh_client._policy, KnownHostsPolicy)
-    assert ssh_client._policy.matching_keys("10.0.0.1") == [sample_rsa_key]
+    assert ssh_client._policy.matching_keys("192.0.2.1") == [sample_rsa_key]
     assert ssh_client._policy.matching_keys("file-host.internal") == [sample_rsa_key]
-    assert ssh_client._policy.matching_keys("[10.0.0.2]:2222") == [other_rsa_key]
-    ssh_client._policy.missing_host_key(ssh_client, "10.0.0.1", sample_rsa_key)
+    assert ssh_client._policy.matching_keys("[192.0.2.2]:2222") == [other_rsa_key]
+    ssh_client._policy.missing_host_key(ssh_client, "192.0.2.1", sample_rsa_key)
     with pytest.raises(paramiko.BadHostKeyException):
-        ssh_client._policy.missing_host_key(ssh_client, "10.0.0.1", other_rsa_key)
+        ssh_client._policy.missing_host_key(ssh_client, "192.0.2.1", other_rsa_key)
 
     disabled = connect_mock.call_args.kwargs["disabled_algorithms"]["keys"]
     assert "ssh-ed25519" in disabled
@@ -101,33 +101,32 @@ def test_known_hosts_policy_rejects_unknown_host(
     other_rsa_key: paramiko.RSAKey,
 ) -> None:
     """Unknown hosts trigger UnknownHostKeyError (SSHException)."""
-    manager = FileOperationManager(
-        known_hosts=f"10.0.0.1 {_openssh_pubkey(sample_rsa_key)}"
-    )
+    manager = FileOperationManager(known_hosts=f"192.0.2.1 {_openssh_pubkey(sample_rsa_key)}")
     with mock.patch.object(paramiko.client.SSHClient, "connect") as connect_mock:
-        ssh_client = manager._get_server_ssh_session("10.0.0.99", "user", "pass")
+        ssh_client = manager._get_server_ssh_session("192.0.2.99", "user", "pass")
 
     assert "disabled_algorithms" not in connect_mock.call_args.kwargs
     with pytest.raises(UnknownHostKeyError, match="not found in known_hosts"):
-        ssh_client._policy.missing_host_key(ssh_client, "10.0.0.99", other_rsa_key)
+        ssh_client._policy.missing_host_key(ssh_client, "192.0.2.99", other_rsa_key)
 
 
 def test_no_acceptable_host_key_raises_unknown_host_key_error(
     sample_rsa_key: paramiko.RSAKey,
 ) -> None:
-    """Server offering no key matching configured algorithms fails with 'does not match'."""
-    manager = FileOperationManager(
-        known_hosts=f"[10.0.0.1]:2224 {_openssh_pubkey(sample_rsa_key)}"
-    )
-    with mock.patch.object(
-        paramiko.client.SSHClient,
-        "connect",
-        side_effect=paramiko.SSHException(
-            "Incompatible ssh server (no acceptable host key)"
+    """Server offering no key matching configured algorithms closes SSH and fails with 'does not match'."""
+    manager = FileOperationManager(known_hosts=f"[192.0.2.1]:2224 {_openssh_pubkey(sample_rsa_key)}")
+    with (
+        mock.patch.object(
+            paramiko.client.SSHClient,
+            "connect",
+            side_effect=paramiko.SSHException("Incompatible ssh server (no acceptable host key)"),
         ),
+        mock.patch.object(paramiko.client.SSHClient, "close") as close_mock,
+        pytest.raises(UnknownHostKeyError, match="does not match"),
     ):
-        with pytest.raises(UnknownHostKeyError, match="does not match"):
-            manager._get_server_ssh_session("10.0.0.1", "user", "pass", port=2224)
+        manager._get_server_ssh_session("192.0.2.1", "user", "pass", port=2224)
+
+    close_mock.assert_called_once()
 
 
 @pytest.mark.parametrize("delimiter", [", ", ","])
@@ -138,17 +137,17 @@ def test_comma_delimiters_preserve_host_aliases(
 ) -> None:
     """Comma-separated entries are parsed while preserving OpenSSH host aliases."""
     known_hosts = (
-        f"10.0.0.1,file-host.internal {_openssh_pubkey(sample_rsa_key)}"
+        f"192.0.2.1,file-host.internal {_openssh_pubkey(sample_rsa_key)}"
         f"{delimiter}"
-        f"[10.0.0.2]:2222 {_openssh_pubkey(other_rsa_key)}"
+        f"[192.0.2.2]:2222 {_openssh_pubkey(other_rsa_key)}"
     )
     manager = FileOperationManager(known_hosts=known_hosts)
     with mock.patch.object(paramiko.client.SSHClient, "connect"):
-        ssh_client = manager._get_server_ssh_session("10.0.0.1", "user", "pass")
+        ssh_client = manager._get_server_ssh_session("192.0.2.1", "user", "pass")
 
-    assert ssh_client._policy.matching_keys("10.0.0.1") == [sample_rsa_key]
+    assert ssh_client._policy.matching_keys("192.0.2.1") == [sample_rsa_key]
     assert ssh_client._policy.matching_keys("file-host.internal") == [sample_rsa_key]
-    assert ssh_client._policy.matching_keys("[10.0.0.2]:2222") == [other_rsa_key]
+    assert ssh_client._policy.matching_keys("[192.0.2.2]:2222") == [other_rsa_key]
 
 
 def test_key_rollover_supports_multiple_keys_of_same_type(
@@ -161,15 +160,15 @@ def test_key_rollover_supports_multiple_keys_of_same_type(
         (other_rsa_key, sample_rsa_key),
     ):
         known_hosts = (
-            f"10.0.0.1 {_openssh_pubkey(first_key)}, "
-            f"10.0.0.1 {_openssh_pubkey(second_key)}"
+            f"192.0.2.1 {_openssh_pubkey(first_key)}, "
+            f"192.0.2.1 {_openssh_pubkey(second_key)}"
         )
         manager = FileOperationManager(known_hosts=known_hosts)
         with mock.patch.object(paramiko.client.SSHClient, "connect"):
-            ssh_client = manager._get_server_ssh_session("10.0.0.1", "user", "pass")
+            ssh_client = manager._get_server_ssh_session("192.0.2.1", "user", "pass")
 
-        ssh_client._policy.missing_host_key(ssh_client, "10.0.0.1", sample_rsa_key)
-        ssh_client._policy.missing_host_key(ssh_client, "10.0.0.1", other_rsa_key)
+        ssh_client._policy.missing_host_key(ssh_client, "192.0.2.1", sample_rsa_key)
+        ssh_client._policy.missing_host_key(ssh_client, "192.0.2.1", other_rsa_key)
 
 
 def test_trailing_comment_with_comma_is_preserved(
@@ -178,22 +177,22 @@ def test_trailing_comment_with_comma_is_preserved(
 ) -> None:
     """Commas inside trailing comments do not break entry splitting."""
     known_hosts = (
-        f"10.0.0.1 {_openssh_pubkey(sample_rsa_key)} root@fileserver, rotated, "
-        f"10.0.0.2 {_openssh_pubkey(other_rsa_key)} ops, primary"
+        f"192.0.2.1 {_openssh_pubkey(sample_rsa_key)} root@fileserver, rotated, "
+        f"192.0.2.2 {_openssh_pubkey(other_rsa_key)} ops, primary"
     )
     manager = FileOperationManager(known_hosts=known_hosts)
     with mock.patch.object(paramiko.client.SSHClient, "connect"):
-        ssh_client = manager._get_server_ssh_session("10.0.0.1", "user", "pass")
+        ssh_client = manager._get_server_ssh_session("192.0.2.1", "user", "pass")
 
-    assert ssh_client._policy.matching_keys("10.0.0.1") == [sample_rsa_key]
-    assert ssh_client._policy.matching_keys("10.0.0.2") == [other_rsa_key]
+    assert ssh_client._policy.matching_keys("192.0.2.1") == [sample_rsa_key]
+    assert ssh_client._policy.matching_keys("192.0.2.2") == [other_rsa_key]
 
 
 def test_single_entry_with_trailing_newline_and_key_type_in_comment(
     sample_rsa_key: paramiko.RSAKey,
 ) -> None:
     """Trailing newline and comments mentioning a key type name do not false-positive."""
-    raw = f"10.0.0.1 {_openssh_pubkey(sample_rsa_key)} backup ssh-ed25519 key\n"
+    raw = f"192.0.2.1 {_openssh_pubkey(sample_rsa_key)} backup ssh-ed25519 key\n"
     entries = parse_known_hosts(raw)
     assert len(entries) == 1
     assert entries[0].key == sample_rsa_key
@@ -203,24 +202,24 @@ def test_double_spaces_and_hashed_hostnames_are_supported(
     sample_rsa_key: paramiko.RSAKey,
 ) -> None:
     """Double spaces between fields and valid hashed hostnames are supported."""
-    hashed_host = paramiko.HostKeys.hash_host("10.0.0.1")
+    hashed_host = paramiko.HostKeys.hash_host("192.0.2.1")
     known_hosts = (
         f"{hashed_host}  {sample_rsa_key.get_name()}  {sample_rsa_key.get_base64()}"
     )
     manager = FileOperationManager(known_hosts=known_hosts)
     with mock.patch.object(paramiko.client.SSHClient, "connect"):
-        ssh_client = manager._get_server_ssh_session("10.0.0.1", "user", "pass")
+        ssh_client = manager._get_server_ssh_session("192.0.2.1", "user", "pass")
 
-    assert ssh_client._policy.matching_keys("10.0.0.1") == [sample_rsa_key]
+    assert ssh_client._policy.matching_keys("192.0.2.1") == [sample_rsa_key]
 
 
 @pytest.mark.parametrize(
     "bad_known_hosts",
     [
-        "10.0.0.1 bad-line",
-        "10.0.0.1 ssh-rsa invalid_base64!!!",
+        "192.0.2.1 bad-line",
+        "192.0.2.1 ssh-rsa invalid_base64!!!",
         "# no entries",
-        "# 10.0.0.1:22 SSH-2.0-OpenSSH_9.2p1 10.0.0.1 ssh-rsa AAAAB3NzaC1yc2E=",
+        "# 192.0.2.1:22 SSH-2.0-OpenSSH_9.2p1 192.0.2.1 ssh-rsa AAAAB3NzaC1yc2E=",
         ",,,",
     ],
 )
@@ -229,9 +228,11 @@ def test_invalid_known_hosts_fails_closed_before_connecting(
 ) -> None:
     """Malformed, comment-only, or flattened banner entries fail closed without connecting."""
     manager = FileOperationManager(known_hosts=bad_known_hosts)
-    with mock.patch.object(paramiko.client.SSHClient, "connect") as connect_mock:
-        with pytest.raises(FileOperationError, match="Known Hosts"):
-            manager._get_server_ssh_session("10.0.0.1", "user", "pass")
+    with (
+        mock.patch.object(paramiko.client.SSHClient, "connect") as connect_mock,
+        pytest.raises(FileOperationError, match="Known Hosts"),
+    ):
+        manager._get_server_ssh_session("192.0.2.1", "user", "pass")
 
     connect_mock.assert_not_called()
 
@@ -242,13 +243,15 @@ def test_newline_separated_known_hosts_raises_before_connecting(
 ) -> None:
     """Newline-separated Known Hosts entries are rejected before connecting."""
     multiline = (
-        f"10.0.0.1 {_openssh_pubkey(sample_rsa_key)}\n"
-        f"10.0.0.2 {_openssh_pubkey(other_rsa_key)}"
+        f"192.0.2.1 {_openssh_pubkey(sample_rsa_key)}\n"
+        f"192.0.2.2 {_openssh_pubkey(other_rsa_key)}"
     )
     manager = FileOperationManager(known_hosts=multiline)
-    with mock.patch.object(paramiko.client.SSHClient, "connect") as connect_mock:
-        with pytest.raises(FileOperationError, match="newlines are not supported"):
-            manager._get_server_ssh_session("10.0.0.1", "user", "pass")
+    with (
+        mock.patch.object(paramiko.client.SSHClient, "connect") as connect_mock,
+        pytest.raises(FileOperationError, match="newlines are not supported"),
+    ):
+        manager._get_server_ssh_session("192.0.2.1", "user", "pass")
 
     connect_mock.assert_not_called()
 
@@ -259,9 +262,11 @@ def test_malformed_hashed_hostname_raises_before_connecting(
     """Malformed hashed hostnames (|1|abc|def) fail upfront before connecting."""
     bad_known_hosts = f"|1|abc|def {_openssh_pubkey(sample_rsa_key)}"
     manager = FileOperationManager(known_hosts=bad_known_hosts)
-    with mock.patch.object(paramiko.client.SSHClient, "connect") as connect_mock:
-        with pytest.raises(FileOperationError, match="hashed hostname"):
-            manager._get_server_ssh_session("10.0.0.1", "user", "pass")
+    with (
+        mock.patch.object(paramiko.client.SSHClient, "connect") as connect_mock,
+        pytest.raises(FileOperationError, match="hashed hostname"),
+    ):
+        manager._get_server_ssh_session("192.0.2.1", "user", "pass")
 
     connect_mock.assert_not_called()
 
@@ -272,32 +277,32 @@ def test_space_separated_multiple_keys_raises_before_connecting(
 ) -> None:
     """Flattened space-separated multi-key paste without commas fails closed."""
     flattened = (
-        f"10.0.0.1 {_openssh_pubkey(sample_rsa_key)} "
-        f"10.0.0.1 {_openssh_pubkey(other_rsa_key)}"
+        f"192.0.2.1 {_openssh_pubkey(sample_rsa_key)} "
+        f"192.0.2.1 {_openssh_pubkey(other_rsa_key)}"
     )
     manager = FileOperationManager(known_hosts=flattened)
-    with mock.patch.object(paramiko.client.SSHClient, "connect") as connect_mock:
-        with pytest.raises(FileOperationError, match="separated by commas"):
-            manager._get_server_ssh_session("10.0.0.1", "user", "pass")
+    with (
+        mock.patch.object(paramiko.client.SSHClient, "connect") as connect_mock,
+        pytest.raises(FileOperationError, match="separated by commas"),
+    ):
+        manager._get_server_ssh_session("192.0.2.1", "user", "pass")
 
     connect_mock.assert_not_called()
 
 
 def test_get_server_sftp_session_reuses_ssh_session_and_closes_both() -> None:
     """SFTP sessions reuse _get_server_ssh_session() so host key validation applies."""
-    manager = FileOperationManager(known_hosts="10.0.0.1 ssh-rsa AAAA")
+    manager = FileOperationManager(known_hosts="192.0.2.1 ssh-rsa AAAA")
     mock_ssh = mock.MagicMock()
     mock_sftp = mock.MagicMock()
     original_sftp_close = mock_sftp.close
     mock_ssh.open_sftp.return_value = mock_sftp
 
-    with mock.patch.object(
-        manager, "_get_server_ssh_session", return_value=mock_ssh
-    ) as get_ssh:
-        sftp_client = manager._get_server_sftp_ssesion("10.0.0.1", "user", "pass")
+    with mock.patch.object(manager, "_get_server_ssh_session", return_value=mock_ssh) as get_ssh:
+        sftp_client = manager._get_server_sftp_ssesion("192.0.2.1", "user", "pass")
         sftp_client.close()
 
-    get_ssh.assert_called_once_with("10.0.0.1", "user", "pass", 22)
+    get_ssh.assert_called_once_with("192.0.2.1", "user", "pass", 22)
     mock_ssh.open_sftp.assert_called_once()
     original_sftp_close.assert_called_once()
     mock_ssh.close.assert_called_once()
@@ -308,11 +313,11 @@ def test_create_file_operation_manager_reads_known_hosts_config() -> None:
     siemplify = mock.MagicMock()
     with mock.patch(
         "file_operation.core.FileOperationManager.extract_configuration_param",
-        return_value="10.0.0.5 ssh-rsa AAAA",
+        return_value="192.0.2.5 ssh-rsa AAAA",
     ) as mock_extract:
         manager = create_file_operation_manager(siemplify)
 
-    assert manager.known_hosts == "10.0.0.5 ssh-rsa AAAA"
+    assert manager.known_hosts == "192.0.2.5 ssh-rsa AAAA"
     mock_extract.assert_called_once_with(
         siemplify,
         provider_name="FileOperation",
@@ -327,7 +332,7 @@ _LINUX_ACTION_CASES = [
         "Tarzip Files Linux",
         "targz_over_ssh_linux",
         {
-            "server_ip": "10.0.0.1",
+            "server_ip": "192.0.2.1",
             "username": "user",
             "password": "pass",
             "source_folder": "/src",
@@ -341,7 +346,7 @@ _LINUX_ACTION_CASES = [
         "Zip Files Linux",
         "zip_over_ssh_linux",
         {
-            "server_ip": "10.0.0.1",
+            "server_ip": "192.0.2.1",
             "username": "user",
             "password": "pass",
             "source_folder": "/src",
@@ -356,11 +361,11 @@ _LINUX_ACTION_CASES = [
         "transfer_file_unix_to_unix",
         {
             "source_linux_file_path": "/src/a.txt",
-            "source_linux_ip": "10.0.0.1",
+            "source_linux_ip": "192.0.2.1",
             "source_linux_username": "user1",
             "source_linux_password": "pass1",
             "dest_linux_path": "/dst",
-            "dest_linux_ip": "10.0.0.2",
+            "dest_linux_ip": "192.0.2.2",
             "dest_linux_username": "user2",
             "dest_linux_password": "pass2",
             "keep_file": "True",
@@ -373,7 +378,7 @@ _LINUX_ACTION_CASES = [
         "transfer_file_unix_to_win",
         {
             "source_linux_file_path": "/src/a.txt",
-            "source_linux_ip": "10.0.0.1",
+            "source_linux_ip": "192.0.2.1",
             "source_linux_username": "user1",
             "source_linux_password": "pass1",
             "dest_win_path": "C:\\dst",
@@ -388,7 +393,7 @@ _LINUX_ACTION_CASES = [
         {
             "source_win_file_path": "C:\\src\\a.txt",
             "dest_linux_path": "/dst",
-            "dest_linux_ip": "10.0.0.2",
+            "dest_linux_ip": "192.0.2.2",
             "dest_linux_username": "user2",
             "dest_linux_password": "pass2",
             "keep_file": "True",
@@ -417,11 +422,7 @@ def test_linux_actions_use_create_file_operation_manager_and_succeed(
 
     with (
         mock.patch.object(action_module, "SiemplifyAction", return_value=siemplify),
-        mock.patch.object(
-            action_module,
-            "create_file_operation_manager",
-            return_value=mock_manager,
-        ) as create_mgr,
+        mock.patch.object(action_module, "create_file_operation_manager", return_value=mock_manager) as create_mgr,
     ):
         action_module.main()
 
@@ -430,28 +431,22 @@ def test_linux_actions_use_create_file_operation_manager_and_succeed(
     assert siemplify.end.call_args.args[1] == expected_result
 
 
-@pytest.mark.parametrize(
-    ("action_module", "action_name", "method_name", "params", "_expected_result"),
-    _LINUX_ACTION_CASES,
-)
+@pytest.mark.parametrize("action_case", _LINUX_ACTION_CASES)
 @pytest.mark.parametrize(
     "error_factory",
     [
         lambda _k: FileOperationError("Invalid Known Hosts entry 1: unable to parse host key."),
-        lambda _k: UnknownHostKeyError("Server '10.0.0.1' not found in known_hosts"),
-        lambda k: paramiko.BadHostKeyException("10.0.0.1", k, k),
+        lambda _k: UnknownHostKeyError("Server '192.0.2.1' not found in known_hosts"),
+        lambda k: paramiko.BadHostKeyException("192.0.2.1", k, k),
     ],
 )
 def test_linux_actions_handle_known_hosts_errors_cleanly(
-    action_module: object,
-    action_name: str,
-    method_name: str,
-    params: dict[str, str],
-    _expected_result: str,
+    action_case: tuple[object, str, str, dict[str, str], str],
     error_factory: object,
     sample_rsa_key: paramiko.RSAKey,
 ) -> None:
     """Each Linux action ends with EXECUTION_STATE_FAILED and clear reason on Known Hosts errors."""
+    action_module, action_name, method_name, params, _expected_result = action_case
     siemplify = mock.MagicMock()
     siemplify.parameters = params
     mock_manager = mock.MagicMock()
@@ -460,11 +455,7 @@ def test_linux_actions_handle_known_hosts_errors_cleanly(
 
     with (
         mock.patch.object(action_module, "SiemplifyAction", return_value=siemplify),
-        mock.patch.object(
-            action_module,
-            "create_file_operation_manager",
-            return_value=mock_manager,
-        ),
+        mock.patch.object(action_module, "create_file_operation_manager", return_value=mock_manager),
     ):
         action_module.main()
 
@@ -473,3 +464,21 @@ def test_linux_actions_handle_known_hosts_errors_cleanly(
         "False",
         EXECUTION_STATE_FAILED,
     )
+
+
+def test_transfer_file_unix_to_unix_closes_source_sftp_on_dest_failure() -> None:
+    """transfer_file_unix_to_unix closes src_sftp_client if connecting to dest_unix_ip fails."""
+    manager = FileOperationManager(known_hosts="192.0.2.1 ssh-rsa AAAA")
+    src_sftp = mock.MagicMock()
+
+    with (
+        mock.patch.object(
+            manager,
+            "_get_server_sftp_ssesion",
+            side_effect=[src_sftp, UnknownHostKeyError("Server '192.0.2.2' not found in known_hosts")],
+        ),
+        pytest.raises(UnknownHostKeyError, match="not found in known_hosts"),
+    ):
+        manager.transfer_file_unix_to_unix("192.0.2.1", "u", "p", "/a", "192.0.2.2", "u", "p", "/b")
+
+    src_sftp.close.assert_called_once()
