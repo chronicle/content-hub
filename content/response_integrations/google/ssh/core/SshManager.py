@@ -224,9 +224,7 @@ def _validate_hashed_hostname(hostname: str, entry_num: int) -> None:
     """Validate an OpenSSH HMAC-SHA1 hashed hostname (|1|<salt>|<hash>)."""
     parts = hostname.split("|")
     if len(parts) != 4 or parts[0] != "" or parts[1] != "1":
-        raise SshManagerError(
-            f"Invalid Known Hosts entry {entry_num}: invalid hashed hostname '{hostname}'."
-        )
+        raise SshManagerError(f"Invalid Known Hosts entry {entry_num}: invalid hashed hostname '{hostname}'.")
     try:
         salt = base64.b64decode(parts[2], validate=True)
         digest = base64.b64decode(parts[3], validate=True)
@@ -296,9 +294,7 @@ def _split_known_hosts_entries(known_hosts_text: str) -> list[tuple[int, str]]:
         )
     chunks: list[tuple[int, str]] = []
     while remaining:
-        match = KNOWN_HOSTS_KEY_END_COMMA_PATTERN.match(
-            remaining
-        ) or KNOWN_HOSTS_COMMENT_COMMA_PATTERN.match(remaining)
+        match = KNOWN_HOSTS_KEY_END_COMMA_PATTERN.match(remaining) or KNOWN_HOSTS_COMMENT_COMMA_PATTERN.match(remaining)
         if match:
             entry_text = match.group(1).strip()
             if entry_text:
@@ -326,13 +322,9 @@ def parse_known_hosts(known_hosts_text: str) -> list[HostKeyEntry]:
         try:
             entry = HostKeyEntry.from_line(normalized, entry_num)
         except (paramiko.SSHException, InvalidHostKey, ValueError) as err:
-            raise SshManagerError(
-                f"Invalid Known Hosts entry {entry_num}: {err}"
-            ) from err
+            raise SshManagerError(f"Invalid Known Hosts entry {entry_num}: {err}") from err
         if entry is None:
-            raise SshManagerError(
-                f"Invalid Known Hosts entry {entry_num}: unable to parse host key."
-            )
+            raise SshManagerError(f"Invalid Known Hosts entry {entry_num}: unable to parse host key.")
         for hostname in entry.hostnames:
             if hostname.startswith("|"):
                 _validate_hashed_hostname(hostname, entry_num)
@@ -387,9 +379,7 @@ class SshManager:
         if self.known_hosts:
             entries = parse_known_hosts(self.known_hosts)
             if not entries:
-                raise SshManagerError(
-                    "Invalid Known Hosts: no valid host key entries found."
-                )
+                raise SshManagerError("Invalid Known Hosts: no valid host key entries found.")
             policy = KnownHostsPolicy(entries)
             self.client.set_missing_host_key_policy(policy)
 
@@ -400,9 +390,7 @@ class SshManager:
             allowed_algorithms: set[str] = set()
             for key in matching_keys:
                 key_name = key.get_name()
-                allowed_algorithms.update(
-                    HOST_KEY_ALGORITHM_MAP.get(key_name, (key_name,))
-                )
+                allowed_algorithms.update(HOST_KEY_ALGORITHM_MAP.get(key_name, (key_name,)))
             disabled_keys = [
                 alg
                 for alg in paramiko.Transport._preferred_keys
@@ -431,10 +419,8 @@ class SshManager:
         try:
             self.client.connect(self.server, **connect_kwargs)
         except paramiko.SSHException as err:
-            if (
-                disabled_algorithms
-                and "no acceptable host key" in str(err).lower()
-            ):
+            self.client.close()
+            if disabled_algorithms and "no acceptable host key" in str(err).lower():
                 raise UnknownHostKeyError(
                     f"Host key for server {self._server_hostkey_name()!r} does not match: "
                     "server offered no key matching the configured Known Hosts algorithms."
@@ -447,7 +433,11 @@ class SshManager:
         :return: {object} sftp client object (paramiko data model)
         """
         self._create_ssh_client()
-        return self.client.open_sftp()
+        try:
+            return self.client.open_sftp()
+        except Exception:
+            self.client.close()
+            raise
 
     def _run_command(self, command):
         """
@@ -806,28 +796,16 @@ class SshManager:
 
 def create_ssh_manager(siemplify: SiemplifyAction) -> SshManager:
     """Build an SshManager from action parameters and integration configuration."""
-    server = extract_action_param(
-        siemplify, param_name="Remote Server", is_mandatory=True
-    )
-    username = extract_action_param(
-        siemplify, param_name="Remote Username", is_mandatory=True
-    )
+    server = extract_action_param(siemplify, param_name="Remote Server", is_mandatory=True)
+    username = extract_action_param(siemplify, param_name="Remote Username", is_mandatory=True)
     password = extract_action_param(
         siemplify,
         param_name="Remote Password",
         is_mandatory=True,
         remove_whitespaces=False,
     )
-    port = extract_action_param(
-        siemplify, param_name="Remote Port", input_type=int, default_value=22
-    )
+    port = extract_action_param(siemplify, param_name="Remote Port", input_type=int, default_value=22)
     known_hosts = extract_configuration_param(
         siemplify, provider_name="SSH", param_name="Known Hosts", default_value=""
     )
-    return SshManager(
-        server,
-        username,
-        password,
-        port,
-        known_hosts=known_hosts,
-    )
+    return SshManager(server, username, password, port, known_hosts=known_hosts)

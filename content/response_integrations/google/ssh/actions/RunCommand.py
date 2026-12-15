@@ -30,11 +30,7 @@ def main():
     try:
         status_code, output, error = ssh_wrapper.run_command(command)
     except SSH_KNOWN_HOSTS_ERRORS as err:
-        siemplify.end(
-            f'Error executing action "Run Command". Reason: {err}',
-            "False",
-            EXECUTION_STATE_FAILED,
-        )
+        siemplify.end(f'Error executing action "Run Command". Reason: {err}', "False", EXECUTION_STATE_FAILED)
         return
     json_results = {}
     if status_code == 0:

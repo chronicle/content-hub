@@ -31,11 +31,7 @@ def main():
     try:
         output_message, status_code = ssh_wrapper.delete_iptables_rule(rule)
     except SSH_KNOWN_HOSTS_ERRORS as err:
-        siemplify.end(
-            f'Error executing action "Delete Firewall Rule". Reason: {err}',
-            "False",
-            EXECUTION_STATE_FAILED,
-        )
+        siemplify.end(f'Error executing action "Delete Firewall Rule". Reason: {err}', "False", EXECUTION_STATE_FAILED)
         return
 
     if status_code == 0:

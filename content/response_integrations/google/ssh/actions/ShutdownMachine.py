@@ -29,11 +29,7 @@ def main():
     try:
         status_code = ssh_wrapper.shutdown(siemplify.parameters["Wait Time"])
     except SSH_KNOWN_HOSTS_ERRORS as err:
-        siemplify.end(
-            f'Error executing action "Shutdown Machine". Reason: {err}',
-            "False",
-            EXECUTION_STATE_FAILED,
-        )
+        siemplify.end(f'Error executing action "Shutdown Machine". Reason: {err}', "False", EXECUTION_STATE_FAILED)
         return
     if status_code == -1:
         results = "True"

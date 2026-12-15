@@ -27,15 +27,9 @@ def main():
     ssh_wrapper = create_ssh_manager(siemplify)
 
     try:
-        status_code, output, error = ssh_wrapper.execute_program(
-            siemplify.parameters["Remote Program Path"]
-        )
+        status_code, output, error = ssh_wrapper.execute_program(siemplify.parameters["Remote Program Path"])
     except SSH_KNOWN_HOSTS_ERRORS as err:
-        siemplify.end(
-            f'Error executing action "Execute Program". Reason: {err}',
-            "False",
-            EXECUTION_STATE_FAILED,
-        )
+        siemplify.end(f'Error executing action "Execute Program". Reason: {err}', "False", EXECUTION_STATE_FAILED)
         return
     if status_code == 0:
         results = "True"

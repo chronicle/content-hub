@@ -30,11 +30,7 @@ def main():
     try:
         status_code = ssh_wrapper.logoff_user(username)
     except SSH_KNOWN_HOSTS_ERRORS as err:
-        siemplify.end(
-            f'Error executing action "Logoff User". Reason: {err}',
-            "False",
-            EXECUTION_STATE_FAILED,
-        )
+        siemplify.end(f'Error executing action "Logoff User". Reason: {err}', "False", EXECUTION_STATE_FAILED)
         return
 
     if status_code == 0:

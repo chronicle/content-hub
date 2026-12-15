@@ -29,11 +29,7 @@ def main():
     try:
         status_code, output, error = ssh_wrapper.list_process()
     except SSH_KNOWN_HOSTS_ERRORS as err:
-        siemplify.end(
-            f'Error executing action "List Processes". Reason: {err}',
-            "False",
-            EXECUTION_STATE_FAILED,
-        )
+        siemplify.end(f'Error executing action "List Processes". Reason: {err}', "False", EXECUTION_STATE_FAILED)
         return
     json_results = {}
 
