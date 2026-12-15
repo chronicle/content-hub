@@ -310,7 +310,7 @@ def test_get_report_action_with_param(mocker: Any) -> None:
     mock_siemplify.target_entities = []
 
     mocker.patch.object(GetReport, "SiemplifyAction", return_value=mock_siemplify)
-    mocker.patch.object(GetReport, "extract_action_param", return_value=SAMPLE_MD5)
+    mocker.patch.object(GetReport, "extract_action_param", side_effect=[SAMPLE_MD5, ""])
 
     report_data = {
         "file_info": {"malware": "yes", "md5": SAMPLE_MD5},
@@ -342,6 +342,99 @@ def test_get_report_action_with_param(mocker: Any) -> None:
     )
 
 
+def test_get_report_action_with_param_fields_to_return(mocker: Any) -> None:
+    mock_siemplify = mocker.Mock()
+    mock_siemplify.result = mocker.create_autospec(ScriptResult, instance=True)
+    mock_siemplify.parameters = {"File Hash": SAMPLE_MD5, "Fields To Return": "file_info.md5,task_info.report.verdict"}
+    mock_siemplify.target_entities = []
+
+    mocker.patch.object(GetReport, "SiemplifyAction", return_value=mock_siemplify)
+    mocker.patch.object(
+        GetReport,
+        "extract_action_param",
+        side_effect=[SAMPLE_MD5, "file_info.md5,task_info.report.verdict"],
+    )
+
+    report_data = {
+        "file_info": {"malware": "yes", "md5": SAMPLE_MD5},
+        "task_info": {
+            "report": [
+                {"version": "2.0", "verdict": "malware"},
+                {"version": "2.0", "verdict": "benign"},
+            ]
+        },
+    }
+    mock_mgr = mocker.Mock()
+    mock_mgr.get_report.return_value = report_data
+    mock_mgr.get_pdf_report.return_value = {
+        "filename": f"{SAMPLE_MD5}.pdf",
+        "content": b"%PDF data",
+    }
+    mocker.patch.object(GetReport.WildfireManager, "from_siemplify", return_value=mock_mgr)
+
+    GetReport.main()
+
+    mock_siemplify.result.add_result_json.assert_called_once_with([
+        {
+            "file_info": {"md5": SAMPLE_MD5},
+            "task_info": {"report": [{"verdict": "malware"}, {"verdict": "benign"}]},
+        }
+    ])
+    mock_siemplify.result.add_attachment.assert_called_once()
+    mock_siemplify.result.add_data_table.assert_called_once()
+    mock_siemplify.end.assert_called_once_with(
+        f"Successfully downloaded report for {SAMPLE_MD5} using Palo Alto Wildfire.",
+        True,
+        EXECUTION_STATE_COMPLETED,
+    )
+
+
+def test_get_report_action_with_entities_fields_to_return(mocker: Any) -> None:
+    entity = MockEntity(SAMPLE_MD5, EntityTypes.FILEHASH)
+    mock_siemplify = mocker.Mock()
+    mock_siemplify.result = mocker.create_autospec(ScriptResult, instance=True)
+    mock_siemplify.parameters = {"Fields To Return": "task_info"}
+    mock_siemplify.target_entities = [entity]
+
+    mocker.patch.object(GetReport, "SiemplifyAction", return_value=mock_siemplify)
+    mocker.patch.object(GetReport, "extract_action_param", side_effect=["", "task_info"])
+
+    report_data = {
+        "file_info": {"malware": "yes", "md5": SAMPLE_MD5},
+        "task_info": {"report": {"verdict": "malware"}},
+    }
+    mock_mgr = mocker.Mock()
+    mock_mgr.get_report.return_value = report_data
+    mock_mgr.get_pdf_report.return_value = {
+        "filename": f"{SAMPLE_MD5}.pdf",
+        "content": b"%PDF data",
+    }
+    mocker.patch.object(GetReport.WildfireManager, "from_siemplify", return_value=mock_mgr)
+
+    GetReport.main()
+
+    mock_siemplify.result.add_result_json.assert_called_once_with([{"task_info": {"report": {"verdict": "malware"}}}])
+    mock_siemplify.result.add_entity_attachment.assert_called_once()
+    mock_siemplify.result.add_entity_table.assert_called_once()
+    mock_siemplify.add_entity_insight.assert_called_once()
+    assert entity.is_suspicious is True
+    assert entity.additional_properties == {"Wildfire_malware": "yes", "Wildfire_md5": SAMPLE_MD5}
+
+
+def test_get_report_build_fields_tree() -> None:
+    assert GetReport._build_fields_tree(None) == {}
+    assert GetReport._build_fields_tree("") == {}
+    assert GetReport._build_fields_tree(" , ,") == {}
+    assert GetReport._build_fields_tree("file_info, task_info.report.verdict") == {
+        "file_info": None,
+        "task_info": {"report": {"verdict": None}},
+    }
+    assert GetReport._build_fields_tree("task_info,task_info.report.verdict") == {"task_info": None}
+    assert GetReport._build_fields_tree("task_info.report.verdict,task_info.report.version") == {
+        "task_info": {"report": {"verdict": None, "version": None}},
+    }
+
+
 def test_get_report_action_with_param_not_found(mocker: Any) -> None:
     mock_siemplify = mocker.Mock()
     mock_siemplify.result = mocker.create_autospec(ScriptResult, instance=True)
@@ -349,7 +442,7 @@ def test_get_report_action_with_param_not_found(mocker: Any) -> None:
     mock_siemplify.target_entities = []
 
     mocker.patch.object(GetReport, "SiemplifyAction", return_value=mock_siemplify)
-    mocker.patch.object(GetReport, "extract_action_param", return_value=SAMPLE_MD5)
+    mocker.patch.object(GetReport, "extract_action_param", side_effect=[SAMPLE_MD5, ""])
 
     mock_mgr = mocker.Mock()
     mock_mgr.get_report.side_effect = WildfireNotFoundError(f"Report is not available for {SAMPLE_MD5}")
@@ -541,7 +634,7 @@ def test_get_report_action_failure(mocker: Any) -> None:
     mock_siemplify.target_entities = []
 
     mocker.patch.object(GetReport, "SiemplifyAction", return_value=mock_siemplify)
-    mocker.patch.object(GetReport, "extract_action_param", return_value=SAMPLE_MD5)
+    mocker.patch.object(GetReport, "extract_action_param", side_effect=[SAMPLE_MD5, ""])
 
     mock_mgr = mocker.Mock()
     mock_mgr.get_report.side_effect = RuntimeError("WildFire report unavailable")

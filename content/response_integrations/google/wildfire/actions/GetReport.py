@@ -28,6 +28,62 @@ from ..core.WildfireManager import WildfireManager, WildfireManagerError, Wildfi
 INTEGRATION_NAME = "Wildfire"
 INTEGRATION_DISPLAY_NAME = "Palo Alto Wildfire"
 ACTION_NAME = "Get Report"
+FIELDS_DELIMITER = ","
+NESTED_KEYS_DELIMITER = "."
+
+
+def _build_fields_tree(fields_to_return: str | None) -> dict[str, Any]:
+    """Parse the "Fields To Return" value into a tree of the requested report keys.
+
+    Args:
+        fields_to_return: Comma-separated list of report keys. Nested keys are
+            separated with a dot.
+
+    Returns:
+        A tree of the requested keys, where None marks a key that is returned in
+        full. An empty tree means that the full report is returned.
+
+    """
+    tree: dict[str, Any] = {}
+    for field in (fields_to_return or "").split(FIELDS_DELIMITER):
+        keys = [key.strip() for key in field.split(NESTED_KEYS_DELIMITER) if key.strip()]
+        node = tree
+        for index, key in enumerate(keys):
+            if index == len(keys) - 1:
+                node[key] = None
+            elif key not in node:
+                node[key] = {}
+                node = node[key]
+            elif node[key] is None:
+                break
+            else:
+                node = node[key]
+    return tree
+
+
+def _select_fields(data: Any, fields_tree: dict[str, Any]) -> Any:
+    """Keep only the requested keys of the data. Lists are filtered item by item."""
+    if isinstance(data, list):
+        return [_select_fields(item, fields_tree) for item in data]
+    if not isinstance(data, dict):
+        return data
+
+    selected: dict[str, Any] = {}
+    for key, value in data.items():
+        if key not in fields_tree:
+            continue
+        if fields_tree[key] is None:
+            selected[key] = value
+        elif isinstance(value, (dict, list)):
+            selected[key] = _select_fields(value, fields_tree[key])
+    return selected
+
+
+def _get_json_result(report: dict[str, Any], fields_tree: dict[str, Any]) -> dict[str, Any]:
+    """Return the report for the JSON result: the full report or the requested fields only."""
+    if not fields_tree:
+        return report
+    return _select_fields(report, fields_tree)
 
 
 def _attach_pdf_to_case(
@@ -86,6 +142,7 @@ def _process_file_hash(
     siemplify: SiemplifyAction,
     wildfire_manager: WildfireManager,
     file_hash: str,
+    fields_tree: dict[str, Any],
 ) -> tuple[str, bool, int]:
     try:
         report = wildfire_manager.get_report(file_hash)
@@ -100,7 +157,7 @@ def _process_file_hash(
         siemplify.LOGGER.exception(f"Failed to download report for hash {file_hash}")
         return f'Error executing action "{ACTION_NAME}". Reason: {e}', False, EXECUTION_STATE_FAILED
 
-    siemplify.result.add_result_json([report])
+    siemplify.result.add_result_json([_get_json_result(report, fields_tree)])
 
     if report.get("task_info"):
         flat_reports = dict_to_flat(report["task_info"])
@@ -165,6 +222,7 @@ def _format_entity_results(
 def _process_entities(
     siemplify: SiemplifyAction,
     wildfire_manager: WildfireManager,
+    fields_tree: dict[str, Any],
 ) -> tuple[str, bool, int]:
     enriched_entities: list[Any] = []
     not_found_entities: list[str] = []
@@ -178,7 +236,7 @@ def _process_entities(
                 report = wildfire_manager.get_report(entity.identifier)
                 _enrich_entity(siemplify, wildfire_manager, entity, report)
                 enriched_entities.append(entity)
-                json_results.append(report)
+                json_results.append(_get_json_result(report, fields_tree))
             except WildfireNotFoundError:
                 siemplify.LOGGER.info(f"Report not found for entity {entity.identifier}")
                 not_found_entities.append(entity.identifier)
@@ -207,6 +265,13 @@ def main() -> None:
         is_mandatory=False,
         print_value=True,
     )
+    fields_to_return = extract_action_param(
+        siemplify,
+        param_name="Fields To Return",
+        is_mandatory=False,
+        print_value=True,
+    )
+    fields_tree = _build_fields_tree(fields_to_return)
 
     try:
         wildfire_manager = WildfireManager.from_siemplify(siemplify)
@@ -216,9 +281,9 @@ def main() -> None:
         return
 
     if file_hash:
-        msg, is_success, status = _process_file_hash(siemplify, wildfire_manager, file_hash)
+        msg, is_success, status = _process_file_hash(siemplify, wildfire_manager, file_hash, fields_tree)
     else:
-        msg, is_success, status = _process_entities(siemplify, wildfire_manager)
+        msg, is_success, status = _process_entities(siemplify, wildfire_manager, fields_tree)
 
     siemplify.end(msg, is_success, status)
 
