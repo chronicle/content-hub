@@ -38,20 +38,14 @@ def _replace_last_char(value: str, char: str) -> str:
     return f"{value[:-1]}{char}"
 
 
-@pytest.mark.parametrize(
-    "file_hash",
-    [VALID_SHA1, VALID_SHA1.upper(), "0123456789abcdefABCDEF0123456789abcdef01"],
-)
+@pytest.mark.parametrize("file_hash", [VALID_SHA1, VALID_SHA1.upper(), "0123456789abcdefABCDEF0123456789abcdef01"])
 def test_is_valid_sh1_accepts_ascii_hex(file_hash: str) -> None:
     """Verify 40-character ASCII hex strings are valid SHA1 hashes in any letter case."""
     assert is_valid_sh1(file_hash) is True
     assert is_valid_md5(file_hash) is False
 
 
-@pytest.mark.parametrize(
-    "file_hash",
-    [VALID_MD5, VALID_MD5.upper(), "0123456789abcdefABCDEF0123456789"],
-)
+@pytest.mark.parametrize("file_hash", [VALID_MD5, VALID_MD5.upper(), "0123456789abcdefABCDEF0123456789"])
 def test_is_valid_md5_accepts_ascii_hex(file_hash: str) -> None:
     """Verify 32-character ASCII hex strings are valid MD5 hashes in any letter case."""
     assert is_valid_md5(file_hash) is True
@@ -91,10 +85,7 @@ def test_hash_validators_reject_non_ascii_digits(valid_hash: str, digit: str) ->
     assert is_valid_md5(file_hash) is False
 
 
-@pytest.mark.parametrize(
-    ("file_hash", "expected"),
-    [(VALID_SHA1, (VALID_SHA1, None)), (VALID_MD5, (None, VALID_MD5))],
-)
+@pytest.mark.parametrize(("file_hash", "expected"), [(VALID_SHA1, (VALID_SHA1, None)), (VALID_MD5, (None, VALID_MD5))])
 def test_get_file_hash_returns_hash_by_type(
     file_hash: str,
     expected: tuple[str | None, str | None],
