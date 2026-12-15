@@ -246,10 +246,10 @@ def get_case_variants(identifier: str) -> list[str]:
     existing exact matches keep working), then in lowercase if that differs.
 
     Args:
-        identifier (str): The entity identifier.
+        identifier: The entity identifier.
 
     Returns:
-        list[str]: The identifier as given, followed by its lowercase form if different.
+        The identifier as given, followed by its lowercase form if different.
 
     """
     variants = [identifier]

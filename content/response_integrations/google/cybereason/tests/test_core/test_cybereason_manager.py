@@ -12,12 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Hostname letter-case handling in CybereasonManager lookups (b/586914190)."""
+"""Hostname letter-case handling in CybereasonManager lookups."""
 
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import TYPE_CHECKING
 
 import pytest
 import requests
@@ -27,6 +27,9 @@ from cybereason.core.CybereasonManager import CybereasonManager
 from cybereason.core.exceptions import CybereasonManagerNotFoundError
 from cybereason.core.utils import get_case_variants
 from cybereason.tests.common import CONFIG
+
+if TYPE_CHECKING:
+    from TIPCommon.types import SingleJson
 
 STORED_FQDN = "cr-win11-t2.domain.com"
 STORED_MACHINE_NAME = "CR-WIN11-T2"
@@ -42,7 +45,7 @@ STORED_SENSOR = {
 MACHINE_GUID = "machine-guid-1"
 
 
-def _json_response(payload: dict[str, Any]) -> requests.Response:
+def _json_response(payload: SingleJson) -> requests.Response:
     response = requests.Response()
     response.status_code = 200
     response._content = json.dumps(payload).encode()
@@ -56,7 +59,7 @@ class FakeCybereason:
     def __init__(self) -> None:
         self.sensor_queries: list[str] = []
 
-    def post(self, url: str, payload: dict[str, Any] | None) -> requests.Response:
+    def post(self, url: str, payload: SingleJson | None) -> requests.Response:
         if url.endswith("/login.html"):
             return _json_response({})
 
@@ -74,11 +77,7 @@ class FakeCybereason:
 @pytest.fixture
 def fake_api(monkeypatch: pytest.MonkeyPatch) -> FakeCybereason:
     api = FakeCybereason()
-    monkeypatch.setattr(
-        requests.Session,
-        "post",
-        lambda _session, url, **kwargs: api.post(url, kwargs.get("json")),
-    )
+    monkeypatch.setattr(requests.Session, "post", lambda _session, url, **kwargs: api.post(url, kwargs.get("json")))
     return api
 
 
@@ -108,7 +107,9 @@ class TestGetCaseVariants:
 
 class TestGetSensorDetails:
     def test_uppercase_hostname_is_found_with_lowercase_retry(
-        self, manager: CybereasonManager, fake_api: FakeCybereason
+        self,
+        manager: CybereasonManager,
+        fake_api: FakeCybereason,
     ) -> None:
         sensor = manager.get_sensor_details("CR-WIN11-T2.DOMAIN.COM", HOSTNAME_SENSOR_KEY)
 
@@ -163,7 +164,9 @@ class TestGetMachineGuidByNameOrFqdn:
         return calls
 
     def test_uppercase_fqdn_is_found_with_lowercase_retry(
-        self, manager: CybereasonManager, lookups: list[tuple[str, str]]
+        self,
+        manager: CybereasonManager,
+        lookups: list[tuple[str, str]],
     ) -> None:
         guid = manager.get_machine_guid_by_name_or_fqdn("CR-WIN11-T2.DOMAIN.COM")
 
@@ -176,7 +179,9 @@ class TestGetMachineGuidByNameOrFqdn:
         ]
 
     def test_exact_machine_name_does_not_retry(
-        self, manager: CybereasonManager, lookups: list[tuple[str, str]]
+        self,
+        manager: CybereasonManager,
+        lookups: list[tuple[str, str]],
     ) -> None:
         guid = manager.get_machine_guid_by_name_or_fqdn(STORED_MACHINE_NAME)
 

@@ -13,21 +13,17 @@
 # limitations under the License.
 
 from __future__ import annotations
+
 import base64
 import binascii
 import re
 from typing import TYPE_CHECKING
+from urllib.parse import urljoin
 
 import requests
-
 from soar_sdk.SiemplifyDataModel import EntityTypes
-from .CybereasonParser import CybereasonParser
 from soar_sdk.SiemplifyUtils import convert_datetime_to_unix_time
 
-from .utils import get_case_variants, get_hash_type
-from urllib.parse import urljoin
-from .exceptions import *
-from .exceptions import CybereasonManagerNotFoundError
 from .constants import (
     CONNECTION_KEY,
     FAILURE_STATUS,
@@ -46,6 +42,10 @@ from .constants import (
     SHA1,
     STATUSES,
 )
+from .CybereasonParser import CybereasonParser
+from .exceptions import *
+from .exceptions import CybereasonManagerNotFoundError
+from .utils import get_case_variants, get_hash_type
 
 if TYPE_CHECKING:
     from .datamodels import Sensor
@@ -374,20 +374,11 @@ class CybereasonManager:
         msg = f"Machine guid was not found neither by Element Name nor by FQDN for value {machine_identifier}"
         raise CybereasonManagerNotFoundError(msg)
 
-    def _get_machine_guid_by_exact_name_or_fqdn(
-        self,
-        machine_identifier: str,
-        *,
-        exact_match: bool = True,
-    ) -> str:
+    def _get_machine_guid_by_exact_name_or_fqdn(self, machine_identifier: str, *, exact_match: bool = True) -> str:
         """Get the machine GUID by Element Name, then by FQDN, using the value as given.
 
-        Args:
-            machine_identifier (str): The machine name or FQDN to search for.
-            exact_match (bool): Whether to search for an exact match or "contains".
-
         Returns:
-            str: The GUID of the machine.
+            The GUID of the machine.
 
         """
         try:
@@ -1208,14 +1199,10 @@ class CybereasonManager:
         return None
 
     def _get_sensor_details_by_value(self, value: str, field_name: str) -> Sensor | None:
-        """Get sensor details, matching the given value exactly.
-
-        Args:
-            value (str): The value to search with.
-            field_name (str): The name of the field to search by.
+        """Get the first sensor whose field exactly matches the value.
 
         Returns:
-            Sensor | None: The first matching sensor, or None if there is no match.
+            The matching sensor, or None if there is no match.
 
         """
         payload = {
