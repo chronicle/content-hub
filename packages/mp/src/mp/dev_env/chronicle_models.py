@@ -72,10 +72,15 @@ class ExportResponse(_ChronicleModel):
 
 
 class WorkflowMenuCard(_ChronicleModel):
-    """A playbook or workflow menu card subset for identifier resolution."""
+    """A playbook or workflow menu card subset for identifier and folder resolution."""
 
     name: str | None = None
     identifier: str | None = None
+    category_name: str | None = None
+    category_id: int | str | None = None
+    is_enabled: bool | None = None
+    playbook_type: int | str | None = None
+    environments: list[str] | None = None
 
 
 class WorkflowMenuCardsResponse(_ChronicleModel):
