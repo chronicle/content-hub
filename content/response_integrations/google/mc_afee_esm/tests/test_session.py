@@ -79,11 +79,7 @@ def test_get_hashed_configs_uses_expected_pbkdf2_parameters() -> None:
         separators=(",", ":"),
     ).encode("utf-8")
 
-    with patch.object(
-        McAfeeESMSessionModule.hashlib,
-        "pbkdf2_hmac",
-        wraps=hashlib.pbkdf2_hmac,
-    ) as mock_kdf:
+    with patch.object(McAfeeESMSessionModule.hashlib, "pbkdf2_hmac", wraps=hashlib.pbkdf2_hmac) as mock_kdf:
         digest = session.get_hashed_configs()
 
     mock_kdf.assert_called_once_with(
@@ -104,22 +100,12 @@ def test_get_hashed_configs_caches_and_invalidates_on_mutation() -> None:
     session = _make_session()
     with (
         patch.object(McAfeeESMSessionModule, "CONFIG_HASH_ITERATIONS", 1_000),
-        patch.object(
-            McAfeeESMSessionModule.hashlib,
-            "pbkdf2_hmac",
-            wraps=hashlib.pbkdf2_hmac,
-        ) as mock_kdf,
+        patch.object(McAfeeESMSessionModule.hashlib, "pbkdf2_hmac", wraps=hashlib.pbkdf2_hmac) as mock_kdf,
     ):
         initial = session.get_hashed_configs()
-        assert session.get_token_file_name() == ACTION_TOKEN_FILE_NAME.format(
-            hashed_configs=initial,
-        )
-        assert session.get_action_token_db_key() == ACTION_TOKEN_DB_KEY.format(
-            hashed_configs=initial,
-        )
-        assert session.get_connector_token_db_key() == CONNECTOR_TOKEN_DB_KEY.format(
-            hashed_configs=initial,
-        )
+        assert session.get_token_file_name() == ACTION_TOKEN_FILE_NAME.format(hashed_configs=initial)
+        assert session.get_action_token_db_key() == ACTION_TOKEN_DB_KEY.format(hashed_configs=initial)
+        assert session.get_connector_token_db_key() == CONNECTOR_TOKEN_DB_KEY.format(hashed_configs=initial)
         assert mock_kdf.call_count == 1
 
         session.esm_password = "rotated-value"  # ruff:ignore[hardcoded-password-string]
@@ -195,9 +181,7 @@ def test_connector_and_action_token_paths_use_derived_key() -> None:
         connector_digest = connector_session.get_hashed_configs()
 
         assert action_digest == connector_digest
-        assert action_session.get_token_full_path() == ACTION_TOKEN_FILE_NAME.format(
-            hashed_configs=action_digest,
-        )
+        assert action_session.get_token_full_path() == ACTION_TOKEN_FILE_NAME.format(hashed_configs=action_digest)
         assert (
             connector_session.get_token_full_path()
             == CONNECTOR_TOKEN_FILE_NAME.format(hashed_configs=connector_digest)
@@ -209,31 +193,20 @@ def test_action_save_and_load_token_roundtrip_and_cache_miss() -> None:
     stored_properties: dict[tuple[int, str, str], str] = {}
     session = _make_session(is_connector=False)
     session.siemplify_scope.set_context_property.side_effect = (
-        lambda ctx_type, identifier, key, value: stored_properties.__setitem__(
-            (ctx_type, identifier, key),
-            value,
-        )
+        lambda ctx_type, identifier, key, value: stored_properties.__setitem__((ctx_type, identifier, key), value)
     )
     session.siemplify_scope.get_context_property.side_effect = (
-        lambda ctx_type, identifier, key: stored_properties.get(
-            (ctx_type, identifier, key),
-        )
+        lambda ctx_type, identifier, key: stored_properties.get((ctx_type, identifier, key))
     )
 
     with patch.object(McAfeeESMSessionModule, "CONFIG_HASH_ITERATIONS", 1_000):
         generated = {"Cookie": "fresh-jwt", "X-Xsrf-Token": "fresh-xsrf"}
-        with patch.object(
-            session,
-            "generate_token",
-            return_value=generated,
-        ) as mock_generate:
+        with patch.object(session, "generate_token", return_value=generated) as mock_generate:
             assert session.load_token() == generated
             mock_generate.assert_called_once()
 
         session.save_token("cached-jwt", "cached-xsrf")
-        expected_key = ACTION_TOKEN_DB_KEY.format(
-            hashed_configs=session.get_hashed_configs(),
-        )
+        expected_key = ACTION_TOKEN_DB_KEY.format(hashed_configs=session.get_hashed_configs())
         assert (0, ACTION_TOKEN_IDENTIFIER, expected_key) in stored_properties
 
         loaded = session.load_token()
@@ -245,22 +218,12 @@ def test_connector_save_and_load_token_uses_derived_file_and_db_key() -> None:
     session = _make_session(is_connector=True)
     stored_blob: dict[str, str] = {}
 
-    def fake_write_content(
-        siemplify: object,
-        content_to_write: str,
-        file_name: str,
-        db_key: str,
-    ) -> None:
+    def fake_write_content(siemplify: object, content_to_write: str, file_name: str, db_key: str) -> None:
         stored_blob["content"] = content_to_write
         stored_blob["file_name"] = file_name
         stored_blob["db_key"] = db_key
 
-    def fake_read_content(
-        siemplify: object,
-        file_name: str,
-        db_key: str,
-        default_value_to_return: str,
-    ) -> str:
+    def fake_read_content(siemplify: object, file_name: str, db_key: str, default_value_to_return: str) -> str:
         assert file_name == stored_blob["file_name"]
         assert db_key == stored_blob["db_key"]
         return stored_blob["content"]
@@ -273,13 +236,6 @@ def test_connector_save_and_load_token_uses_derived_file_and_db_key() -> None:
         digest = session.get_hashed_configs()
         session.save_token("conn-jwt", "conn-xsrf")
 
-        assert stored_blob["file_name"] == CONNECTOR_TOKEN_FILE_NAME.format(
-            hashed_configs=digest,
-        )
-        assert stored_blob["db_key"] == CONNECTOR_TOKEN_DB_KEY.format(
-            hashed_configs=digest,
-        )
-        assert session.load_token() == {
-            "Cookie": "conn-jwt",
-            "X-Xsrf-Token": "conn-xsrf",
-        }
+        assert stored_blob["file_name"] == CONNECTOR_TOKEN_FILE_NAME.format(hashed_configs=digest)
+        assert stored_blob["db_key"] == CONNECTOR_TOKEN_DB_KEY.format(hashed_configs=digest)
+        assert session.load_token() == {"Cookie": "conn-jwt", "X-Xsrf-Token": "conn-xsrf"}
