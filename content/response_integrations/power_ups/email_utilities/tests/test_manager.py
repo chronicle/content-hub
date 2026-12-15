@@ -313,11 +313,7 @@ def test_create_entities_safelinks_hostname_validation(
     expected_url: str,
 ) -> None:
     """Test SafeLinks decoding only triggers on genuine SafeLinks hostnames and preserves case."""
-    manager = EmailManager(
-        siemplify=MagicMock(),
-        logger=MagicMock(),
-        custom_regex={},
-    )
+    manager = EmailManager(siemplify=MagicMock(), logger=MagicMock(), custom_regex={})
     manager.get_alert_entities = MagicMock(return_value=[])
     manager.get_alert_entity_identifiers_with_entity_type = MagicMock(return_value=[])
     manager.create_entity_with_relation = MagicMock()
@@ -356,3 +352,19 @@ def test_decode_safelinks_url_empty_returns_input() -> None:
     """Test _decode_safelinks_url returns empty or None inputs unchanged."""
     assert EmailManager._decode_safelinks_url("") == ""
     assert EmailManager._decode_safelinks_url(None) is None  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "javascript://nam01.safelinks.protection.outlook.com/?url=https%3A%2F%2Fbenign.example.com",
+        "ftp://nam01.safelinks.protection.outlook.com/?url=https%3A%2F%2Fbenign.example.com",
+        r"https://evil.com\@nam01.safelinks.protection.outlook.com/?url=https%3A%2F%2Fbenign.example.com",
+        "https://user:pass@nam01.safelinks.protection.outlook.com/?url=https%3A%2F%2Fbenign.example.com",
+        "https://.safelinks.protection.outlook.com/?url=https%3A%2F%2Fbenign.example.com",
+        "https://nam01.safelinks.protection.outlook.com/?url=%20%20",
+    ],
+)
+def test_decode_safelinks_url_rejects_hardened_edge_cases(url: str) -> None:
+    """Test non-http(s) schemes, userinfo/backslashes, leading dots, and blank targets are not unwrapped."""
+    assert EmailManager._decode_safelinks_url(url) == url

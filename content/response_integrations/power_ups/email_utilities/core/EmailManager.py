@@ -1894,9 +1894,17 @@ class EmailManager:
             return url
         try:
             parsed_url = urlparse(url)
+            if (
+                parsed_url.scheme.lower() not in ("http", "https")
+                or parsed_url.username is not None
+                or parsed_url.password is not None
+                or "\\" in parsed_url.netloc
+            ):
+                return url
             hostname = (parsed_url.hostname or "").lower()
-            if hostname == "safelinks.protection.outlook.com" or hostname.endswith(
-                ".safelinks.protection.outlook.com"
+            if not hostname.startswith(".") and (
+                hostname == "safelinks.protection.outlook.com"
+                or hostname.endswith(".safelinks.protection.outlook.com")
             ):
                 query_params = parse_qs(parsed_url.query)
                 url_values = next(
@@ -1908,7 +1916,9 @@ class EmailManager:
                     None,
                 )
                 if url_values:
-                    return url_values[0]
+                    decoded_url = url_values[0].strip()
+                    if decoded_url:
+                        return decoded_url
         except ValueError:
             pass
         return url
