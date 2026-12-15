@@ -149,8 +149,8 @@ class RansomLeakSession(MockSession[MockRequest, MockResponse, RansomLeak]):
         assignment = self._product.assignments.get(request.url.path.split("/")[-1])
         if assignment is None:
             return MockResponse(content={"message": "Assignment not found"}, status_code=404)
-        response = {k: v for k, v in assignment["response"].items() if not k.startswith("deepLink")}
-        return MockResponse(content=response)
+        # Returned verbatim (deepLink* included): the integration must strip them itself.
+        return MockResponse(content=assignment["response"])
 
     @router.post(r"/api/external/v1/sdk/.+")
     def sdk_ok(self, _: MockRequest) -> MockResponse:

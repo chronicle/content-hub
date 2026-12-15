@@ -14,6 +14,8 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import pytest
 
 from ransomleak.core.data_models import AssignmentRequest, EnrollmentCounts, RansomLeakConfig
@@ -25,8 +27,11 @@ from ransomleak.core.exceptions import (
 )
 from ransomleak.core.ransomleak_manager import RansomLeakManager, validate_api_key, validate_api_root
 from ransomleak.core.utils import is_email, map_concurrently
-from ransomleak.tests.core.product import VALID_API_KEY, RansomLeak
-from ransomleak.tests.core.session import RansomLeakSession
+from ransomleak.tests.core.product import VALID_API_KEY
+
+if TYPE_CHECKING:
+    from ransomleak.tests.core.product import RansomLeak
+    from ransomleak.tests.core.session import RansomLeakSession
 
 API_ROOT = "https://acme.ransomleak.com"
 USER_ID = "3f1c2a9e-7b4d-4e2a-9c1f-0a1b2c3d4e5f"
@@ -55,7 +60,9 @@ def seeded(ransomleak: RansomLeak) -> RansomLeak:
 
 class TestConnectivity:
     def test_sends_bearer_key_to_authenticated_endpoint(
-        self, manager: RansomLeakManager, script_session: RansomLeakSession
+        self,
+        manager: RansomLeakManager,
+        script_session: RansomLeakSession,
     ) -> None:
         assert manager.test_connectivity() is True
         request = script_session.request_history[-1].request
@@ -68,7 +75,10 @@ class TestConnectivity:
             _manager(api_key="bad-key").test_connectivity()
 
     def test_falls_back_to_grafana_health_on_older_backend(
-        self, manager: RansomLeakManager, ransomleak: RansomLeak, script_session: RansomLeakSession
+        self,
+        manager: RansomLeakManager,
+        ransomleak: RansomLeak,
+        script_session: RansomLeakSession,
     ) -> None:
         ransomleak.health_endpoint_available = False
         assert manager.test_connectivity() is True
@@ -91,7 +101,10 @@ class TestUsers:
         assert user["id"] == USER_ID
 
     def test_lookup_sends_email_filter(
-        self, manager: RansomLeakManager, seeded: RansomLeak, script_session: RansomLeakSession
+        self,
+        manager: RansomLeakManager,
+        seeded: RansomLeak,
+        script_session: RansomLeakSession,
     ) -> None:
         manager.get_user_by_email("jane.doe@example.com")
         assert script_session.request_history[-1].request.kwargs["params"] == {
@@ -103,7 +116,9 @@ class TestUsers:
         assert manager.get_user_by_email("nobody@example.com") is None
 
     def test_invalid_email_rejected_locally(
-        self, manager: RansomLeakManager, script_session: RansomLeakSession
+        self,
+        manager: RansomLeakManager,
+        script_session: RansomLeakSession,
     ) -> None:
         with pytest.raises(RansomLeakValidationError):
             manager.get_user_by_email("DOMAIN\\jdoe")
@@ -135,7 +150,10 @@ class TestLearningPaths:
         assert manager.find_learning_path("missing") is None
 
     def test_enroll_by_email_returns_per_user_results(
-        self, manager: RansomLeakManager, seeded: RansomLeak, script_session: RansomLeakSession
+        self,
+        manager: RansomLeakManager,
+        seeded: RansomLeak,
+        script_session: RansomLeakSession,
     ) -> None:
         result = manager.enroll_learning_path(LP_ID, emails=["jane.doe@example.com", "ghost@example.com"], due_days=14)
         body = script_session.request_history[-1].request.kwargs["json"]
@@ -170,7 +188,9 @@ class TestLearningPaths:
 
 class TestAssignments:
     def test_create_is_idempotent_and_status_omits_deep_link(
-        self, manager: RansomLeakManager, seeded: RansomLeak
+        self,
+        manager: RansomLeakManager,
+        seeded: RansomLeak,
     ) -> None:
         first = manager.create_assignment(
             AssignmentRequest("phishing-introduction", "jane.doe@example.com", "key-1", reference="42"),
@@ -184,7 +204,10 @@ class TestAssignments:
         assert "deepLink" not in status
 
     def test_create_sends_source_and_reference(
-        self, manager: RansomLeakManager, seeded: RansomLeak, script_session: RansomLeakSession
+        self,
+        manager: RansomLeakManager,
+        seeded: RansomLeak,
+        script_session: RansomLeakSession,
     ) -> None:
         manager.create_assignment(
             AssignmentRequest("phishing-introduction", "jane.doe@example.com", "key-2", reference="42"),
@@ -205,7 +228,9 @@ class TestAssignments:
 
 class TestErrors:
     def test_server_error_message_is_surfaced(
-        self, monkeypatch: pytest.MonkeyPatch, manager: RansomLeakManager
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        manager: RansomLeakManager,
     ) -> None:
         from integration_testing.requests.response import MockResponse
 
@@ -294,7 +319,9 @@ class TestPathEncoding:
         assert url.endswith("/analytics")
 
     def test_traversal_id_does_not_leave_the_user_route(
-        self, monkeypatch: pytest.MonkeyPatch, manager: RansomLeakManager
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        manager: RansomLeakManager,
     ) -> None:
         from integration_testing.requests.response import MockResponse
 
@@ -319,7 +346,9 @@ class TestSessions:
         assert retry.allowed_methods == frozenset({"GET"})
 
     def test_close_closes_every_tracked_session(
-        self, monkeypatch: pytest.MonkeyPatch, manager: RansomLeakManager
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        manager: RansomLeakManager,
     ) -> None:
         closed: list[object] = []
         session = manager._get_or_create_session()
@@ -332,7 +361,9 @@ class TestSessions:
         assert manager._sessions == []
 
     def test_empty_responses_are_coerced_to_empty_dict(
-        self, monkeypatch: pytest.MonkeyPatch, manager: RansomLeakManager
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        manager: RansomLeakManager,
     ) -> None:
         from integration_testing.requests.response import MockResponse
 

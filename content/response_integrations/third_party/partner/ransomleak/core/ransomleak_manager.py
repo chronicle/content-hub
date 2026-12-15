@@ -44,7 +44,7 @@ from .exceptions import (
     RansomLeakNotFoundError,
     RansomLeakValidationError,
 )
-from .utils import is_email
+from .utils import is_email, strip_deep_links
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -440,4 +440,4 @@ class RansomLeakManager:
             The assignment status record ({} when the response is empty).
 
         """
-        return _as_single_json(self._get("assignment", {"assignment_id": assignment_id}))
+        return strip_deep_links(_as_single_json(self._get("assignment", {"assignment_id": assignment_id})))

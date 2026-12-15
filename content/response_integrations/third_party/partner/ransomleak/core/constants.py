@@ -100,3 +100,6 @@ UUID_PATTERN: re.Pattern[str] = re.compile(
 # Per-user enrollment statuses that count as assigned. "submitted" is only reported by
 # RansomLeak versions without per-user enrollment results.
 ENROLLED_STATUSES: tuple[str, ...] = ("enrolled", "already_enrolled", "submitted")
+
+# Assignment fields carrying signed, learner-only URLs; never surfaced in action results.
+DEEP_LINK_PREFIX: str = "deepLink"

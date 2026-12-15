@@ -27,12 +27,13 @@ from ..core.constants import (
     SUMMARY_FIELDS,
     UUID_PATTERN,
 )
-from ..core.exceptions import RansomLeakNotFoundError, RansomLeakValidationError
+from ..core.exceptions import RansomLeakAuthError, RansomLeakNotFoundError, RansomLeakValidationError
 from ..core.utils import (
     collect_emails,
     lookup_user_summary,
     map_concurrently,
     section,
+    strip_deep_links,
     unique_values,
 )
 
@@ -70,7 +71,14 @@ class GetTrainingStatusAction(BaseAction):
         self.params.skipped = skipped
         self.params.assignment_ids = assignment_ids
 
-    def _get_users(self, not_found: list[str]) -> list[SingleJson]:
+    def _record_failure(self, identifier: str, error: Exception, failed: list[str]) -> None:
+        """Re-raise auth errors; log and collect any other per-item failure so the rest still completes."""
+        if isinstance(error, RansomLeakAuthError):
+            raise error
+        self.logger.error(f"Failed to get RansomLeak training status for {identifier}: {error}")
+        failed.append(identifier)
+
+    def _get_users(self, not_found: list[str], failed: list[str]) -> list[SingleJson]:
         users: list[SingleJson] = []
         lookups = map_concurrently(
             lambda email: lookup_user_summary(self.api_client, email),
@@ -78,14 +86,14 @@ class GetTrainingStatusAction(BaseAction):
         )
         for email, summary, error in lookups:
             if error is not None:
-                raise error
-            if summary is None:
+                self._record_failure(email, error, failed)
+            elif summary is None:
                 not_found.append(email)
             else:
                 users.append(summary)
         return users
 
-    def _get_assignments(self, not_found: list[str]) -> list[SingleJson]:
+    def _get_assignments(self, not_found: list[str], failed: list[str]) -> list[SingleJson]:
         assignment_ids: list[str] = self.params.assignment_ids
         valid_ids = [a for a in assignment_ids if UUID_PATTERN.match(a)]
         not_found += [a for a in assignment_ids if not UUID_PATTERN.match(a)]
@@ -94,9 +102,9 @@ class GetTrainingStatusAction(BaseAction):
             if isinstance(error, RansomLeakNotFoundError):
                 not_found.append(assignment_id)
             elif error is not None:
-                raise error
+                self._record_failure(assignment_id, error, failed)
             elif assignment is not None:
-                assignments.append(assignment)
+                assignments.append(strip_deep_links(assignment))
         return assignments
 
     def _add_data_tables(self, users: list[SingleJson], assignments: list[SingleJson]) -> None:
@@ -131,14 +139,16 @@ class GetTrainingStatusAction(BaseAction):
         # Fail fast on a bad key instead of fanning out N failing lookups.
         self.api_client.test_connectivity()
         not_found: list[str] = []
-        users = self._get_users(not_found)
-        assignments = self._get_assignments(not_found)
+        failed: list[str] = []
+        users = self._get_users(not_found, failed)
+        assignments = self._get_assignments(not_found, failed)
         skipped: list[str] = self.params.skipped
 
         self.json_results = {
             "users": users,
             "assignments": assignments,
             "not_found": not_found,
+            "failed": failed,
             "skipped_identifiers": skipped,
         }
         self._add_data_tables(users, assignments)
@@ -153,6 +163,10 @@ class GetTrainingStatusAction(BaseAction):
         self.output_message += section(
             "The following users or assignments were not found in RansomLeak",
             not_found,
+        )
+        self.output_message += section(
+            "Failed to get training status from RansomLeak for the following users or assignments",
+            failed,
         )
         self.output_message += section(
             "The following values were skipped because they are not email addresses",

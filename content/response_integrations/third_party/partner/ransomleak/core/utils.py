@@ -25,6 +25,7 @@ from TIPCommon.transformation import string_to_multi_value
 from TIPCommon.utils import get_entity_original_identifier
 
 from .constants import (
+    DEEP_LINK_PREFIX,
     EMAIL_PATTERN,
     ENRICHMENT_PREFIX,
     MAX_LOOKUP_WORKERS,
@@ -42,6 +43,11 @@ if TYPE_CHECKING:
     from .ransomleak_manager import RansomLeakManager
 
 _R = TypeVar("_R")
+
+
+def strip_deep_links(record: SingleJson) -> SingleJson:
+    """Return a copy of the record without signed learner URLs (keys starting with ``deepLink``)."""
+    return {key: value for key, value in record.items() if not key.startswith(DEEP_LINK_PREFIX)}
 
 
 def is_email(value: str | None) -> bool:

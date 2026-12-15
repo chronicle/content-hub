@@ -185,7 +185,7 @@ class AssignTrainingAction(BaseAction):
         if done:
             message = f"Successfully assigned {target} to the following users in RansomLeak:\n" + "\n".join(done)
             if result["training_type"] == "learning_path":
-                enrollment = result["enrollment"]
+                enrollment: SingleJson = result["enrollment"]
                 message += (
                     f"\nNewly enrolled: {enrollment['assigned']}, already enrolled: "
                     f"{enrollment['already_enrolled']}, skipped for lack of a license: "

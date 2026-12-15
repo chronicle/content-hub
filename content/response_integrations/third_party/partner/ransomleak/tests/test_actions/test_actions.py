@@ -29,6 +29,8 @@ from ransomleak.actions import (
     list_learning_paths,
     ping,
 )
+from ransomleak.core.exceptions import RansomLeakAuthError, RansomLeakError
+from ransomleak.core.ransomleak_manager import RansomLeakManager
 from ransomleak.tests.common import CONFIG_PATH, INTEGRATION_PATH
 
 if TYPE_CHECKING:
@@ -271,6 +273,46 @@ class TestGetTrainingStatus:
 
     @set_metadata(integration_config_file_path=CONFIG_PATH)
     def test_no_input_fails(self, action_output: MockActionOutput) -> None:
+        get_training_status.main()
+        assert action_output.results.execution_state == ExecutionState.FAILED
+
+    @set_metadata(
+        integration_config_file_path=CONFIG_PATH,
+        parameters={"Assignment IDs": "00000000-0000-0000-0000-000000000000"},
+        entities=[create_entity(JANE, EntityTypesEnum.USER)],
+    )
+    def test_single_item_error_does_not_abort_the_action(
+        self,
+        action_output: MockActionOutput,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        def boom(_: RansomLeakManager, assignment_id: str) -> None:
+            msg = f"Server error for {assignment_id}"
+            raise RansomLeakError(msg)
+
+        monkeypatch.setattr(RansomLeakManager, "get_assignment", boom)
+        get_training_status.main()
+        message = action_output.results.output_message
+        assert action_output.results.execution_state == ExecutionState.COMPLETED
+        assert action_output.results.result_value is True
+        assert JANE in message
+        assert "Failed to get training status from RansomLeak" in message
+        assert "00000000-0000-0000-0000-000000000000" in message
+
+    @set_metadata(
+        integration_config_file_path=CONFIG_PATH,
+        parameters={"Assignment IDs": "00000000-0000-0000-0000-000000000000"},
+    )
+    def test_auth_error_still_fails_the_action(
+        self,
+        action_output: MockActionOutput,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        def denied(_: RansomLeakManager, __: str) -> None:
+            msg = "Invalid API token"
+            raise RansomLeakAuthError(msg)
+
+        monkeypatch.setattr(RansomLeakManager, "get_assignment", denied)
         get_training_status.main()
         assert action_output.results.execution_state == ExecutionState.FAILED
 
