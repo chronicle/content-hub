@@ -54,7 +54,7 @@ class DevEnvClient(abc.ABC):
         """Upload an integration package to the backend."""
 
     @abc.abstractmethod
-    def download_integration(self, integration_name: str) -> bytes:
+    def download_integration(self, integration_name: str, *, is_staging: bool = False) -> bytes:
         """Download an integration package as raw ZIP bytes."""
 
     @abc.abstractmethod
@@ -68,3 +68,31 @@ class DevEnvClient(abc.ABC):
     @abc.abstractmethod
     def download_playbook(self, playbook_identifier: str) -> SingleJson:
         """Download a playbook definition by identifier."""
+
+    @abc.abstractmethod
+    def list_playbook_categories(self) -> list[SingleJson]:
+        """List all playbook categories (folders) in the backend."""
+
+    @abc.abstractmethod
+    def create_playbook_category(self, name: str) -> SingleJson:
+        """Create a new playbook category (folder) in the backend."""
+
+    @abc.abstractmethod
+    def move_playbooks_to_category(self, category_id: int, identifiers: list[str]) -> None:
+        """Move one or more playbooks to the specified category ID."""
+
+    @abc.abstractmethod
+    def get_playbook_full_info(self, playbook_identifier: str) -> SingleJson:
+        """Fetch full workflow definition details by identifier."""
+
+    @abc.abstractmethod
+    def save_playbook_definition(self, workflow_definition: SingleJson) -> SingleJson:
+        """Save or update a workflow definition in place."""
+
+    @abc.abstractmethod
+    def delete_playbooks(self, identifiers: list[str]) -> None:
+        """Delete one or more playbooks or blocks by identifier."""
+
+    @abc.abstractmethod
+    def list_integration_instances(self, integration_id: str = "-") -> list[SingleJson]:
+        """List integration instances for a given integration identifier or all ('-')."""
