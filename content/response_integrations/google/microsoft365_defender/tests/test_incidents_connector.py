@@ -37,11 +37,9 @@ _INCIDENTS_CONNECTOR_PATH = "microsoft365_defender.connectors.IncidentsConnector
 @pytest.fixture(autouse=True)
 def _mock_processed_incident_timestamps_io() -> Iterator[None]:
     """Patch processed incident timestamp storage helpers for mocked connector runs."""
-    with patch(
-        f"{_INCIDENTS_CONNECTOR_PATH}.read_processed_incident_timestamps",
-        return_value={},
-    ), patch(
-        f"{_INCIDENTS_CONNECTOR_PATH}.write_processed_incident_timestamps",
+    with (
+        patch(f"{_INCIDENTS_CONNECTOR_PATH}.read_processed_incident_timestamps", return_value={}),
+        patch(f"{_INCIDENTS_CONNECTOR_PATH}.write_processed_incident_timestamps"),
     ):
         yield
 
@@ -1044,28 +1042,17 @@ def test_incidents_connector_loads_and_persists_processed_incident_timestamps(
     )
     existing_ts = {"inc_1": "2026-11-26T00:00:00Z"}
 
-    with patch(
-        f"{_INCIDENTS_CONNECTOR_PATH}.extract_connector_param",
-        side_effect=_mock_default_extract_param,
-    ), patch(
-        f"{_INCIDENTS_CONNECTOR_PATH}.read_existing_incidents", return_value={}
-    ), patch(
-        f"{_INCIDENTS_CONNECTOR_PATH}.write_existing_incidents",
-    ), patch(
-        f"{_INCIDENTS_CONNECTOR_PATH}.read_processed_incident_timestamps",
-        return_value=existing_ts,
-    ), patch(
-        f"{_INCIDENTS_CONNECTOR_PATH}.write_processed_incident_timestamps",
-    ) as mock_write_ts, patch(
-        f"{_INCIDENTS_CONNECTOR_PATH}.read_last_too_many_requests_occurrence",
-        return_value=None,
-    ), patch(
-        f"{_INCIDENTS_CONNECTOR_PATH}.write_last_too_many_requests_occurrence",
-    ), patch(
-        f"{_INCIDENTS_CONNECTOR_PATH}.save_timestamp",
-    ), patch(
-        f"{_INCIDENTS_CONNECTOR_PATH}.Microsoft365DefenderManager"
-    ) as mock_manager_cls:
+    with (
+        patch(f"{_INCIDENTS_CONNECTOR_PATH}.extract_connector_param", side_effect=_mock_default_extract_param),
+        patch(f"{_INCIDENTS_CONNECTOR_PATH}.read_existing_incidents", return_value={}),
+        patch(f"{_INCIDENTS_CONNECTOR_PATH}.write_existing_incidents"),
+        patch(f"{_INCIDENTS_CONNECTOR_PATH}.read_processed_incident_timestamps", return_value=existing_ts),
+        patch(f"{_INCIDENTS_CONNECTOR_PATH}.write_processed_incident_timestamps") as mock_write_ts,
+        patch(f"{_INCIDENTS_CONNECTOR_PATH}.read_last_too_many_requests_occurrence", return_value=None),
+        patch(f"{_INCIDENTS_CONNECTOR_PATH}.write_last_too_many_requests_occurrence"),
+        patch(f"{_INCIDENTS_CONNECTOR_PATH}.save_timestamp"),
+        patch(f"{_INCIDENTS_CONNECTOR_PATH}.Microsoft365DefenderManager") as mock_manager_cls,
+    ):
         mock_manager = MagicMock()
         mock_manager_cls.return_value = mock_manager
         mock_manager.too_many_request_last_occurrence = None
@@ -1094,19 +1081,13 @@ def test_incidents_connector_does_not_advance_timestamp_when_fetch_incomplete(
     mock_siemplify: MagicMock,
 ) -> None:
     """Verify timestamp is not advanced when 0 incidents fetched due to incomplete window."""
-    with patch(
-        f"{_INCIDENTS_CONNECTOR_PATH}.extract_connector_param",
-        side_effect=_mock_default_extract_param,
-    ), patch(
-        f"{_INCIDENTS_CONNECTOR_PATH}.read_existing_incidents", return_value={}
-    ), patch(
-        f"{_INCIDENTS_CONNECTOR_PATH}.read_last_too_many_requests_occurrence",
-        return_value=None,
-    ), patch(
-        f"{_INCIDENTS_CONNECTOR_PATH}.write_last_too_many_requests_occurrence",
-    ) as mock_write_429, patch(
-        f"{_INCIDENTS_CONNECTOR_PATH}.Microsoft365DefenderManager"
-    ) as mock_manager_cls:
+    with (
+        patch(f"{_INCIDENTS_CONNECTOR_PATH}.extract_connector_param", side_effect=_mock_default_extract_param),
+        patch(f"{_INCIDENTS_CONNECTOR_PATH}.read_existing_incidents", return_value={}),
+        patch(f"{_INCIDENTS_CONNECTOR_PATH}.read_last_too_many_requests_occurrence", return_value=None),
+        patch(f"{_INCIDENTS_CONNECTOR_PATH}.write_last_too_many_requests_occurrence") as mock_write_429,
+        patch(f"{_INCIDENTS_CONNECTOR_PATH}.Microsoft365DefenderManager") as mock_manager_cls,
+    ):
         mock_manager = MagicMock()
         mock_manager_cls.return_value = mock_manager
         mock_manager.too_many_request_last_occurrence = None
@@ -1128,22 +1109,14 @@ def test_incidents_connector_advances_to_completed_subwindow_on_incomplete_fetch
     fixed_last_success = datetime(2026, 11, 26, 6, 0, 0, tzinfo=timezone.utc)
     completed_end = datetime(2026, 11, 26, 7, 30, 0, tzinfo=timezone.utc)
 
-    with patch(
-        f"{_INCIDENTS_CONNECTOR_PATH}.extract_connector_param",
-        side_effect=_mock_default_extract_param,
-    ), patch(
-        f"{_INCIDENTS_CONNECTOR_PATH}.get_last_success_time",
-        return_value=fixed_last_success,
-    ), patch(
-        f"{_INCIDENTS_CONNECTOR_PATH}.read_existing_incidents", return_value={}
-    ), patch(
-        f"{_INCIDENTS_CONNECTOR_PATH}.read_last_too_many_requests_occurrence",
-        return_value=None,
-    ), patch(
-        f"{_INCIDENTS_CONNECTOR_PATH}.write_last_too_many_requests_occurrence",
-    ), patch(
-        f"{_INCIDENTS_CONNECTOR_PATH}.Microsoft365DefenderManager"
-    ) as mock_manager_cls:
+    with (
+        patch(f"{_INCIDENTS_CONNECTOR_PATH}.extract_connector_param", side_effect=_mock_default_extract_param),
+        patch(f"{_INCIDENTS_CONNECTOR_PATH}.get_last_success_time", return_value=fixed_last_success),
+        patch(f"{_INCIDENTS_CONNECTOR_PATH}.read_existing_incidents", return_value={}),
+        patch(f"{_INCIDENTS_CONNECTOR_PATH}.read_last_too_many_requests_occurrence", return_value=None),
+        patch(f"{_INCIDENTS_CONNECTOR_PATH}.write_last_too_many_requests_occurrence"),
+        patch(f"{_INCIDENTS_CONNECTOR_PATH}.Microsoft365DefenderManager") as mock_manager_cls,
+    ):
         mock_manager = MagicMock()
         mock_manager_cls.return_value = mock_manager
         mock_manager.too_many_request_last_occurrence = None
@@ -1182,29 +1155,17 @@ def test_incidents_connector_does_not_advance_timestamp_when_processing_times_ou
         alerts=[],
     )
 
-    with patch(
-        f"{_INCIDENTS_CONNECTOR_PATH}.extract_connector_param",
-        side_effect=_mock_default_extract_param,
-    ), patch(
-        f"{_INCIDENTS_CONNECTOR_PATH}.get_last_success_time",
-        return_value=fixed_last_success,
-    ), patch(
-        f"{_INCIDENTS_CONNECTOR_PATH}.is_approaching_timeout",
-        return_value=True,
-    ), patch(
-        f"{_INCIDENTS_CONNECTOR_PATH}.read_existing_incidents", return_value={}
-    ), patch(
-        f"{_INCIDENTS_CONNECTOR_PATH}.write_existing_incidents",
-    ) as mock_write_existing, patch(
-        f"{_INCIDENTS_CONNECTOR_PATH}.write_processed_incident_timestamps",
-    ) as mock_write_ts, patch(
-        f"{_INCIDENTS_CONNECTOR_PATH}.read_last_too_many_requests_occurrence",
-        return_value=None,
-    ), patch(
-        f"{_INCIDENTS_CONNECTOR_PATH}.write_last_too_many_requests_occurrence",
-    ), patch(
-        f"{_INCIDENTS_CONNECTOR_PATH}.Microsoft365DefenderManager"
-    ) as mock_manager_cls:
+    with (
+        patch(f"{_INCIDENTS_CONNECTOR_PATH}.extract_connector_param", side_effect=_mock_default_extract_param),
+        patch(f"{_INCIDENTS_CONNECTOR_PATH}.get_last_success_time", return_value=fixed_last_success),
+        patch(f"{_INCIDENTS_CONNECTOR_PATH}.is_approaching_timeout", return_value=True),
+        patch(f"{_INCIDENTS_CONNECTOR_PATH}.read_existing_incidents", return_value={}),
+        patch(f"{_INCIDENTS_CONNECTOR_PATH}.write_existing_incidents") as mock_write_existing,
+        patch(f"{_INCIDENTS_CONNECTOR_PATH}.write_processed_incident_timestamps") as mock_write_ts,
+        patch(f"{_INCIDENTS_CONNECTOR_PATH}.read_last_too_many_requests_occurrence", return_value=None),
+        patch(f"{_INCIDENTS_CONNECTOR_PATH}.write_last_too_many_requests_occurrence"),
+        patch(f"{_INCIDENTS_CONNECTOR_PATH}.Microsoft365DefenderManager") as mock_manager_cls,
+    ):
         mock_manager = MagicMock()
         mock_manager_cls.return_value = mock_manager
         mock_manager.too_many_request_last_occurrence = None

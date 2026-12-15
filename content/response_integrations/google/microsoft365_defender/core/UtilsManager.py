@@ -435,9 +435,7 @@ def write_processed_incident_timestamps(
     merged_timestamps.update(updated_timestamps)
     if len(merged_timestamps) > limit_of_incidents:
         start_index = len(merged_timestamps) - limit_of_incidents
-        merged_timestamps = dict(
-            itertools.islice(merged_timestamps.items(), start_index, None)
-        )
+        merged_timestamps = dict(itertools.islice(merged_timestamps.items(), start_index, None))
 
     write_content(
         siemplify,

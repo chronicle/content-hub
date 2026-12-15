@@ -273,10 +273,7 @@ def main(is_test_run):
             f"Successfully loaded {len(existing_incidents)} existing Incident ids"
         )
         existing_incident_timestamps = read_processed_incident_timestamps(siemplify)
-        siemplify.LOGGER.info(
-            f"Successfully loaded {len(existing_incident_timestamps)} "
-            f"processed incident timestamps"
-        )
+        siemplify.LOGGER.info(f"Successfully loaded {len(existing_incident_timestamps)} processed incident timestamps")
 
         manager = Microsoft365DefenderManager(
             api_root=api_root,
@@ -332,9 +329,7 @@ def main(is_test_run):
                 connector_starting_time=connector_starting_time,
                 python_process_timeout=script_timeout,
             ):
-                siemplify.LOGGER.info(
-                    "Timeout is approaching. Connector will gracefully exit"
-                )
+                siemplify.LOGGER.info("Timeout is approaching. Connector will gracefully exit")
                 processing_timed_out = True
                 break
 
@@ -458,11 +453,7 @@ def main(is_test_run):
                 **checked_empty_timestamps,
                 **processed_incident_timestamps,
             }
-            write_processed_incident_timestamps(
-                siemplify,
-                existing_incident_timestamps,
-                updated_incident_timestamps,
-            )
+            write_processed_incident_timestamps(siemplify, existing_incident_timestamps, updated_incident_timestamps)
 
             if not fetched_incidents:
                 is_fetch_incomplete = (
@@ -494,10 +485,7 @@ def main(is_test_run):
                     and completed_window_end > last_success_time
                 ):
                     last_timestamp = convert_datetime_to_unix_time(completed_window_end)
-                    siemplify.LOGGER.info(
-                        f"Advancing timestamp to completed sub-window end: "
-                        f"{last_timestamp}"
-                    )
+                    siemplify.LOGGER.info(f"Advancing timestamp to completed sub-window end: {last_timestamp}")
                     siemplify.save_timestamp(new_timestamp=last_timestamp)
                 elif manager.too_many_request_last_occurrence is not None:
                     siemplify.LOGGER.info(

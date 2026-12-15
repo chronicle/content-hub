@@ -874,12 +874,8 @@ def test_get_incidents_burst_over_50_fetches_all_pages_and_ingests_oldest_first(
             "id": str(305086 + idx),
             "displayName": f"Incident {305086 + idx}",
             "severity": "medium",
-            "createdDateTime": (base_time + timedelta(seconds=idx)).strftime(
-                "%Y-%m-%dT%H:%M:%S.000000Z"
-            ),
-            "lastUpdateDateTime": (base_time + timedelta(seconds=idx)).strftime(
-                "%Y-%m-%dT%H:%M:%S.000000Z"
-            ),
+            "createdDateTime": (base_time + timedelta(seconds=idx)).strftime("%Y-%m-%dT%H:%M:%S.000000Z"),
+            "lastUpdateDateTime": (base_time + timedelta(seconds=idx)).strftime("%Y-%m-%dT%H:%M:%S.000000Z"),
         }
         for idx in reversed(range(120))
     ]
@@ -900,12 +896,8 @@ def test_get_incidents_burst_over_50_fetches_all_pages_and_ingests_oldest_first(
     page_3 = _make_mock_response(200, {"value": all_incidents_desc[100:]})
     manager.session.request.side_effect = [page_1, page_2, page_3]
 
-    mocker.patch(
-        "microsoft365_defender.core.Microsoft365DefenderManager.time.sleep",
-    )
-    mocker.patch.object(
-        manager, "get_incident_alerts", return_value=[MagicMock()]
-    )
+    mocker.patch("microsoft365_defender.core.Microsoft365DefenderManager.time.sleep")
+    mocker.patch.object(manager, "get_incident_alerts", return_value=[MagicMock()])
 
     incidents = manager.get_incidents(
         existing_incidents={},
@@ -939,12 +931,8 @@ def test_get_incidents_bisects_large_backlog_window_to_fetch_oldest_first(
             "id": str(1000 + i),
             "displayName": f"Backlog {i}",
             "severity": "medium",
-            "createdDateTime": (start_time + timedelta(minutes=i)).strftime(
-                "%Y-%m-%dT%H:%M:%S.000000Z"
-            ),
-            "lastUpdateDateTime": (start_time + timedelta(minutes=i)).strftime(
-                "%Y-%m-%dT%H:%M:%S.000000Z"
-            ),
+            "createdDateTime": (start_time + timedelta(minutes=i)).strftime("%Y-%m-%dT%H:%M:%S.000000Z"),
+            "lastUpdateDateTime": (start_time + timedelta(minutes=i)).strftime("%Y-%m-%dT%H:%M:%S.000000Z"),
         }
         for i in range(360)
     ]
@@ -995,12 +983,8 @@ def test_get_incidents_bisects_large_backlog_window_to_fetch_oldest_first(
         return _make_mock_response(200, payload)
 
     manager.session.request.side_effect = fake_request
-    mocker.patch(
-        "microsoft365_defender.core.Microsoft365DefenderManager.time.sleep",
-    )
-    mocker.patch.object(
-        manager, "get_incident_alerts", return_value=[MagicMock()]
-    )
+    mocker.patch("microsoft365_defender.core.Microsoft365DefenderManager.time.sleep")
+    mocker.patch.object(manager, "get_incident_alerts", return_value=[MagicMock()])
 
     incidents = manager.get_incidents(
         existing_incidents={},
@@ -1062,9 +1046,7 @@ def test_get_incidents_bisection_skips_empty_left_half_and_deduplicates_boundary
             ([later_incident, boundary_incident], False, False),
         ],
     )
-    mock_get_alerts = mocker.patch.object(
-        manager, "get_incident_alerts", return_value=[MagicMock()]
-    )
+    mock_get_alerts = mocker.patch.object(manager, "get_incident_alerts", return_value=[MagicMock()])
 
     incidents = manager.get_incidents(
         existing_incidents={},
@@ -1123,12 +1105,8 @@ def test_get_incidents_skips_unchanged_checked_incidents_without_alert_api_calls
             "id": str(i),
             "displayName": f"Incident {i}",
             "severity": "medium",
-            "createdDateTime": (base_time + timedelta(seconds=i)).strftime(
-                "%Y-%m-%dT%H:%M:%S.000000Z"
-            ),
-            "lastUpdateDateTime": (base_time + timedelta(seconds=i)).strftime(
-                "%Y-%m-%dT%H:%M:%S.000000Z"
-            ),
+            "createdDateTime": (base_time + timedelta(seconds=i)).strftime("%Y-%m-%dT%H:%M:%S.000000Z"),
+            "lastUpdateDateTime": (base_time + timedelta(seconds=i)).strftime("%Y-%m-%dT%H:%M:%S.000000Z"),
         }
         for i in range(45)
     ]
@@ -1148,9 +1126,7 @@ def test_get_incidents_skips_unchanged_checked_incidents_without_alert_api_calls
             return []
         return [MagicMock()]
 
-    mock_get_alerts = mocker.patch.object(
-        manager, "get_incident_alerts", side_effect=fake_alerts
-    )
+    mock_get_alerts = mocker.patch.object(manager, "get_incident_alerts", side_effect=fake_alerts)
 
     incidents = manager.get_incidents(
         existing_incidents={},
@@ -1183,9 +1159,7 @@ def test_paginate_results_retries_on_429_using_retry_after_header(
     resp_200 = _make_mock_response(200, payload={"value": [{"id": "1"}]})
     manager.session.request.side_effect = [resp_429, resp_200]
 
-    mock_sleep = mocker.patch(
-        "microsoft365_defender.core.Microsoft365DefenderManager.time.sleep"
-    )
+    mock_sleep = mocker.patch("microsoft365_defender.core.Microsoft365DefenderManager.time.sleep")
     now_ms = unix_now()
 
     results = manager._paginate_results(
@@ -1206,17 +1180,11 @@ def test_paginate_results_retries_on_429_using_response_body_fallback(
 ) -> None:
     """Verify _paginate_results parses wait seconds from 429 body when header is absent."""
     manager.siemplify = MagicMock()
-    resp_429 = _make_mock_response(
-        429,
-        headers={},
-        text="You can send requests again in 7 seconds",
-    )
+    resp_429 = _make_mock_response(429, headers={}, text="You can send requests again in 7 seconds")
     resp_200 = _make_mock_response(200, payload={"value": [{"id": "2"}]})
     manager.session.request.side_effect = [resp_429, resp_200]
 
-    mock_sleep = mocker.patch(
-        "microsoft365_defender.core.Microsoft365DefenderManager.time.sleep"
-    )
+    mock_sleep = mocker.patch("microsoft365_defender.core.Microsoft365DefenderManager.time.sleep")
     now_ms = unix_now()
 
     results = manager._paginate_results(
@@ -1239,9 +1207,7 @@ def test_paginate_results_raises_429_immediately_when_wait_exceeds_timeout_budge
     resp_429 = _make_mock_response(429, headers={"Retry-After": "57"})
     manager.session.request.return_value = resp_429
 
-    mock_sleep = mocker.patch(
-        "microsoft365_defender.core.Microsoft365DefenderManager.time.sleep"
-    )
+    mock_sleep = mocker.patch("microsoft365_defender.core.Microsoft365DefenderManager.time.sleep")
     # 140s elapsed out of 180s timeout (threshold 0.8 = 144s -> only 4s remaining).
     start_ms = unix_now() - 140_000
 
@@ -1290,9 +1256,7 @@ def test_pace_request_enforces_minimum_interval_between_consecutive_calls(
     mocker: MockerFixture,
 ) -> None:
     """Verify consecutive connector requests sleep only the remaining pacing interval."""
-    mock_sleep = mocker.patch(
-        "microsoft365_defender.core.Microsoft365DefenderManager.time.sleep"
-    )
+    mock_sleep = mocker.patch("microsoft365_defender.core.Microsoft365DefenderManager.time.sleep")
     mocker.patch(
         "microsoft365_defender.core.Microsoft365DefenderManager.time.monotonic",
         side_effect=[100.0, 100.2, 101.5],
@@ -1304,9 +1268,7 @@ def test_pace_request_enforces_minimum_interval_between_consecutive_calls(
 
     manager._pace_request(now_ms, 600)
     mock_sleep.assert_called_once()
-    assert mock_sleep.call_args.args[0] == pytest.approx(
-        CONNECTOR_REQUEST_INTERVAL_SECONDS - 0.2
-    )
+    assert mock_sleep.call_args.args[0] == pytest.approx(CONNECTOR_REQUEST_INTERVAL_SECONDS - 0.2)
 
 
 @pytest.mark.parametrize(
@@ -1331,9 +1293,7 @@ def test_write_processed_incident_timestamps_caps_and_preserves_recency(
 ) -> None:
     """Verify persisted incident timestamps retain most recent entries up to the limit."""
     mock_siemplify = MagicMock()
-    mock_write = mocker.patch(
-        "microsoft365_defender.core.UtilsManager.write_content"
-    )
+    mock_write = mocker.patch("microsoft365_defender.core.UtilsManager.write_content")
     existing = {"1": "2026-11-01T00:00:00Z", "2": "2026-11-01T00:01:00Z", "3": "2026-11-01T00:02:00Z"}
     updated = {"1": "2026-11-01T00:05:00Z", "4": "2026-11-01T00:06:00Z"}
 
@@ -1350,13 +1310,7 @@ def test_write_processed_incident_timestamps_caps_and_preserves_recency(
     assert written["1"] == "2026-11-01T00:05:00Z"
 
 
-@pytest.mark.parametrize(
-    "existing_incidents",
-    [
-        {},
-        {"2": ["alert_2_p1"]},
-    ],
-)
+@pytest.mark.parametrize("existing_incidents", [{}, {"2": ["alert_2_p1"]}])
 def test_get_incidents_stops_without_caching_when_alert_pagination_times_out(
     manager: Microsoft365DefenderManager,
     mocker: MockerFixture,

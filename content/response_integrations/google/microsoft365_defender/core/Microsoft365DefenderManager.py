@@ -127,11 +127,7 @@ def _incident_matches_filters(
     """Check whether raw incident data satisfies assignee and tag filters."""
     if assignees:
         incident_assignee = str(incident_data.get("assignedTo") or "").strip().lower()
-        if not any(
-            assignee.strip().lower() == incident_assignee
-            for assignee in assignees
-            if assignee
-        ):
+        if not any(assignee.strip().lower() == incident_assignee for assignee in assignees if assignee):
             return False
 
     if tags:
@@ -147,11 +143,7 @@ def _incident_matches_filters(
             else ""
             for tag in incident_tags_list
         }
-        if not any(
-            target_tag.strip().lower() in formatted_tags
-            for target_tag in tags
-            if target_tag
-        ):
+        if not any(target_tag.strip().lower() in formatted_tags for target_tag in tags if target_tag):
             return False
 
     return True
@@ -712,10 +704,7 @@ class Microsoft365DefenderManager:
         context: _IncidentFetchContext,
     ) -> bool:
         """Sort and process a complete window of incidents in ascending chronological order."""
-        incident_data_sorted = sorted(
-            incidents_data,
-            key=lambda incident: incident.get("lastUpdateDateTime") or "",
-        )
+        incident_data_sorted = sorted(incidents_data, key=lambda incident: incident.get("lastUpdateDateTime") or "")
 
         for incident_data in incident_data_sorted:
             if len(context.filtered_incidents) >= context.limit:
@@ -727,9 +716,7 @@ class Microsoft365DefenderManager:
                 timeout_threshold=FETCHING_TIMEOUT_TRESHOLD,
             ):
                 if self.siemplify:
-                    self.siemplify.LOGGER.info(
-                        "Timeout is approaching. Connector will gracefully exit."
-                    )
+                    self.siemplify.LOGGER.info("Timeout is approaching. Connector will gracefully exit.")
                 self.is_fetch_incomplete = True
 
                 return False
@@ -739,27 +726,19 @@ class Microsoft365DefenderManager:
                 continue
             context.seen_incident_ids.add(raw_id)
 
-            if not _incident_matches_filters(
-                incident_data, context.assignees, context.tags
-            ):
+            if not _incident_matches_filters(incident_data, context.assignees, context.tags):
                 continue
 
             incident = self.parser.build_incident_object(raw_data=incident_data)
-            if self._is_incident_unchanged(
-                incident, context.existing_incident_timestamps
-            ):
+            if self._is_incident_unchanged(incident, context.existing_incident_timestamps):
                 continue
 
-            existing_alerts = set(
-                context.existing_incidents.get(str(incident.incident_id), [])
-            )
+            existing_alerts = set(context.existing_incidents.get(str(incident.incident_id), []))
 
             self._last_pagination_timed_out = False
             try:
                 if self.siemplify:
-                    self.siemplify.LOGGER.info(
-                        f"Fetching alerts for incident - {incident.incident_id}"
-                    )
+                    self.siemplify.LOGGER.info(f"Fetching alerts for incident - {incident.incident_id}")
                 incident.alerts = self.get_incident_alerts(
                     incident=incident,
                     incidents_start_time=context.start_time,
@@ -1243,16 +1222,8 @@ class Microsoft365DefenderManager:
     ) -> requests.Response:
         """Execute a paginated request with pacing and timeout-aware 429 retry."""
         for attempt in range(MAX_RATE_LIMIT_RETRIES + 1):
-            self._pace_request(
-                budget.connector_starting_time,
-                budget.python_process_timeout,
-            )
-            response = self.session.request(
-                request.method,
-                request.url,
-                params=request.params,
-                json=request.body,
-            )
+            self._pace_request(budget.connector_starting_time, budget.python_process_timeout)
+            response = self.session.request(request.method, request.url, params=request.params, json=request.body)
             try:
                 validate_response(response, request.err_msg)
 
@@ -1313,10 +1284,7 @@ class Microsoft365DefenderManager:
             )
         ):
             if self.siemplify:
-                self.siemplify.LOGGER.info(
-                    "Timeout is approaching during pagination. "
-                    "Gracefully exiting pagination."
-                )
+                self.siemplify.LOGGER.info("Timeout is approaching during pagination. Gracefully exiting pagination.")
             self._last_pagination_has_more = True
             self._last_pagination_timed_out = True
 
@@ -1369,13 +1337,7 @@ class Microsoft365DefenderManager:
         request_params.update({"$skip": start_offset, "$top": limit_per_request})
 
         response = self._execute_paginated_request(
-            request=_PaginationRequest(
-                method=method,
-                url=url,
-                params=request_params,
-                body=body,
-                err_msg=err_msg,
-            ),
+            request=_PaginationRequest(method=method, url=url, params=request_params, body=body, err_msg=err_msg),
             budget=budget,
         )
         response_json = response.json()
@@ -1389,12 +1351,7 @@ class Microsoft365DefenderManager:
                     break
 
                 response = self._execute_paginated_request(
-                    request=_PaginationRequest(
-                        method=method,
-                        url=next_link,
-                        body=body,
-                        err_msg=err_msg,
-                    ),
+                    request=_PaginationRequest(method=method, url=next_link, body=body, err_msg=err_msg),
                     budget=budget,
                 )
                 resp_json = response.json()
