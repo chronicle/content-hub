@@ -367,16 +367,11 @@ class CybereasonManager:
         # Cybereason matches case-sensitively, while hostname entities are uppercase.
         for identifier in get_case_variants(machine_identifier):
             try:
-                return self._get_machine_guid_by_exact_name_or_fqdn(
-                    identifier, exact_match=exact_match
-                )
+                return self._get_machine_guid_by_exact_name_or_fqdn(identifier, exact_match=exact_match)
             except CybereasonManagerNotFoundError:
                 self.add_to_log(f"Machine was not found for value {identifier}.")
 
-        msg = (
-            "Machine guid was not found neither by Element Name nor by FQDN for value "
-            f"{machine_identifier}"
-        )
+        msg = f"Machine guid was not found neither by Element Name nor by FQDN for value {machine_identifier}"
         raise CybereasonManagerNotFoundError(msg)
 
     def _get_machine_guid_by_exact_name_or_fqdn(

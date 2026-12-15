@@ -64,11 +64,7 @@ class FakeCybereason:
             sensor_filter = payload["filters"][0]
             value = sensor_filter["values"][0]
             self.sensor_queries.append(value)
-            sensors = [
-                sensor
-                for sensor in [STORED_SENSOR]
-                if sensor.get(sensor_filter["fieldName"]) == value
-            ]
+            sensors = [sensor for sensor in [STORED_SENSOR] if sensor.get(sensor_filter["fieldName"]) == value]
             return _json_response({"sensors": sensors, "totalResults": len(sensors)})
 
         msg = f"Unexpected URL: {url}"
@@ -106,9 +102,7 @@ class TestGetCaseVariants:
             ("10.0.0.15", ["10.0.0.15"]),
         ],
     )
-    def test_returns_identifier_then_lowercase(
-        self, identifier: str, expected: list[str]
-    ) -> None:
+    def test_returns_identifier_then_lowercase(self, identifier: str, expected: list[str]) -> None:
         assert get_case_variants(identifier) == expected
 
 
@@ -122,25 +116,19 @@ class TestGetSensorDetails:
         assert sensor.pylum_id == STORED_SENSOR["pylumId"]
         assert fake_api.sensor_queries == ["CR-WIN11-T2.DOMAIN.COM", STORED_FQDN]
 
-    def test_exact_match_does_not_retry(
-        self, manager: CybereasonManager, fake_api: FakeCybereason
-    ) -> None:
+    def test_exact_match_does_not_retry(self, manager: CybereasonManager, fake_api: FakeCybereason) -> None:
         sensor = manager.get_sensor_details(STORED_FQDN, HOSTNAME_SENSOR_KEY)
 
         assert sensor is not None
         assert fake_api.sensor_queries == [STORED_FQDN]
 
-    def test_ip_address_is_queried_once(
-        self, manager: CybereasonManager, fake_api: FakeCybereason
-    ) -> None:
+    def test_ip_address_is_queried_once(self, manager: CybereasonManager, fake_api: FakeCybereason) -> None:
         sensor = manager.get_sensor_details("10.0.0.15", IP_SENSOR_KEY)
 
         assert sensor is not None
         assert fake_api.sensor_queries == ["10.0.0.15"]
 
-    def test_unknown_hostname_returns_none(
-        self, manager: CybereasonManager, fake_api: FakeCybereason
-    ) -> None:
+    def test_unknown_hostname_returns_none(self, manager: CybereasonManager, fake_api: FakeCybereason) -> None:
         sensor = manager.get_sensor_details("UNKNOWN-HOST.DOMAIN.COM", HOSTNAME_SENSOR_KEY)
 
         assert sensor is None
@@ -152,9 +140,7 @@ class TestGetSensorDetails:
 
 class TestGetMachineGuidByNameOrFqdn:
     @pytest.fixture
-    def lookups(
-        self, manager: CybereasonManager, monkeypatch: pytest.MonkeyPatch
-    ) -> list[tuple[str, str]]:
+    def lookups(self, manager: CybereasonManager, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
         """Emulate the case-sensitive visual search name and FQDN lookups."""
         calls: list[tuple[str, str]] = []
 
@@ -197,9 +183,7 @@ class TestGetMachineGuidByNameOrFqdn:
         assert guid == MACHINE_GUID
         assert lookups == [("name", STORED_MACHINE_NAME)]
 
-    def test_unknown_machine_raises_not_found(
-        self, manager: CybereasonManager, lookups: list[tuple[str, str]]
-    ) -> None:
+    def test_unknown_machine_raises_not_found(self, manager: CybereasonManager, lookups: list[tuple[str, str]]) -> None:
         with pytest.raises(CybereasonManagerNotFoundError, match="UNKNOWN-HOST"):
             manager.get_machine_guid_by_name_or_fqdn("UNKNOWN-HOST")
 
