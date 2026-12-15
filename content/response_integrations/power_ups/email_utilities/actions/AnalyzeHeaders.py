@@ -20,6 +20,7 @@ import ipaddress
 import json
 import re
 import socket
+from typing import TYPE_CHECKING
 
 import checkdmarc
 import dns.resolver
@@ -34,9 +35,12 @@ from soar_sdk.SiemplifyUtils import output_handler
 from ..core import EmailParserRouting, EmailUtilitiesManager
 from ..core.IpLocation import DbIpCity
 
-FROM_HEADER_MISSING_REASON = 'The "From" header is missing from the provided headers'
-FROM_DOMAIN_NOT_FOUND_REASON = 'No domain could be extracted from the "From" header'
-DOMAIN_CHECKS_SKIPPED_MESSAGE = (
+if TYPE_CHECKING:
+    from TIPCommon.types import SingleJson
+
+FROM_HEADER_MISSING_REASON: str = 'The "From" header is missing from the provided headers'
+FROM_DOMAIN_NOT_FOUND_REASON: str = 'No domain could be extracted from the "From" header'
+DOMAIN_CHECKS_SKIPPED_MESSAGE: str = (
     "{reason}, so the domain based checks (SPF, DMARC, MX and DNSSEC) were skipped. "
     "The relay, DKIM and ARC analysis was still performed."
 )
@@ -373,13 +377,11 @@ def buildResult(header, siemplify):
             result["SPFDomain"] = res.group(1)
     except Exception:
         pass
-    if has_from_domain:
-        domain_check = checkdmarc.check_domains(
-            [result["FromDomain"]],
-            include_tag_descriptions=True,
-        )
-    else:
-        domain_check = {}
+    domain_check: SingleJson = (
+        checkdmarc.check_domains([result["FromDomain"]], include_tag_descriptions=True)
+        if has_from_domain
+        else {}
+    )
     result["SPF"] = domain_check.get("spf")
     result["DMARC"] = domain_check.get("dmarc")
     result["MX"] = domain_check.get("mx")
@@ -465,7 +467,7 @@ def main(siemplify):
         None  # Set a simple result value, used for playbook if\else and placeholders.
     )
     try:
-        h = json.loads(headers_json)
+        h: object = json.loads(headers_json)
     except (json.JSONDecodeError, TypeError) as err:
         output_message = f"Failed to parse 'Headers JSON' parameter: {err}"
         siemplify.LOGGER.error(output_message)

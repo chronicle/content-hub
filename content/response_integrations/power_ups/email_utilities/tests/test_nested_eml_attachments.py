@@ -22,7 +22,7 @@ from __future__ import annotations
 import base64
 import email
 import email.policy
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 from unittest.mock import MagicMock
 
 import pytest
@@ -32,6 +32,8 @@ from ..core.EmailParser import EmlParser
 
 if TYPE_CHECKING:
     from email.message import Message
+
+    from TIPCommon.types import SingleJson
 
 NESTED_FILENAME = "nested.eml"
 
@@ -147,7 +149,7 @@ def get_rfc822_part(outer_eml: bytes, policy: email.policy.Policy) -> Message:
     return next(part for part in msg.walk() if part.get_content_type() == "message/rfc822")
 
 
-def parse_with_email_manager(eml: bytes) -> dict[str, Any]:
+def parse_with_email_manager(eml: bytes) -> SingleJson:
     """Parse a raw e-mail with the EmailManager.
 
     Args:

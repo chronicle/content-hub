@@ -43,11 +43,10 @@ def as_bytes_without_refolding(msg: email.message.Message) -> bytes:
     """Serialize an e-mail message without refolding its source header lines.
 
     Args:
-        msg (email.message.Message): An e-mail message object.
+        msg: An e-mail message object.
 
     Returns:
-        bytes: The serialized e-mail message.
-
+        The serialized e-mail message.
     """
     policy = msg.policy
     if isinstance(policy, email.policy.EmailPolicy):

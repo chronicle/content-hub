@@ -285,7 +285,7 @@ def run_action(headers: SingleJson) -> MagicMock:
 
 
 @pytest.mark.parametrize("value", [None, "", 0, 42, ["sender@example.com"], {"a": "b"}])
-def test_return_domain_without_text_returns_none(value: Any) -> None:
+def test_return_domain_without_text_returns_none(value: object) -> None:
     """Test return_domain returns None for missing or non-string values."""
     assert AnalyzeHeaders.return_domain(value) is None
 
@@ -403,7 +403,7 @@ def test_analyze_headers_with_from_header_with_empty_domain(network: NetworkMock
 
 
 @pytest.mark.parametrize("from_header", [None, []])
-def test_analyze_headers_with_from_header_without_value(network: NetworkMocks, from_header: Any) -> None:
+def test_analyze_headers_with_from_header_without_value(network: NetworkMocks, from_header: list[str] | None) -> None:
     """Test the action treats a "from" header without a value as a missing header."""
     siemplify = run_action({**HEADERS_WITHOUT_FROM, "from": from_header})
 
@@ -433,7 +433,7 @@ def test_coalesce_skips_empty_lists() -> None:
 @pytest.mark.parametrize("raw_headers_json", ["{not-valid-json", "", None])
 def test_analyze_headers_with_malformed_json_fails_cleanly(
     network: NetworkMocks,
-    raw_headers_json: Any,
+    raw_headers_json: str | None,
 ) -> None:
     """Test malformed Headers JSON fails cleanly via siemplify.end instead of crashing."""
     siemplify = MagicMock()
