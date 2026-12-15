@@ -14,7 +14,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING
 
 from soar_sdk.ScriptResult import (
     EXECUTION_STATE_COMPLETED,
@@ -37,10 +37,13 @@ from ..core.ToolsCommon import (
     validate_sort_by,
 )
 
+if TYPE_CHECKING:
+    from soar_sdk.SiemplifyDataModel import AlertInfo
+
 SCRIPT_NAME: str = "FindFirstAlert"
 
 
-def _format_alert_timestamp(alert: Any, sort_by: str) -> str:
+def _format_alert_timestamp(alert: AlertInfo, sort_by: str) -> str:
     """Format alert timestamp details according to the selected sort criterion."""
     if sort_by == SORT_BY_DETECTION_TIME:
         return f"Detected at: {alert.detected_time} (Created at: {alert.creation_time})"
@@ -80,7 +83,7 @@ def main() -> None:
             return
 
         sorted_alerts = sort_alerts(alerts, sort_by=sort_by)
-        first_alert: Any = sorted_alerts[0]
+        first_alert: AlertInfo = sorted_alerts[0]
 
         if execution_scope.value == ExecutionScope.Alert.value:
             output_message = (
