@@ -86,7 +86,8 @@ def test_generate_token_uses_custom_login_root(
     expected_url: str = urljoin(CUSTOM_LOGIN_ROOT, expected_endpoint)
 
     assert request_url == expected_url
-    assert mock_session.post.call_args.kwargs["timeout"] == DEFAULT_REQUEST_TIMEOUT
+    # No request timeout is applied unless the caller opts in.
+    assert "timeout" not in mock_session.post.call_args.kwargs
 
 
 def test_test_connectivity_builds_correct_url(
@@ -128,9 +129,7 @@ def test_user_methods_build_correct_url(
     expected_url: str = urljoin(CUSTOM_API_ROOT, f"v1.0/users/{user_encoded}")
 
     azure_ad_manager.get_user(user_principal_name=USER_IDENTIFIER)
-    azure_ad_manager.session.get.assert_called_with(
-        expected_url, params={}, timeout=DEFAULT_REQUEST_TIMEOUT
-    )
+    azure_ad_manager.session.get.assert_called_with(expected_url, params={})
 
     mock_response: MagicMock = MagicMock()
     mock_response.status_code = 204
@@ -672,6 +671,7 @@ def test_get_user_groups_membership_summary_params_and_headers(
     azure_ad_manager: AzureADManager,
 ) -> None:
     """Checks summary query uses transitiveMemberOf cast, $select, $top, $count, headers, and timeout."""
+    azure_ad_manager.timeout = DEFAULT_REQUEST_TIMEOUT
     mock_response = MagicMock()
     mock_response.status_code = 200
     mock_response.json.return_value = {
@@ -752,6 +752,7 @@ def test_get_user_groups_membership_paginates_with_headers_and_stops_at_limit(
     azure_ad_manager: AzureADManager,
 ) -> None:
     """Verify pagination preserves headers/timeout on nextLink, filters non-groups, and stops at limit."""
+    azure_ad_manager.timeout = DEFAULT_REQUEST_TIMEOUT
     page_1 = MagicMock()
     page_1.status_code = 200
     page_1.json.return_value = {
@@ -847,7 +848,7 @@ def test_get_group_id_uses_odata_filter_and_escapes_quotes(
         "$filter": "displayName eq 'IT O''Malley''s Team'",
         "$select": "id,displayName",
     }
-    assert call_kwargs["timeout"] == DEFAULT_REQUEST_TIMEOUT
+    assert "timeout" not in call_kwargs
 
 
 def test_get_user_groups_membership_clamps_top_to_max_page_size(
@@ -1055,3 +1056,82 @@ def test_build_user_groups_membership_list_skips_non_dict_entries() -> None:
     assert len(groups) == 1
     assert groups[0].id == GROUP_ID
     assert groups[0].name == "Valid Group"
+
+
+def _make_next_link_page(page_index: int, has_next: bool) -> MagicMock:
+    page = MagicMock()
+    page.status_code = 200
+    payload = {
+        "value": [
+            {
+                "id": f"id-{page_index}",
+                "displayName": f"Name {page_index}",
+                "userPrincipalName": f"user{page_index}@example.com",
+            }
+        ]
+    }
+    if has_next:
+        payload["@odata.nextLink"] = (
+            f"https://graph.microsoft.com/v1.0/page{page_index + 1}"
+        )
+    page.json.return_value = payload
+    return page
+
+
+@pytest.mark.parametrize(
+    ("method_name", "kwargs"),
+    [
+        (
+            "get_list_of_groups",
+            {"filter_value": None, "filter_logic": "Equal", "order_by": "ASC"},
+        ),
+        (
+            "get_list_of_users",
+            {"filter_field": "All Fields", "filter_value": None, "filter_logic": "Equal"},
+        ),
+        (
+            "get_group_members",
+            {
+                "filter_key": "Select One",
+                "filter_value": None,
+                "filter_logic": None,
+                "group_id": GROUP_ID,
+            },
+        ),
+    ],
+)
+def test_directory_listing_methods_are_not_capped_by_max_pagination_pages(
+    azure_ad_manager: AzureADManager,
+    monkeypatch: pytest.MonkeyPatch,
+    method_name: str,
+    kwargs: dict[str, str | None],
+) -> None:
+    """Verify List Groups/Users/Members pagination ignores MAX_PAGINATION_PAGES."""
+    monkeypatch.setattr(manager_module, "MAX_PAGINATION_PAGES", 2)
+    total_pages = 5
+    azure_ad_manager.session.request.side_effect = [
+        _make_next_link_page(index, has_next=index < total_pages)
+        for index in range(1, total_pages + 1)
+    ]
+
+    results = getattr(azure_ad_manager, method_name)(**kwargs)
+
+    assert len(results) == total_pages
+    assert azure_ad_manager.session.request.call_count == total_pages
+    assert "timeout" not in azure_ad_manager.session.request.call_args.kwargs
+
+
+def test_directory_listing_still_detects_repeated_next_link(
+    azure_ad_manager: AzureADManager,
+) -> None:
+    """Verify unbounded pagination still fails on a repeated @odata.nextLink."""
+    page_1 = _make_next_link_page(1, has_next=True)
+    page_2 = _make_next_link_page(1, has_next=True)
+    azure_ad_manager.session.request.side_effect = [page_1, page_2]
+
+    with pytest.raises(AzureADPaginationError, match="repeated @odata.nextLink"):
+        azure_ad_manager.get_list_of_groups(
+            filter_value=None, filter_logic="Equal", order_by="ASC"
+        )
+
+    assert azure_ad_manager.session.request.call_count == 2

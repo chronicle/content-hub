@@ -29,6 +29,7 @@ from soar_sdk.SiemplifyDataModel import EntityTypes
 from azure_active_directory.actions import ListUsersGroupsMembership
 from azure_active_directory.actions.ListUsersGroupsMembership import main
 from azure_active_directory.core import AzureADManager as manager_module
+from azure_active_directory.core.constants import DEFAULT_REQUEST_TIMEOUT
 from azure_active_directory.tests.conftest import (
     LegacyActionOutput,
     LegacyJsonResults,
@@ -758,7 +759,7 @@ class TestListUsersGroupsMembership:
         mock_siemplify: MagicMock,
         action_params: dict[str, Any],
     ) -> None:
-        """Test that a Graph 500 error reports FAILED instead of 'not found' or 'No groups were found'."""
+        """Test that a Graph 500 error completes with a failure message instead of 'not found' or 'No groups were found'."""
         mock_siemplify.target_entities = [
             MockSiemplifyEntity(identifier=USER_EMAIL, entity_type=EntityTypes.USER)
         ]
@@ -770,7 +771,7 @@ class TestListUsersGroupsMembership:
 
         main()
 
-        assert action_output.status == EXECUTION_STATE_FAILED
+        assert action_output.status == EXECUTION_STATE_COMPLETED
         assert action_output.result_value is False
         assert "Failed to retrieve groups" in action_output.output_message
         assert USER_EMAIL in action_output.output_message
@@ -839,7 +840,7 @@ class TestListUsersGroupsMembership:
         action_params: dict[str, Any],
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """Test that hitting MAX_PAGINATION_PAGES surfaces FAILED instead of silent partial success."""
+        """Test that hitting MAX_PAGINATION_PAGES reports a failure message instead of silent partial success."""
         group_ids = []
         for idx in range(120):
             gid = f"grp-{idx}"
@@ -870,9 +871,32 @@ class TestListUsersGroupsMembership:
 
         main()
 
-        assert action_output.status == EXECUTION_STATE_FAILED
+        assert action_output.status == EXECUTION_STATE_COMPLETED
         assert action_output.result_value is False
         assert "Failed to retrieve groups" in action_output.output_message
         assert "maximum pagination page limit (1)" in action_output.output_message
         assert "Successfully found groups" not in action_output.output_message
         assert "No groups were found" not in action_output.output_message
+
+    def test_list_groups_requests_use_default_request_timeout(
+        self,
+        product: AzureADProduct,
+        script_session: AzureADSession,
+        action_output: LegacyActionOutput,
+        mock_siemplify: MagicMock,
+        action_params: dict[str, Any],
+    ) -> None:
+        """Test that the action opts in to the HTTP request timeout."""
+        product.add_group(GROUP_ID_1, _GROUP_1)
+        product.add_user_group_membership(USER_EMAIL, [GROUP_ID_1])
+        mock_siemplify.target_entities = [
+            MockSiemplifyEntity(identifier=USER_EMAIL, entity_type=EntityTypes.USER)
+        ]
+        _set_default_params(action_params)
+
+        main()
+
+        assert action_output.status == EXECUTION_STATE_COMPLETED
+        assert script_session.request.call_args_list
+        for call in script_session.request.call_args_list:
+            assert call.kwargs["timeout"] == DEFAULT_REQUEST_TIMEOUT

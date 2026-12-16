@@ -35,6 +35,7 @@ from ..core.AzureADManager import AzureADManager, GroupMembershipQuery
 from ..core.constants import (
     DEFAULT_API_ROOT,
     DEFAULT_LOGIN_API_ROOT,
+    DEFAULT_REQUEST_TIMEOUT,
     FILTER_LOGIC_CONTAINS,
     FILTER_LOGIC_EQUALS,
     GROUP_FILTER_KEYS_MAPPING,
@@ -175,6 +176,7 @@ def main():
             api_root=api_root,
             login_api_root=login_api_root,
             force_check_connectivity=True,
+            timeout=DEFAULT_REQUEST_TIMEOUT,
             logger=siemplify.LOGGER,
         )
 
@@ -313,9 +315,7 @@ def main():
             if status != EXECUTION_STATE_TIMEDOUT:
                 if timed_out_entities:
                     status = EXECUTION_STATE_TIMEDOUT
-                elif error_entities:
-                    status = EXECUTION_STATE_FAILED
-                else:
+                elif not error_entities:
                     output_messages = [
                         f"No groups were found in {INTEGRATION_DISPLAY_NAME}."
                     ]

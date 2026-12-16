@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import itertools
 import logging
 import time
 from copy import deepcopy
@@ -31,7 +32,6 @@ from .constants import (
     DEFAULT_API_ROOT,
     DEFAULT_LOGIN_API_ROOT,
     DEFAULT_PAGE_SIZE,
-    DEFAULT_REQUEST_TIMEOUT,
     FILTER_LOGIC_CONTAINS,
     FILTER_LOGIC_EQUALS,
     FORBIDDEN_ERROR_CODE,
@@ -128,7 +128,7 @@ class AzureADManager:
         api_root=DEFAULT_API_ROOT,
         login_api_root=DEFAULT_LOGIN_API_ROOT,
         force_check_connectivity=False,
-        timeout: int | float = DEFAULT_REQUEST_TIMEOUT,
+        timeout: int | float | None = None,
         logger: Logger | logging.Logger | _WarnLogger | None = None,
     ):
         self.api_root = api_root.rstrip("/") + "/"
@@ -154,6 +154,17 @@ class AzureADManager:
         if force_check_connectivity:
             self.test_connectivity()
 
+    def _timeout_kwargs(self) -> dict[str, int | float]:
+        """Build the request timeout keyword argument.
+
+        Returns:
+            ``{"timeout": self.timeout}`` when a timeout is configured, otherwise an
+            empty dict so requests are sent without a ``timeout`` argument.
+        """
+        if self.timeout is None:
+            return {}
+        return {"timeout": self.timeout}
+
     def generate_token(self, client_id, client_secret, tenant):
         """
         Request access token (Valid for 60 min)
@@ -167,7 +178,7 @@ class AzureADManager:
         payload["client_secret"] = client_secret
         payload["scope"] = urljoin(self.api_root, DEFAULT_SCOPE)
         token_url = urljoin(self.login_api_root, f"{tenant}{OAUTH_TOKEN_PATH}")
-        res = self.session.post(token_url, data=payload, timeout=self.timeout)
+        res = self.session.post(token_url, data=payload, **self._timeout_kwargs())
         self.validate_response(res)
         return res.json().get("access_token")
 
@@ -327,7 +338,7 @@ class AzureADManager:
         }
 
         url = self._get_full_url("groups")
-        response = self.session.get(url, params=params, timeout=self.timeout)
+        response = self.session.get(url, params=params, **self._timeout_kwargs())
         self.validate_response(
             response, f"Unable to find group by name {group_name}"
         )
@@ -346,7 +357,7 @@ class AzureADManager:
         response = self.session.patch(
             self._get_full_url("user", user=user_principal_name),
             json=payload,
-            timeout=self.timeout,
+            **self._timeout_kwargs(),
         )
         self.validate_response(
             response,
@@ -364,7 +375,7 @@ class AzureADManager:
         response = self.session.patch(
             self._get_full_url("user", user=user_principal_name),
             json=payload,
-            timeout=self.timeout,
+            **self._timeout_kwargs(),
         )
         self.validate_response(
             response,
@@ -389,7 +400,7 @@ class AzureADManager:
             params["$select"] = fields_to_return
 
         url = self._get_full_url("user", user=user_principal_name)
-        response = self.session.get(url, params=params, timeout=self.timeout)
+        response = self.session.get(url, params=params, **self._timeout_kwargs())
         self.validate_response(
             response,
             f"Unable to enrich the user: {user_principal_name} in Azure Active Directory.",
@@ -408,7 +419,7 @@ class AzureADManager:
         sanitized_upn = sanitize_odata_filter_value(user_principal_name)
         params = {"$filter": f"userPrincipalName eq '{sanitized_upn}'"}
         url = self._get_full_url("user_registration_details")
-        response = self.session.get(url, params=params, timeout=self.timeout)
+        response = self.session.get(url, params=params, **self._timeout_kwargs())
 
         try:
             self.validate_response(
@@ -436,7 +447,7 @@ class AzureADManager:
         response = self.session.get(
             self._get_full_url("devices"),
             params=DEVICES_FILTER.format(sanitized_hostname),
-            timeout=self.timeout,
+            **self._timeout_kwargs(),
         )
         self.validate_response(
             response,
@@ -461,7 +472,7 @@ class AzureADManager:
         response = self.session.patch(
             self._get_full_url("user", user=user_principal_name),
             json=FORCE_PASSWORD_UPDATE,
-            timeout=self.timeout,
+            **self._timeout_kwargs(),
         )
         self.validate_response(
             response,
@@ -485,7 +496,7 @@ class AzureADManager:
         response = self.session.patch(
             self._get_full_url("user", user=user_principal_name),
             json=payload,
-            timeout=self.timeout,
+            **self._timeout_kwargs(),
         )
         self.validate_response(
             response,
@@ -505,7 +516,7 @@ class AzureADManager:
         response = self.session.get(
             self._get_full_url("user_member_of", user=user_principal_name),
             params=params,
-            timeout=self.timeout,
+            **self._timeout_kwargs(),
         )
         self.validate_response(
             response,
@@ -522,7 +533,7 @@ class AzureADManager:
         """
         response = self.session.get(
             self._get_full_url("user", user=user_principal_name),
-            timeout=self.timeout,
+            **self._timeout_kwargs(),
         )
         self.validate_response(
             response, f"Unable to get the ID of the user {user_principal_name}."
@@ -550,7 +561,7 @@ class AzureADManager:
         )
 
         params = {"$filter": filter_string}
-        response = self.session.get(url, params=params, timeout=self.timeout)
+        response = self.session.get(url, params=params, **self._timeout_kwargs())
         self.validate_response(response)
 
         users = response.json().get("value")
@@ -572,7 +583,7 @@ class AzureADManager:
         :param user_id: {str} Id of the user
         """
         url = self._get_full_url("revoke_user_session", user_id=user_id)
-        response = self.session.post(url, timeout=self.timeout)
+        response = self.session.post(url, **self._timeout_kwargs())
         self.validate_response(response)
 
         return response.json()
@@ -590,7 +601,7 @@ class AzureADManager:
         response = self.session.post(
             self._get_full_url("group_users", group_id=group_id),
             json=payload,
-            timeout=self.timeout,
+            **self._timeout_kwargs(),
         )
         self.validate_response(
             response,
@@ -607,7 +618,7 @@ class AzureADManager:
         request_url = self._get_full_url(
             "remove_user_from_group", group_id=group_id, user_id=user_id
         )
-        response = self.session.delete(request_url, timeout=self.timeout)
+        response = self.session.delete(request_url, **self._timeout_kwargs())
         self.validate_response(
             response,
             "Unable to remove user from the group.",
@@ -703,6 +714,7 @@ class AzureADManager:
             filter_value=query.filter_value,
             filter_logic=query.filter_logic,
             filter_key=query.filter_key,
+            max_pages=MAX_PAGINATION_PAGES,
             execution_deadline_unix_time_ms=execution_deadline_unix_time_ms,
             handle_404=True,
             only_security_enabled_groups=query.only_security_enabled_groups,
@@ -712,7 +724,7 @@ class AzureADManager:
         """
         Function that checks the connection to the AzureAD
         """
-        response = self.session.get(self._get_full_url("ping"), timeout=self.timeout)
+        response = self.session.get(self._get_full_url("ping"), **self._timeout_kwargs())
         self.validate_response(response, "Unable to connect to Azure Active Directory")
 
     def get_users_manager(self, user_principal_name, fields_to_return=None):
@@ -744,7 +756,7 @@ class AzureADManager:
         else:
             url = base_url
 
-        response = self.session.get(url, params=params, timeout=self.timeout)
+        response = self.session.get(url, params=params, **self._timeout_kwargs())
 
         if response.status_code == NOT_FOUND_ERROR_CODE:
             raise AzureADNotFoundError(
@@ -834,7 +846,8 @@ class AzureADManager:
         :param filter_value: {string} What value should be used in the filter
         :param filter_logic: {string} What filter logic should be applied.
         :param filter_key: {string} What filter key should be applied.
-        :param max_pages: {int} Maximum number of pages to fetch before stopping.
+        :param max_pages: {int} Maximum number of pages to fetch before raising
+            AzureADPaginationError. None (default) means no page limit.
         :param execution_deadline_unix_time_ms: {int} Optional Unix ms deadline to stop pagination.
         :param handle_404: {bool} Raise AzureADNotFoundError on HTTP 404 responses.
         :return: {list} List of results
@@ -842,12 +855,12 @@ class AzureADManager:
         method = method or "GET"
         err_msg = err_msg or "Unable to get results"
         params = params or {}
-        page_limit = max(MAX_PAGINATION_PAGES if max_pages is None else max_pages, 1)
+        page_limit = max(max_pages, 1) if max_pages is not None else None
 
         request_kwargs = {
             "params": params,
             "json": body,
-            "timeout": self.timeout,
+            **self._timeout_kwargs(),
         }
         if headers:
             request_kwargs["headers"] = headers
@@ -864,7 +877,7 @@ class AzureADManager:
         )
         seen_next_links: set[str] = {url}
 
-        for page_num in range(1, page_limit + 1):
+        for page_num in itertools.count(1):
             if limit and len(results) >= limit:
                 break
 
@@ -880,7 +893,7 @@ class AzureADManager:
                 self._log_warning(warning_msg)
                 raise AzureADPaginationError(warning_msg)
 
-            if page_num >= page_limit:
+            if page_limit is not None and page_num >= page_limit:
                 warning_msg = (
                     f"Reached maximum pagination page limit ({page_limit}); "
                     f"stopping with {len(results)} result(s)."
@@ -901,7 +914,7 @@ class AzureADManager:
 
             seen_next_links.add(next_link)
 
-            next_kwargs = {"timeout": self.timeout}
+            next_kwargs = self._timeout_kwargs()
             if headers:
                 next_kwargs["headers"] = headers
 
