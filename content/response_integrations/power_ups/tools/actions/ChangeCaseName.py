@@ -26,7 +26,7 @@ from TIPCommon.rest.soar_api import rename_case
 from ..core.constants import (
     NEW_NAME_PARAM,
     ONLY_IF_FIRST_ALERT_PARAM,
-    SORT_BY_CREATION_TIME,
+    SORT_BY_DETECTION_TIME,
     SORT_BY_PARAM,
 )
 from ..core.ToolsCommon import (
@@ -69,7 +69,7 @@ def main() -> None:
         raw_sort_by: str = extract_action_param(
             siemplify,
             param_name=SORT_BY_PARAM,
-            default_value=SORT_BY_CREATION_TIME,
+            default_value=SORT_BY_DETECTION_TIME,
             input_type=str,
             is_mandatory=False,
             print_value=True,

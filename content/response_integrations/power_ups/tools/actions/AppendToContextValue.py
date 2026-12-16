@@ -14,10 +14,7 @@
 
 from __future__ import annotations
 
-from soar_sdk.ScriptResult import (
-    EXECUTION_STATE_COMPLETED,
-    EXECUTION_STATE_FAILED,
-)
+from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED
 from soar_sdk.SiemplifyAction import SiemplifyAction
 from soar_sdk.SiemplifyUtils import output_handler
 
@@ -76,7 +73,6 @@ def main():
     )
 
     result_value = None
-    status = EXECUTION_STATE_COMPLETED
     try:
         if scope == "Alert":
             result_value = siemplify.get_alert_context_property(key)
@@ -115,9 +111,8 @@ def main():
     except Exception as e:
         output_message = f"Error: {e}"
         result_value = False
-        status = EXECUTION_STATE_FAILED
 
-    siemplify.end(output_message, result_value, status)
+    siemplify.end(output_message, result_value, EXECUTION_STATE_COMPLETED)
 
 
 if __name__ == "__main__":

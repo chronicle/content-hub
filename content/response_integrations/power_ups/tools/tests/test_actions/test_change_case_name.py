@@ -119,9 +119,40 @@ def test_change_case_name_case_scope_unconditional(
         "New Name": ALERT_SCOPE_NAME,
         "Only If First Alert": "true",
     },
+    input_context={"case_id": "123", "alert_id": "alert_2"},
+)
+def test_change_case_name_defaults_to_detection_time_over_earlier_creation_time(
+    tools: Tools,
+    load_mock_data: SingleJson,
+    action_output: MockActionOutput,
+) -> None:
+    """Without Sort By, the earliest detected alert is first, as before the parameter existed."""
+    alerts = copy.deepcopy(load_mock_data[ALERTS_CASE_SCOPE_KEY])
+    alerts[0]["creation_time"] = 100
+    alerts[0]["detected_time"] = 500
+    alerts[1]["creation_time"] = 200
+    alerts[1]["detected_time"] = 50
+
+    tools.set_case_metadata(load_mock_data[CASE_METADATA_KEY])
+    tools.set_alerts_full_details(alerts)
+
+    ChangeCaseName.main()
+
+    assert tools.case_title == ALERT_SCOPE_NAME
+    assert action_output.results is not None
+    assert action_output.results.execution_state == ExecutionState.COMPLETED
+
+
+@pytest.mark.execution_scope("Alert")
+@set_metadata(
+    parameters={
+        "New Name": ALERT_SCOPE_NAME,
+        "Only If First Alert": "true",
+        "Sort By": "Creation Time",
+    },
     input_context={"case_id": "123", "alert_id": "alert_1"},
 )
-def test_change_case_name_defaults_to_creation_time_over_earlier_detection_time(
+def test_change_case_name_sort_by_creation_time_renames_on_earliest_created(
     tools: Tools,
     load_mock_data: SingleJson,
     action_output: MockActionOutput,
@@ -140,6 +171,37 @@ def test_change_case_name_defaults_to_creation_time_over_earlier_detection_time(
     assert tools.case_title == ALERT_SCOPE_NAME
     assert action_output.results is not None
     assert action_output.results.execution_state == ExecutionState.COMPLETED
+
+
+@pytest.mark.execution_scope("Alert")
+@set_metadata(
+    parameters={
+        "New Name": ALERT_SCOPE_NAME,
+        "Only If First Alert": "true",
+        "Sort By": "Creation Time",
+    },
+    input_context={"case_id": "123", "alert_id": "alert_2"},
+)
+def test_change_case_name_creation_time_does_not_rename_on_earlier_detected_alert(
+    tools: Tools,
+    load_mock_data: SingleJson,
+    action_output: MockActionOutput,
+) -> None:
+    alerts = copy.deepcopy(load_mock_data[ALERTS_CASE_SCOPE_KEY])
+    alerts[0]["creation_time"] = 100
+    alerts[0]["detected_time"] = 500
+    alerts[1]["creation_time"] = 200
+    alerts[1]["detected_time"] = 50
+
+    tools.set_case_metadata(load_mock_data[CASE_METADATA_KEY])
+    tools.set_alerts_full_details(alerts)
+
+    ChangeCaseName.main()
+
+    assert tools.case_title == ORIGINAL_TITLE
+    assert action_output.results is not None
+    assert action_output.results.execution_state == ExecutionState.COMPLETED
+    assert "not first alert" in action_output.results.output_message
 
 
 @pytest.mark.execution_scope("Alert")
@@ -433,9 +495,9 @@ def test_change_case_name_rename_failure_ends_as_failed(
         "New Name": ALERT_SCOPE_NAME,
         "Only If First Alert": "true",
     },
-    input_context={"case_id": "123", "alert_id": "alert_2"},
+    input_context={"case_id": "123", "alert_id": "alert_1"},
 )
-def test_change_case_name_default_does_not_rename_on_earlier_detected_alert(
+def test_change_case_name_default_does_not_rename_on_earlier_created_alert(
     tools: Tools,
     load_mock_data: SingleJson,
     action_output: MockActionOutput,
