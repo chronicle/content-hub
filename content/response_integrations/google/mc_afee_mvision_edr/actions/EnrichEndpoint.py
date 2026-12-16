@@ -110,6 +110,7 @@ def main():
                         f"Successfully enriched the following endpoint from McAfee Mvision EDR {entity.identifier}"
                     )
                     enriched_entities.append(entity)
+                    break
 
             if entity not in enriched_entities:
                 failed_entities.append(entity)
