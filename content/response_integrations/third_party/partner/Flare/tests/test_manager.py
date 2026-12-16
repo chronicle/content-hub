@@ -167,3 +167,46 @@ class TestEventAction:
         _manager().execute_event_action("  Remediate ", ["a"])
 
         assert flare.last.json["action"] == {"type": "remediate"}
+
+
+class TestEnrichEvent:
+    def test_merges_only_data_block(self, flare: Flare) -> None:
+        search_event = {
+            "event_type": "lookalike",
+            "title": "from-search",
+            "metadata": {
+                "uid": "driller/driller_github/driller_code_simple_2026-06-18",
+                "severity": "info",
+            },
+            "data": {"thin": True},
+        }
+        flare.set_response(
+            "GET",
+            r"^/firework/v4/events/",
+            {
+                "event_type": "driller_source_code",
+                "metadata": {
+                    "uid": "driller/driller_github/driller_code_simple_2026-06-18",
+                    "severity": "low",
+                    "flare_url": "https://app.flare.io/#/example",
+                },
+                "data": {
+                    "title": "Secret File yaml/secret_secrets.yaml",
+                    "repository": "magicsword-io/Magic-SigExplorer",
+                },
+            },
+        )
+
+        enriched = _manager().enrich_event(search_event)
+
+        assert enriched["data"] == {
+            "title": "Secret File yaml/secret_secrets.yaml",
+            "repository": "magicsword-io/Magic-SigExplorer",
+        }
+        # Search fields stay as-is; Get Event only contributes data.
+        assert enriched["event_type"] == "lookalike"
+        assert enriched["title"] == "from-search"
+        assert enriched["metadata"] == {
+            "uid": "driller/driller_github/driller_code_simple_2026-06-18",
+            "severity": "info",
+        }

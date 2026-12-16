@@ -104,7 +104,7 @@ REMEDIATION_CLOSE_LOOKBACK_SECONDS = 300
 MAX_BACKFILL_RANGE_DAYS = 180
 MAX_FLARE_PAGE_SIZE = 10
 # Package / integration release version (keep defs in sync).
-INTEGRATION_VERSION = 2.17
+INTEGRATION_VERSION = "1.0"
 # Sent on every Flare HTTP request (session default headers).
 USER_AGENT = f"Flare-Google-SecOps-SOAR/{INTEGRATION_VERSION}"
 

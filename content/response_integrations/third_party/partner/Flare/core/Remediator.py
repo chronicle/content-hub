@@ -44,8 +44,8 @@ logger = logging.getLogger(__name__)
 # Epoch used when no remediation checkpoint exists yet ("get all closed cases").
 _EPOCH_MS = 0
 
-# Fields that carry Flare event UIDs (example.json metadata.uid + connector packing).
-# (Explicit key checks live in _extract_uids_from_event.)
+# Fields that carry Flare event UIDs (metadata.uid + connector packing).
+# Explicit key checks live in _extract_uids_from_event.
 
 _FLARE_URL_UID_RE = re.compile(
     r"(?:app\.flare\.io/#/|firework/events/)([^\s\"'<>]+)",
@@ -1087,7 +1087,3 @@ class SoarRemediator:
             new_checkpoint=new_checkpoint,
             errors=result["errors"],
         )
-
-
-# Backwards-compatible alias
-SecOpsRemediator = SoarRemediator

@@ -305,7 +305,7 @@ def _alert_fields_match(alert: Any, markers: set[str], keys: tuple[str, ...] = _
             if _marker_hit(value, markers):
                 return True
 
-    # Packager rule_generator is "Flare-..." / "Flare - No Title".
+    # Packager rule_generator is "Flare-..." / "Flare" when untitled.
     for key in ("rule_generator", "ruleGenerator"):
         if _marker_hit(payload.get(key), markers):
             return True
@@ -616,7 +616,7 @@ def _title_from_fields(fields: dict[str, Any], fallback: str = "") -> str:
         text = _nonempty(fields.get(key))
         if text:
             return text
-    return _nonempty(fallback) or "Flare - No Title"
+    return _nonempty(fallback) or VENDOR_NAME
 
 
 def build_ungrouped_description(fields: dict[str, Any], fallback_title: str = "") -> str:

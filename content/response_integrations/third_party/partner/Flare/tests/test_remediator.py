@@ -18,7 +18,7 @@ def _remediator(state: dict) -> SoarRemediator:
     )
 
 
-TICKET = "747671:domain_ip_address/flare/scatterholt.vercel.tech/520415225:test-67"
+TICKET = "747671:domain_ip_address/flare/scatterholt.vercel.tech/520415225"
 UID = "domain_ip_address/flare/scatterholt.vercel.tech/520415225"
 
 
@@ -267,7 +267,7 @@ class TestUidExtraction:
             "id": 148121,
             "cyberAlerts": [
                 {
-                    "ticketId": f"747671:{uid_a}:test-97",
+                    "ticketId": f"747671:{uid_a}",
                     "extensions": {"FlareUid": uid_a},
                     "securityEvents": [
                         {
@@ -279,7 +279,7 @@ class TestUidExtraction:
                     ],
                 },
                 {
-                    "ticketId": f"747671:{uid_b}:test-97",
+                    "ticketId": f"747671:{uid_b}",
                     "securityEvents": [
                         {
                             "additionalProperties": {
@@ -299,7 +299,7 @@ class TestUidExtraction:
             "id": 148120,
             "cyberAlerts": [
                 {"ticketId": TICKET},
-                {"ticketId": f"747671:service/open/example/9:test-1"},
+                {"ticketId": "747671:service/open/example/9"},
             ],
         }
 
@@ -323,8 +323,8 @@ class TestUidExtraction:
     def test_tracked_multi_alert_case_remediates_all_uids(self) -> None:
         uid_a = "exposed_service/example/1"
         uid_b = "leaked_credential/example/2"
-        ticket_a = f"747671:{uid_a}:test-97"
-        ticket_b = f"747671:{uid_b}:test-97"
+        ticket_a = f"747671:{uid_a}"
+        ticket_b = f"747671:{uid_b}"
         remediator = _remediator(
             {
                 "last_successful_check_timestamp": "2026-11-01T00:00:00Z",

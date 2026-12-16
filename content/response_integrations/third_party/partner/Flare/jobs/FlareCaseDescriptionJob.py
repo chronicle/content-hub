@@ -1,6 +1,6 @@
 """Case description job via One Platform ListCases (Flare products).
 
-Discovery (Chronicle / One Platform — not legacy get_cases_ids_by_filter):
+Discovery (Chronicle / One Platform only — no legacy CaseSearchEverything):
 1. ListCases ``/cases`` with server-side filters:
    - products → Flare (``anyContains(products.displayName,'Flare')`` / OData any)
    - environment
@@ -20,7 +20,7 @@ from urllib.parse import quote
 
 from requests.exceptions import HTTPError, JSONDecodeError
 from TIPCommon.base.job.job_case import JobCase
-from TIPCommon.rest.soar_api import get_case_overview_details, get_cases_by_timestamp_filter
+from TIPCommon.rest.soar_api import get_case_overview_details
 from TIPCommon.rest.soar_platform_clients.api_client_factory import get_soar_client
 from TIPCommon.rest.soar_platform_clients.one_platform_soar_api import OnePlatformSoarApi
 from TIPCommon.utils import escape_odata_literal
@@ -344,31 +344,6 @@ class FlareCaseDescriptionJob(CaseDescriptionSyncJob):
             self.logger.info(f"No open Flare cases to update{where}.")
         return []
 
-    def _list_cases_timestamp_fallback(self) -> list[dict[str, Any]]:
-        """TIPCommon One Platform timestamp list (no products clause) as fallback."""
-        env = getattr(self.params, "environment_name", None)
-        start_ms = int(self.last_run_time or 0)
-        end_ms = int(getattr(self, "_cached_unix_now", 0) or 0)
-        self.logger.warn(
-            "Falling back to TIPCommon get_cases_by_timestamp_filter "
-            "(no server-side products filter). Client-side Flare checks still apply."
-        )
-        try:
-            return list(
-                get_cases_by_timestamp_filter(
-                    chronicle_soar=self.soar_job,
-                    start_time=start_ms,
-                    end_time=end_ms,
-                    time_range_filter=1,
-                    environments=[env] if env else [],
-                    case_ids=None,
-                )
-                or []
-            )
-        except Exception as exc:
-            self.logger.error(f"get_cases_by_timestamp_filter fallback failed: {exc}")
-            return []
-
     def _note_discovery_update_ms(self, update_ms: int) -> None:
         """Track the newest ListCases/overview updateTime for empty-open advance."""
         try:
@@ -384,12 +359,10 @@ class FlareCaseDescriptionJob(CaseDescriptionSyncJob):
         self._list_cases_open_query_ok = False
         self._sorted_open_candidates = []
         rows = self._list_cases_flare_one_platform()
-        if not rows and not self._list_cases_open_query_ok:
-            rows = self._list_cases_timestamp_fallback()
-        elif not rows and self._list_cases_open_query_ok:
+        if not rows and self._list_cases_open_query_ok:
             self.logger.info(
                 "Open-status ListCases succeeded with 0 rows; "
-                "skipping timestamp fallback (no open Flare in window)."
+                "no open Flare cases in this window."
             )
 
         open_rows: list[tuple[str, int]] = []

@@ -29,19 +29,19 @@ def _by_type(event_type: str) -> dict:
     raise AssertionError(f"missing sample for {event_type}")
 
 
-def test_title_prefers_top_level_title() -> None:
+def test_title_prefers_md_schema_over_top_level_title() -> None:
     event = {
         "title": "  Explicit Top Title  ",
         "metadata": {"type": "listing", "uid": "x"},
         "data": {"title": "Nested Title"},
     }
-    assert _title(event) == "Explicit Top Title"
+    assert _title(event) == "Market listing: Nested Title"
 
 
-def test_title_falls_back_to_data_title_when_top_null() -> None:
+def test_title_uses_md_schema_for_listing() -> None:
     event = _by_type("listing")
     assert event.get("title") is None
-    assert _title(event) == event["data"]["title"]
+    assert _title(event) == f"Market listing: {event['data']['title']}"
 
 
 def test_title_uses_md_template_when_both_titles_missing() -> None:
@@ -72,10 +72,22 @@ def test_title_md_template_keeps_prefix_when_fields_missing() -> None:
     assert _title(event) == "Forum topic: "
 
 
-def test_driller_source_code_prefers_data_title() -> None:
+def test_driller_source_code_uses_md_schema_title() -> None:
     event = _by_type("driller_source_code")
     assert event.get("title") in (None, "")
-    assert _title(event) == event["data"]["title"]
+    assert _title(event) == (
+        f"Source code: {event['data']['repository']}, {event['data']['title']}"
+    )
+
+
+def test_title_falls_back_to_feed_title_for_unknown_type() -> None:
+    event = {
+        "title": "Feed Title",
+        "event_type": "totally_unknown_type",
+        "metadata": {"uid": "x/1", "type": "totally_unknown_type"},
+        "data": {},
+    }
+    assert _title(event) == "Feed Title"
 
 
 
@@ -185,7 +197,7 @@ def test_build_event_dict_listing_threat_fields() -> None:
     event = _by_type("listing")
     payload = build_event_dict(event, 1, 1, tenant_id=1)
 
-    assert payload["name"] == event["data"]["title"]
+    assert payload["name"] == f"Market listing: {event['data']['title']}"
     assert payload["ThreatActor"] == event["data"]["actor"]["name"]
     assert payload["SourceUserName"] == event["data"]["actor"]["name"]
     assert payload["Listing URL (text)"] == event["data"]["url"]
@@ -318,7 +330,7 @@ def test_description_strips_highlight_marks() -> None:
     assert _description(event) == "Targets example.com today."
 
 
-def test_case_rule_generator_uses_title_or_no_title() -> None:
+def test_case_rule_generator_uses_title_or_vendor_only() -> None:
     listing = _by_type("listing")
     assert _finding_title(listing) == listing["data"]["title"]
     assert _case_rule_generator(listing) == (
@@ -327,7 +339,7 @@ def test_case_rule_generator_uses_title_or_no_title() -> None:
 
     leaked = _by_type("leaked_credential")
     assert _finding_title(leaked) == ""
-    assert _case_rule_generator(leaked) == f"{VENDOR_NAME} - No Title"
+    assert _case_rule_generator(leaked) == VENDOR_NAME
 
 
 def test_create_alerts_sets_name_and_description(monkeypatch) -> None:
@@ -354,8 +366,10 @@ def test_create_alerts_sets_name_and_description(monkeypatch) -> None:
     alerts = create_alerts([event], siemplify, tenant_id=99)
     assert len(alerts) == 1
     alert = alerts[0]
-    assert alert.name == event["data"]["title"]
-    assert alert.rule_generator == f"{VENDOR_NAME}-{event['data']['title']}-1"
+    assert alert.name == f"Market listing: {event['data']['title']}"
+    assert alert.rule_generator == (
+        f"{VENDOR_NAME}-{event['data']['title']}-1-listing"
+    )
     assert alert.source_system_url == event["metadata"]["flare_url"]
     assert alert.source_rule_identifier == event["metadata"]["uid"]
     assert alert.alert_metadata == {}
@@ -716,7 +730,6 @@ def test_event_start_end_times_from_estimated_and_matched() -> None:
 
 def test_event_type_fields_chat_message_from_event_json() -> None:
     """Regression: full Get Event chat_message must fill Conversation fields."""
-    # tests/ -> Flare -> partner -> third_party -> response_integrations -> content -> repo
     event_path = Path(__file__).resolve().parents[6] / "event.json"
     bundle = json.loads(event_path.read_text())
     event = bundle["chat_message"]

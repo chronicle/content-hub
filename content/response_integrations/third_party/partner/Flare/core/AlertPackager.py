@@ -259,21 +259,21 @@ def _md_title_for_event(event: dict) -> str:
 def _title(event: dict) -> str:
     """Alert/event display name.
 
-    Prefer top-level Flare ``title``, then ``data.title``; otherwise the
-    Flare display-title template for the event type (missing fields stay empty).
+    Prefer the Flare per-event-type title schema; fall back to top-level
+    ``title`` / ``data.title`` when the schema result is empty.
     """
-    finding_title = _finding_title(event)
-    if finding_title:
-        return finding_title
-    return _md_title_for_event(event)
+    schema_title = _md_title_for_event(event)
+    if schema_title.strip():
+        return schema_title
+    return _finding_title(event)
 
 
 def _case_rule_generator(event: dict) -> str:
-    """Case name shown as rule_generator: Flare-{title}, or Flare - No Title."""
+    """Case name shown as rule_generator: Flare-{title}, or Flare when no title."""
     finding_title = _finding_title(event)
     if finding_title:
         return f"{VENDOR_NAME}-{finding_title}"
-    return f"{VENDOR_NAME} - No Title"
+    return VENDOR_NAME
 
 
 def _alert_rule_metadata(event: dict) -> dict:
@@ -769,8 +769,7 @@ def create_alerts(
     for index, event in enumerate(events, start=1):
         source_type = _source_type(event)
         finding_key = _uid(event) or str(uuid.uuid4())
-        ingest_test_suffix = ":test-126"
-        alert_id = f"{tenant_key}:{finding_key}{ingest_test_suffix}"
+        alert_id = f"{tenant_key}:{finding_key}"
         severity = _severity(event)
         start_time, end_time = _event_start_end_times(event, current_time)
         description = _description(event)
@@ -778,8 +777,8 @@ def create_alerts(
         source_url = _source_system_url(event)
 
         alert = AlertInfo()
-        alert.display_id = f"{VENDOR_NAME}:{finding_key}{ingest_test_suffix}-{index}"
-        alert.ticket_id = alert_id+ingest_test_suffix+str(index)
+        alert.display_id = f"{VENDOR_NAME}:{finding_key}"
+        alert.ticket_id = alert_id
         alert.rule_generator = f"{_case_rule_generator(event)}-{index}-{source_type}"
         alert.device_event_class_id = alert_id
         alert.name = _title(event)

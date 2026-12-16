@@ -84,15 +84,15 @@ def test_is_flare_false_for_unrelated_case() -> None:
     case = SimpleNamespace(
         alerts=[
             SimpleNamespace(
-                device_vendor="Carbon Black",
-                device_product="CB",
-                rule_generator="cb",
+                device_vendor="OtherProduct",
+                device_product="OtherProduct",
+                rule_generator="other",
                 identifier="a",
                 ticket_id="t",
             )
         ],
         tags=["malware"],
-        products=["Carbon Black"],
+        products=["OtherProduct"],
         id_=2,
     )
     assert is_flare_case(case) is False
@@ -192,7 +192,7 @@ def test_known_non_flare_product_skips_without_events() -> None:
 
 def test_flare_rule_generator_prefix_match() -> None:
     assert is_flare_rule_generator("Flare-Exposed service-1") is True
-    assert is_flare_rule_generator("Flare - No Title-2") is True
+    assert is_flare_rule_generator("Flare-2") is True
     assert is_flare_rule_generator("OtherProduct Rule") is False
     assert is_flare_rule_generator("") is False
 
@@ -231,7 +231,7 @@ def test_field_match_rejects_unrelated_without_tags() -> None:
             )
         ],
         tags=[],
-        products=["Splunk"],
+        products=["OtherProduct"],
         id_=12,
     )
     assert is_flare_case_by_fields(case) is False

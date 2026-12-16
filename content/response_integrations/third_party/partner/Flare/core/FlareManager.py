@@ -570,7 +570,7 @@ class FlareManager:
         return items[:HARD_MAX_RECORDS]
 
     def enrich_event(self, event: dict) -> dict:
-        """Merge full event detail onto the search-result event."""
+        """Attach only the Get Event ``data`` block onto the search-result event."""
         uid = (event.get("metadata") or {}).get("uid")
         if not uid:
             return event
@@ -591,23 +591,9 @@ class FlareManager:
                         full_detail = wrapped
                         break
 
+            # Ingest Full Event: only merge data; keep search event_type/title/metadata.
             if isinstance(full_detail.get("data"), dict):
                 event["data"] = full_detail["data"]
-            if full_detail.get("event_type"):
-                event["event_type"] = full_detail["event_type"]
-            if full_detail.get("title") is not None and event.get("title") in (
-                None,
-                "",
-            ):
-                event["title"] = full_detail.get("title")
-
-            detail_meta = full_detail.get("metadata")
-            if isinstance(detail_meta, dict):
-                merged = dict(event.get("metadata") or {})
-                for key, value in detail_meta.items():
-                    if value is not None:
-                        merged[key] = value
-                event["metadata"] = merged
         except (FlareException, requests.exceptions.HTTPError, Exception) as exc:
             # Keep the base search event; one warning (no response body).
             self._log(
