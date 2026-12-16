@@ -74,13 +74,15 @@ def main() -> None:
             is_mandatory=False,
             print_value=True,
         )
-        sort_by: str = validate_sort_by(raw_sort_by)
 
         change = True
         raw_scope = getattr(siemplify, "execution_scope", ExecutionScope.Alert.value)
         execution_scope = get_execution_scope(raw_scope, logger=siemplify.LOGGER)
 
         if execution_scope.value == ExecutionScope.Alert.value and only_if_first_alert:
+            # Sort By only matters for the first-alert check, so an unused value
+            # must not block an unconditional rename.
+            sort_by: str = validate_sort_by(raw_sort_by)
             alerts = list(siemplify.case.alerts)
             if not alerts:
                 change = False
@@ -95,6 +97,10 @@ def main() -> None:
                     change = False
 
         if change:
+            if not new_name.strip():
+                raise ValueError(
+                    f"'{NEW_NAME_PARAM}' must be provided and cannot be empty."
+                )
             rename_case(
                 chronicle_soar=siemplify,
                 case_id=siemplify.case_id,

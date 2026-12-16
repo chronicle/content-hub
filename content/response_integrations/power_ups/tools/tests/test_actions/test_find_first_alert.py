@@ -288,3 +288,69 @@ def test_find_first_alert_invalid_sort_by_fails(
     assert "Invalid 'Sort By' value" in args[0]
     assert args[1] == "false"
     assert args[2] == EXECUTION_STATE_FAILED
+
+
+@set_metadata(
+    integration_config={},
+    parameters={},
+)
+def test_find_first_alert_case_scope_skips_closed_first_alert(
+    mocker: MockerFixture,
+) -> None:
+    """Case scope evaluates open alerts only, so a closed earlier alert is skipped."""
+    mock_siemplify = mocker.MagicMock()
+    mock_siemplify.parameters = {}
+    mocker.patch.object(FindFirstAlert, "SiemplifyAction", return_value=mock_siemplify)
+
+    mock_case = mocker.MagicMock()
+    closed_older = _make_mock_alert(mocker, "closed_older", creation_time=100)
+    open_newer = _make_mock_alert(mocker, "open_newer", creation_time=200)
+
+    mock_case.alerts = [closed_older, open_newer]
+    mock_case.open_alerts = [open_newer]
+    mock_siemplify.case = mock_case
+
+    mock_execution_scope = mocker.MagicMock()
+    mock_execution_scope.value = 2  # ExecutionScope.Case.value
+    mock_siemplify.execution_scope = mock_execution_scope
+
+    FindFirstAlert.main()
+
+    mock_siemplify.end.assert_called_once()
+    args, _ = mock_siemplify.end.call_args
+    assert "First alert of the case is: open_newer" in args[0]
+    assert args[1] == "open_newer"
+    assert args[2] == EXECUTION_STATE_COMPLETED
+
+
+@set_metadata(
+    integration_config={},
+    parameters={"Sort By": "Detection Time"},
+)
+def test_find_first_alert_case_scope_sort_by_detection_time(
+    mocker: MockerFixture,
+) -> None:
+    mock_siemplify = mocker.MagicMock()
+    mock_siemplify.parameters = {"Sort By": "Detection Time"}
+    mocker.patch.object(FindFirstAlert, "SiemplifyAction", return_value=mock_siemplify)
+
+    mock_case = mocker.MagicMock()
+    alert_created_first = _make_mock_alert(mocker, "alert_created_first", creation_time=100, detected_time=500)
+    alert_detected_first = _make_mock_alert(mocker, "alert_detected_first", creation_time=200, detected_time=50)
+
+    mock_case.alerts = [alert_created_first, alert_detected_first]
+    mock_case.open_alerts = mock_case.alerts
+    mock_siemplify.case = mock_case
+
+    mock_execution_scope = mocker.MagicMock()
+    mock_execution_scope.value = 2  # ExecutionScope.Case.value
+    mock_siemplify.execution_scope = mock_execution_scope
+
+    FindFirstAlert.main()
+
+    mock_siemplify.end.assert_called_once()
+    args, _ = mock_siemplify.end.call_args
+    assert "First alert of the case is: alert_detected_first" in args[0]
+    assert "Detected at: 50 (Created at: 200)" in args[0]
+    assert args[1] == "alert_detected_first"
+    assert args[2] == EXECUTION_STATE_COMPLETED
