@@ -20,20 +20,19 @@ from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, patch
 
 import pytest
+from TIPCommon.base.job.job_case import JobCase
 
+from microsoft365_defender.core import constants
 from microsoft365_defender.core.Microsoft365DefenderExceptions import (
     Microsoft365DefenderException,
     NotFoundItemException,
 )
+from microsoft365_defender.core.Microsoft365DefenderManager import Microsoft365DefenderManager
 from microsoft365_defender.core.UtilsManager import (
     get_alert_id_from_display_id,
     get_m365_alert_id_from_soar_alert,
 )
-
 from microsoft365_defender.jobs.SyncAlerts import SyncAlerts
-from microsoft365_defender.core.Microsoft365DefenderManager import (
-    Microsoft365DefenderManager,
-)
 
 if TYPE_CHECKING:
     from pytest_mock import MockerFixture
@@ -658,3 +657,134 @@ def test_get_secops_closure_comment_preserves_multiline_comments() -> None:
             job_case, {"is_case_closed": True}
         )
         assert result == multi_line_text
+
+
+def _build_comment_sync_job() -> SyncAlerts:
+    """Create a SyncAlerts instance with comment-sync helpers ready for unit tests."""
+    job = SyncAlerts.__new__(SyncAlerts)
+    job._logger = MagicMock()
+    job.manager = MagicMock()
+    job._soar_job = MagicMock()
+    job.last_run_time = 0
+    return job
+
+
+def _build_job_case_with_comments(case_comments: list[object] | None, case_id: str = "11487") -> MagicMock:
+    """Create a mock JobCase reusing TIPCommon's comment validation and hashing."""
+    job_case = MagicMock()
+    job_case.case_detail.id_ = case_id
+    job_case.case_comments = case_comments
+    job_case._is_valid_secops_comment = types.MethodType(JobCase._is_valid_secops_comment, job_case)
+    job_case._generate_string_hash = types.MethodType(JobCase._generate_string_hash, job_case)
+    return job_case
+
+
+def test_get_case_comments_to_sync_skips_none_empty_and_invalid_entries() -> None:
+    """Skip null, empty, whitespace, missing-key, and product-prefixed case comments without crashing."""
+    job = _build_comment_sync_job()
+    job_case = _build_job_case_with_comments(
+        [
+            {"comment": None},
+            {"comment": ""},
+            {"comment": "   \n\t  "},
+            {},
+            None,
+            {"comment": f"{constants.M365_COMMENT_PREFIX}alert-1: synced from Defender"},
+            {"comment": "Valid analyst note"},
+        ]
+    )
+
+    result = job._get_case_comments_to_sync(
+        job_case,
+        constants.SECOPS_COMMENT_PREFIX,
+        constants.M365_COMMENT_PREFIX,
+        set(),
+    )
+
+    assert result == [f"{constants.SECOPS_COMMENT_PREFIX}11487: Valid analyst note"]
+
+
+def test_get_case_comments_to_sync_handles_none_comments_list() -> None:
+    """Return an empty list when case_comments is None."""
+    job = _build_comment_sync_job()
+    job_case = _build_job_case_with_comments(None)
+
+    result = job._get_case_comments_to_sync(
+        job_case,
+        constants.SECOPS_COMMENT_PREFIX,
+        constants.M365_COMMENT_PREFIX,
+        set(),
+    )
+
+    assert result == []
+
+
+def test_chunk_comments_splits_oversized_comment_without_empty_block() -> None:
+    """Split a single oversized comment into non-empty chunks within MAX_CHARS."""
+    job = _build_comment_sync_job()
+    oversized = "a" * (constants.MAX_CHARS * 2 + 25)
+
+    blocks = job._chunk_comments([oversized])
+
+    assert len(blocks) == 3
+    assert all(blocks)
+    assert all(len(block) <= constants.MAX_CHARS for block in blocks)
+    assert "".join(blocks) == oversized
+
+
+def test_chunk_comments_preserves_secops_prefix_and_avoids_echo_loop() -> None:
+    """Keep the SecOps header on every split chunk so Defender comments are not echoed back."""
+    job = _build_comment_sync_job()
+    prefix = f"{constants.SECOPS_COMMENT_PREFIX}11487: "
+    body = "x" * (constants.MAX_CHARS * 2)
+
+    blocks = job._chunk_comments([f"{prefix}{body}"])
+
+    assert len(blocks) == 3
+    assert all(len(block) <= constants.MAX_CHARS for block in blocks)
+    assert all(block.startswith(prefix) for block in blocks)
+    assert "".join(block.removeprefix(prefix) for block in blocks) == body
+
+    alert = MagicMock()
+    alert.alert_id = "sn-alert-1"
+    alert.raw_data = {
+        "comments": [{"comment": block, "createdDateTime": "2026-12-16T08:00:00Z"} for block in blocks]
+    }
+    assert job._get_new_m365_comments(alert) == []
+
+
+def test_chunk_comments_falls_back_to_base_prefix_when_separator_exceeds_limit() -> None:
+    """Fall back to SECOPS_COMMENT_PREFIX when the first ': ' appears at or past MAX_CHARS."""
+    job = _build_comment_sync_job()
+    body = "y" * constants.MAX_CHARS + ": trailing"
+    comment = f"{constants.SECOPS_COMMENT_PREFIX}{body}"
+
+    blocks = job._chunk_comments([comment])
+
+    assert len(blocks) == 2
+    assert all(len(block) <= constants.MAX_CHARS for block in blocks)
+    assert all(block.startswith(constants.SECOPS_COMMENT_PREFIX) for block in blocks)
+    assert "".join(block.removeprefix(constants.SECOPS_COMMENT_PREFIX) for block in blocks) == body
+
+
+def test_chunk_comments_handles_mixed_short_oversized_and_empty_comments() -> None:
+    """Flush buffered short comments before oversized parts and skip empty entries."""
+    job = _build_comment_sync_job()
+    oversized = "b" * (constants.MAX_CHARS + 50)
+
+    blocks = job._chunk_comments(["", "first", oversized, "last"])
+
+    assert blocks[0] == "first"
+    assert blocks[1] == "b" * constants.MAX_CHARS
+    assert blocks[2] == f"{'b' * 50}\nlast"
+    assert all(0 < len(block) <= constants.MAX_CHARS for block in blocks)
+
+
+def test_chunk_comments_empty_and_exact_boundary() -> None:
+    """Return no blocks for empty input and a single block for exact MAX_CHARS length."""
+    job = _build_comment_sync_job()
+    exact = "c" * constants.MAX_CHARS
+
+    assert job._chunk_comments([]) == []
+    assert job._chunk_comments([""]) == []
+    assert job._chunk_comments([exact]) == [exact]

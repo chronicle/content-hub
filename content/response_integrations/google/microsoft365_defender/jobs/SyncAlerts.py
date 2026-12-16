@@ -55,6 +55,38 @@ if TYPE_CHECKING:
 CaseIdModifiedTimeList: TypeAlias = list[tuple[str, int]]
 
 
+def _split_comment_to_max_chars(comment: str, max_chars: int) -> list[str]:
+    """Split a single comment into chunks of at most max_chars characters.
+
+    Preserves a leading SecOps comment header (``Google SecOps <id>: ``) on each
+    continuation chunk so bidirectional sync does not echo split chunks back into
+    Google SecOps.
+
+    Args:
+        comment: Comment string to split.
+        max_chars: Maximum allowed length for each returned chunk.
+
+    Returns:
+        List of non-empty comment chunks within ``max_chars``.
+    """
+    if len(comment) <= max_chars:
+        return [comment]
+
+    prefix = ""
+    body = comment
+    if comment.startswith(constants.SECOPS_COMMENT_PREFIX):
+        header, separator, _ = comment.partition(": ")
+        candidate_prefix = f"{header}{separator}" if separator else constants.SECOPS_COMMENT_PREFIX
+        if len(candidate_prefix) >= max_chars:
+            candidate_prefix = constants.SECOPS_COMMENT_PREFIX
+        if len(candidate_prefix) < max_chars:
+            prefix = candidate_prefix
+            body = comment[len(prefix) :]
+
+    body_limit = max_chars - len(prefix)
+    return [f"{prefix}{body[start : start + body_limit]}" for start in range(0, len(body), body_limit)]
+
+
 class SyncAlerts(BaseSyncJob[Microsoft365DefenderManager]):
     def __init__(self) -> None:
         super().__init__(
@@ -1277,10 +1309,9 @@ class SyncAlerts(BaseSyncJob[Microsoft365DefenderManager]):
             list[str]: A list of case comments to sync to the product.
         """
         case_comments_sync_to_product = []
-        for case_comment in job_case.case_comments:
-            comment_text = case_comment["comment"]
-
-            if product_comment_prefix in comment_text:
+        for case_comment in job_case.case_comments or []:
+            comment_text = case_comment.get("comment") if isinstance(case_comment, dict) else None
+            if not isinstance(comment_text, str) or not comment_text.strip() or product_comment_prefix in comment_text:
                 continue
 
             comment_with_case_prefix = self._format_case_comment(
@@ -1410,24 +1441,31 @@ class SyncAlerts(BaseSyncJob[Microsoft365DefenderManager]):
         return unique_alerts
 
     def _chunk_comments(self, comments: list[str]) -> list[str]:
-        """Chunks comments into blocks of maximum allowed characters.
+        """Chunk comments into non-empty blocks within the maximum character limit.
 
         Args:
-            comments (list[str]): A list of comments to chunk.
+            comments: Comment strings to chunk.
 
         Returns:
-            list[str]: A list of comment blocks, each within the character limit.
+            Non-empty comment blocks, each within ``constants.MAX_CHARS`` characters.
         """
-        blocks, current, length = [], [], 0
+        blocks: list[str] = []
+        current: list[str] = []
+        length = 0
 
         for comment in comments:
-            extra_length = len(comment) + (1 if current else 0)
-            if length + extra_length > constants.MAX_CHARS:
-                blocks.append("\n".join(current))
-                current, length = [comment], len(comment)
-            else:
-                current.append(comment)
-                length += extra_length
+            if not comment:
+                continue
+
+            for part in _split_comment_to_max_chars(comment, constants.MAX_CHARS):
+                extra_length = len(part) + (1 if current else 0)
+                if length + extra_length > constants.MAX_CHARS:
+                    if current:
+                        blocks.append("\n".join(current))
+                    current, length = [part], len(part)
+                else:
+                    current.append(part)
+                    length += extra_length
 
         if current:
             blocks.append("\n".join(current))
