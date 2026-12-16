@@ -730,9 +730,22 @@ def test_event_start_end_times_from_estimated_and_matched() -> None:
 
 def test_event_type_fields_chat_message_from_event_json() -> None:
     """Regression: full Get Event chat_message must fill Conversation fields."""
-    event_path = Path(__file__).resolve().parents[6] / "event.json"
-    bundle = json.loads(event_path.read_text())
-    event = bundle["chat_message"]
+    event = {
+        "event_type": "chat_message",
+        "metadata": {"uid": "chat/1", "type": "chat_message", "severity": "medium"},
+        "data": {
+            "content": "Anyone have fresh logs for example.com?",
+            "actor": {"id": "7432892726", "name": "example_actor"},
+            "context": {
+                "conversation_name": "example-leaks-chat",
+                "conversation_id": "end_index",
+            },
+            "posted_at": "2026-11-15T21:44:00",
+            "was_forwarded": True,
+            "forward_info": {"forwarded_from_username": "example_source"},
+            "parent_context": {"parent_uid": "parent_uid"},
+        },
+    }
     payload = build_event_dict(event, 1, 1, tenant_id=1)
 
     assert payload["Message"] == "Anyone have fresh logs for example.com?"
@@ -750,9 +763,22 @@ def test_source_type_ignores_data_type_for_driller() -> None:
     """data.type is resource kind (code), not the event category."""
     from ..core.AlertPackager import _source_type
 
-    event_path = Path(__file__).resolve().parents[6] / "event.json"
-    bundle = json.loads(event_path.read_text())
-    event = bundle["driller_source_code"]
+    event = {
+        "event_type": "driller_source_code",
+        "metadata": {
+            "uid": "driller/driller_github/example",
+            "type": "driller",
+            "severity": "high",
+        },
+        "data": {
+            "repository": "example-org/example-app",
+            "title": "config/settings.py",
+            "type": "code",
+            "sha": "4e1d0c9",
+            "url": "https://github.com/example-org/example-app",
+            "actor": {"id": "example", "name": "example"},
+        },
+    }
     assert _source_type(event) == "driller_source_code"
     payload = build_event_dict(event, 1, 1, tenant_id=1)
     assert payload["Repository"] == "example-org/example-app"
