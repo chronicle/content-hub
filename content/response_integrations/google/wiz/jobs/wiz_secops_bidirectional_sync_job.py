@@ -20,6 +20,7 @@ import re
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, NoReturn
 
+import requests
 from TIPCommon.base.job.base_sync_job import BaseSyncJob
 from TIPCommon.base.job.job_case import JobCase, SyncMetadata
 from TIPCommon.data_models import AlertCard, CaseDataStatus
@@ -27,7 +28,7 @@ from TIPCommon.rest.soar_api import get_case_overview_details
 from TIPCommon.soar_ops import get_users_profile_cards_with_pagination
 from TIPCommon.validation import ParameterValidator
 
-from ..core import action_init, constants
+from ..core import action_init, constants, exceptions
 from ..core.api_client import WizApiClient
 from ..core.datamodels import WizIncidentComment
 
@@ -37,23 +38,29 @@ if TYPE_CHECKING:
     from ..core.datamodels import Issue
 
 
-_orig_alert_card_from_json = AlertCard.from_json
+if not getattr(AlertCard.from_json, "is_wiz_wrapped", False):
+    _orig_alert_card_from_json = AlertCard.from_json
 
+    def _alert_card_from_json_with_source_grouping_id(
+        alert_card_json: SingleJson,
+    ) -> AlertCard:
+        alert_card: AlertCard = _orig_alert_card_from_json(alert_card_json)
+        if isinstance(alert_card_json, dict) and not getattr(
+            alert_card, "source_grouping_identifier", None
+        ):
+            raw_id: Any = alert_card_json.get(
+                constants.SOURCE_GROUPING_IDENTIFIER_CAMEL_KEY
+            )
+            if not isinstance(raw_id, str) or not raw_id.strip():
+                raw_id = alert_card_json.get(
+                    constants.SOURCE_GROUPING_IDENTIFIER_KEY
+                )
+            alert_card.source_grouping_identifier = raw_id
 
-def _alert_card_from_json_with_source_grouping_id(
-    alert_card_json: SingleJson,
-) -> AlertCard:
-    alert_card: AlertCard = _orig_alert_card_from_json(alert_card_json)
-    if isinstance(alert_card_json, dict) and not getattr(
-        alert_card, "source_grouping_identifier", None
-    ):
-        alert_card.source_grouping_identifier = alert_card_json.get(
-            constants.SOURCE_GROUPING_IDENTIFIER_CAMEL_KEY
-        ) or alert_card_json.get(constants.SOURCE_GROUPING_IDENTIFIER_KEY)
-    return alert_card
+        return alert_card
 
-
-AlertCard.from_json = _alert_card_from_json_with_source_grouping_id
+    _alert_card_from_json_with_source_grouping_id.is_wiz_wrapped = True
+    AlertCard.from_json = _alert_card_from_json_with_source_grouping_id
 
 
 def _get_threat_id_from_fields_groups(alert: AlertCard) -> str | None:
@@ -69,6 +76,20 @@ def _get_threat_id_from_fields_groups(alert: AlertCard) -> str | None:
                 if isinstance(val, str) and val.strip():
                     return val.strip()
     return None
+
+
+def _is_threat_timestamp_updated(threat: Issue, last_run_dt: datetime) -> bool:
+    if not threat.updated_at:
+        return True
+
+    try:
+        clean_time: str = threat.updated_at.replace("Z", "+00:00")
+        updated_at_dt: datetime = datetime.fromisoformat(clean_time)
+
+    except (ValueError, TypeError):
+        return True
+
+    return updated_at_dt > last_run_dt
 
 
 class WizSecopsBidirectionalSyncJob(BaseSyncJob[WizApiClient]):
@@ -181,7 +202,7 @@ class WizSecopsBidirectionalSyncJob(BaseSyncJob[WizApiClient]):
 
         source_grouping_id: Any = getattr(
             alert, "source_grouping_identifier", None
-        ) or getattr(alert, constants.SOURCE_GROUPING_IDENTIFIER_KEY, None)
+        )
         if isinstance(source_grouping_id, str) and source_grouping_id.strip():
             return source_grouping_id.strip()
 
@@ -206,7 +227,10 @@ class WizSecopsBidirectionalSyncJob(BaseSyncJob[WizApiClient]):
         self, job_case: JobCase, threat_id: str
     ) -> None:
         try:
-            threat_issue: Issue = self.api_client.get_issue_details(threat_id)
+            threat_issue: Issue = self.api_client.get_issue_details(
+                threat_id,
+                include_comments=self.sync_comments_enabled,
+            )
             job_case.add_product_incident(threat_issue, product_key="issue_id")
             self._register_alert_sync_metadata(
                 job_case, threat_id, threat_issue
@@ -597,7 +621,7 @@ class WizSecopsBidirectionalSyncJob(BaseSyncJob[WizApiClient]):
                         f"SecOps case {case_id} is still open."
                     )
                     return True
-        except Exception as error:  # ruff: ignore[blind-except]
+        except Exception as error:  # ruff: ignore[catch-exception-or-base-exception]
             self.logger.warn(f"Could not verify status of linked SecOps case {case_id}: {error}")
         return False
 
@@ -616,8 +640,11 @@ class WizSecopsBidirectionalSyncJob(BaseSyncJob[WizApiClient]):
 
         """
         try:
-            threat_issue: Issue = self.api_client.get_issue_details(threat_id)
-        except Exception as error:  # ruff: ignore[blind-except]
+            threat_issue: Issue = self.api_client.get_issue_details(
+                threat_id,
+                include_comments=False,
+            )
+        except Exception as error:  # ruff: ignore[catch-exception-or-base-exception]
             self.logger.warn(f"Could not fetch latest details for Wiz threat {threat_id}: {error}")
             return True
 
@@ -731,7 +758,7 @@ class WizSecopsBidirectionalSyncJob(BaseSyncJob[WizApiClient]):
         try:
             closure_details: list[SingleJson] = self.soar_job.get_case_closure_details([job_case.case_detail.id_])
 
-        except Exception as error:  # ruff: ignore[blind-except]
+        except Exception as error:  # ruff: ignore[catch-exception-or-base-exception]
             self.logger.warn(f"Could not fetch closure details for case {job_case.case_detail.id_}: {error}.")
             return None
 
@@ -1111,7 +1138,7 @@ class WizSecopsBidirectionalSyncJob(BaseSyncJob[WizApiClient]):
             )
             if not hasattr(threat, "comments") or threat.comments is None:
                 threat.comments = []
-            threat.comments.append(WizIncidentComment({"text": comment}))
+            threat.comments.append(WizIncidentComment({"body": comment}))
         except Exception:
             self.logger.exception(
                 f"Failed to post severity update comment "
@@ -1394,7 +1421,7 @@ class WizSecopsBidirectionalSyncJob(BaseSyncJob[WizApiClient]):
 
         sorted_comments = sorted(
             threat.comments,
-            key=lambda c: c.raw_comment.get("createdAt", ""),
+            key=lambda c: c.raw_comment.get("createdAt") or "",
         )
         latest_comment = sorted_comments[constants.NOT_FOUND_INDEX]
         is_automation = latest_comment.message.startswith(
@@ -1402,9 +1429,9 @@ class WizSecopsBidirectionalSyncJob(BaseSyncJob[WizApiClient]):
         )
 
         try:
-            c_time = latest_comment.raw_comment.get("createdAt", "").replace(
-                "Z", "+00:00"
-            )
+            c_time = (
+                latest_comment.raw_comment.get("createdAt") or ""
+            ).replace("Z", "+00:00")
             return datetime.fromisoformat(c_time), is_automation
         except (ValueError, TypeError):
             return None, is_automation
@@ -1436,14 +1463,56 @@ class WizSecopsBidirectionalSyncJob(BaseSyncJob[WizApiClient]):
             return []
 
         modified_cases: list[tuple[str, int]] = []
+        skip_comments_for_run: bool = False
         for threat in updated_threats:
             if threat.issue_id not in product_ids_list:
                 continue
+
+            if _is_threat_timestamp_updated(threat, last_run_dt):
+                self._map_threat_to_cases(threat, modified_cases)
+                continue
+
+            if (
+                self.sync_comments_enabled
+                and not skip_comments_for_run
+                and not threat.comments
+            ):
+                skip_comments_for_run = not self._populate_threat_comments(
+                    threat
+                )
 
             if self._is_threat_modified_since_last_run(threat, last_run_dt):
                 self._map_threat_to_cases(threat, modified_cases)
 
         return modified_cases
+
+    def _populate_threat_comments(self, threat: Issue) -> bool:
+        try:
+            comments = self.api_client.get_issue_comments(threat.issue_id)
+            if isinstance(comments, list):
+                threat.comments = comments
+
+        except exceptions.WizPermissionError as err:
+            self.logger.warn(
+                f"Missing '{constants.READ_COMMENTS_SCOPE}' permission while "
+                f"fetching comments for Wiz threat {threat.issue_id}; skipping "
+                f"remaining comment checks for this run. Error: {err}"
+            )
+            return False
+
+        except (
+            exceptions.WizManagerError,
+            exceptions.InvalidCredsError,
+            exceptions.IssueNotFoundError,
+            requests.RequestException,
+            ValueError,
+        ) as err:
+            self.logger.warn(
+                f"Could not fetch comments for Wiz threat {threat.issue_id}; "
+                f"continuing with status/severity sync. Error: {err}"
+            )
+
+        return True
 
     def _get_updated_threats_since_last_run(
         self, last_run_dt: datetime
@@ -1460,19 +1529,15 @@ class WizSecopsBidirectionalSyncJob(BaseSyncJob[WizApiClient]):
     def _is_threat_modified_since_last_run(
         self, threat: Issue, last_run_dt: datetime
     ) -> bool:
-        try:
-            clean_time: str = threat.updated_at.replace("Z", "+00:00")
-            updated_at_dt: datetime = datetime.fromisoformat(clean_time)
-        except (ValueError, TypeError):
-            updated_at_dt: datetime = datetime.now(UTC)
-
+        is_threat_updated: bool = _is_threat_timestamp_updated(
+            threat, last_run_dt
+        )
         latest_comment_dt: datetime | None
         is_latest_comment_automation: bool
         latest_comment_dt, is_latest_comment_automation = (
             self._get_latest_comment_details(threat)
         )
 
-        is_threat_updated: bool = updated_at_dt > last_run_dt
         is_comment_updated: bool = (
             latest_comment_dt is not None
             and latest_comment_dt > last_run_dt
@@ -1583,10 +1648,12 @@ class WizJobCase(JobCase):
         self, product_comment: WizIncidentComment, text: str
     ) -> str:
         raw: SingleJson = getattr(product_comment, "raw_comment", {})
+        author: SingleJson = raw.get("author") or {}
         user: SingleJson = raw.get("user") or {}
         service_account: SingleJson = raw.get("serviceAccount") or {}
         creator: str = (
-            user.get("email")
+            author.get("name")
+            or user.get("email")
             or user.get("name")
             or service_account.get("email")
             or service_account.get("name")
