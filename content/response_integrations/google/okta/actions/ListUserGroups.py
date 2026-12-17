@@ -16,6 +16,7 @@ from __future__ import annotations
 from soar_sdk.SiemplifyAction import SiemplifyAction
 from soar_sdk.SiemplifyDataModel import EntityTypes
 from soar_sdk.SiemplifyUtils import construct_csv, dict_to_flat
+from TIPCommon.extraction import extract_action_param
 from ..core.OktaManager import OktaManager
 import json
 
@@ -40,7 +41,12 @@ def main():
 
     user_ids_or_logins = siemplify.parameters.get("User IDs Or Logins", "")
     is_scope = siemplify.parameters.get("Also Run On Scope", "false").lower() == "true"
-    max_groups_to_return = siemplify.parameters.get("Max Groups To Return", "")
+    max_groups_to_return = extract_action_param(
+        siemplify,
+        param_name="Max Groups To Return",
+        default_value="",
+        print_value=True,
+    )
     max_groups_to_return = str(max_groups_to_return or "").strip()
     if max_groups_to_return:
         try:
