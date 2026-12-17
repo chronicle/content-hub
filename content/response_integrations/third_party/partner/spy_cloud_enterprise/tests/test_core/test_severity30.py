@@ -19,16 +19,11 @@ class TestConverterSeverity30:
 
     def test_product_event_type_is_session_cookie_theft(self) -> None:
         converter = SpyCloudUdmConverter()
-        assert (
-            converter.get_product_event_type({"severity": 30})
-            == "SpyCloud Session Cookie Theft"
-        )
+        assert converter.get_product_event_type({"severity": 30}) == "SpyCloud Session Cookie Theft"
 
     def test_security_summary_describes_stolen_session(self) -> None:
         converter = SpyCloudUdmConverter()
-        summary = converter.build_security_summary(
-            {"severity": 30, "email": "victim@example.com"}
-        )
+        summary = converter.build_security_summary({"severity": 30, "email": "victim@example.com"})
         assert "stolen session" in summary
         assert "victim@example.com" in summary
 
@@ -51,21 +46,14 @@ class TestParserSeverity30:
         }
 
     def test_rule_generator(self) -> None:
-        assert (
-            Parser.build_rule_generator_from_udm(self._udm_event())
-            == "SpyCloud Session Cookie Theft"
-        )
+        assert Parser.build_rule_generator_from_udm(self._udm_event()) == "SpyCloud Session Cookie Theft"
 
     def test_event_name(self) -> None:
-        assert (
-            Parser.build_event_name_from_udm(self._udm_event())
-            == "SpyCloud Session Cookie Theft"
-        )
+        assert Parser.build_event_name_from_udm(self._udm_event()) == "SpyCloud Session Cookie Theft"
 
     def test_alert_name_includes_identifier(self) -> None:
         assert (
-            Parser.build_alert_name_from_udm(self._udm_event())
-            == "SpyCloud Session Cookie Theft - victim@example.com"
+            Parser.build_alert_name_from_udm(self._udm_event()) == "SpyCloud Session Cookie Theft - victim@example.com"
         )
 
 
