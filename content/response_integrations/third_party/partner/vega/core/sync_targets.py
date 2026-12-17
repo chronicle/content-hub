@@ -8,7 +8,12 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from TIPCommon.types import SingleJson
 
-from .constants import ENTITY_TYPE_ALERT, ENTITY_TYPE_INCIDENT, VENDOR_NAME
+from .constants import (
+    ENTITY_TYPE_ALERT,
+    ENTITY_TYPE_INCIDENT,
+    SOAR_ALERT_TYPE_INCIDENT,
+    VENDOR_NAME,
+)
 
 SYNC_MODE_INCIDENT = "incident"
 SYNC_MODE_ALERTS = "alerts"
@@ -221,6 +226,27 @@ def _walk_vega_targets(payload: Any, entity_hint: str = "") -> list[tuple[str, s
     return found
 
 
+def _case_title(row: SingleJson) -> str:
+    for key in ("title", "Title", "name", "Name", "displayName", "DisplayName"):
+        value = row.get(key) if isinstance(row, dict) else None
+        if value not in (None, ""):
+            return str(value).strip()
+    return ""
+
+
+def _is_incident_case_title(payload: SingleJson) -> bool:
+    """True for the Vega incident case, not a related-alerts / cluster title."""
+    from .mapping import RELATED_ALERTS_TITLE_MARK
+
+    title = _case_title(payload)
+    if not title:
+        return False
+    lowered = title.lower()
+    if RELATED_ALERTS_TITLE_MARK in lowered or "(cluster " in lowered or "(batch " in lowered:
+        return False
+    return lowered.startswith(SOAR_ALERT_TYPE_INCIDENT.lower())
+
+
 def extract_sync_targets(case_payload: SingleJson) -> SingleJson:
     """Classify a closed case as incident-only or alerts-only.
 
@@ -232,8 +258,6 @@ def extract_sync_targets(case_payload: SingleJson) -> SingleJson:
     alert_ids: list[str] = []
     seen_incidents: set[str] = set()
     seen_alerts: set[str] = set()
-    from .Remediator import _is_incident_case_title
-
     title_is_incident = _is_incident_case_title(case_payload)
     for event in _iter_case_events(case_payload):
         payload = _flatten_event(event)

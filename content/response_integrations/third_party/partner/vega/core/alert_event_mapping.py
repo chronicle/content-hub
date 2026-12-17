@@ -13,7 +13,6 @@ from .mapping import (
     _MAX_EXTRA_FIELDS,
     _apply_entity_aliases,
     _apply_event_times,
-    _apply_label_fields,
     _flatten_entities,
     _has_mapped_value,
     _is_skipped_payload_key,
@@ -102,9 +101,6 @@ def build_vega_alert_event_dict(
             continue
         event[safe_key] = _soar_value(value)
         extra += 1
-    # Related-alert cases are mostly these child events. Copy the parent
-    # Vega Alert labels so Default/Events is not an empty `labels` list.
-    _apply_label_fields(event, parent, copy_incident_names=True)
     details_payload = {key: value for key, value in payload.items() if _has_mapped_value(value)}
     if details_payload:
         event["details"] = _soar_value(details_payload, limit=_MAX_DETAILS_CHARS)
