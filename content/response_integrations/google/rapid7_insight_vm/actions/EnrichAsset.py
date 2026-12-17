@@ -18,7 +18,7 @@ from soar_sdk.SiemplifyDataModel import EntityTypes
 from soar_sdk.SiemplifyUtils import add_prefix_to_dict, convert_dict_to_json_result_dict
 from soar_sdk.SiemplifyAction import SiemplifyAction
 from ..core.Rapid7Manager import Rapid7Manager
-from TIPCommon import dict_to_flat, flat_dict_to_csv
+from TIPCommon import dict_to_flat, extract_action_param, flat_dict_to_csv
 
 SCRIPT_NAME = "Rapid7InsightVm - Enrich Asset"
 
@@ -35,11 +35,17 @@ def main():
         conf.get("Verify SSL", "false").lower() == "true",
     )
 
-    fields_to_return = [
+    fields_to_return_raw = extract_action_param(
+        siemplify,
+        param_name="Fields To Return",
+        default_value="",
+        print_value=True,
+    )
+    fields_to_return = {
         field.strip().lower()
-        for field in (siemplify.parameters.get("Fields To Return") or "").split(",")
+        for field in (fields_to_return_raw or "").split(",")
         if field.strip()
-    ]
+    }
 
     enriched_entities = []
     json_results = {}
