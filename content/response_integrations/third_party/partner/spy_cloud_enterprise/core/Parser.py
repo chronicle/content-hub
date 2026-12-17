@@ -564,7 +564,8 @@ def build_alert_from_udm_event(
     alert.display_id = alert_id
     alert.ticket_id = alert_id
     alert.name = build_alert_name_from_udm(udm_event)
-    alert.description = build_alert_description_from_udm(udm_event)
+    description = build_alert_description_from_udm(udm_event)
+    alert.description = description
     alert.source_grouping_identifier = build_grouping_identifier_from_udm(udm_event)
     alert.rule_generator = build_rule_generator_from_udm(udm_event)
     alert.start_time = event_time_ms
@@ -587,6 +588,7 @@ def build_alert_from_udm_event(
         "StartTime": event_time_ms,
         "EndTime": event_time_ms,
         "event_name": build_event_name_from_udm(udm_event),
+        "spycloud_description": description,
         "device_product": device_product,
         "severity": mapped_severity if mapped_severity is not None else "",
         "risk_score": risk_score if risk_score is not None else "",

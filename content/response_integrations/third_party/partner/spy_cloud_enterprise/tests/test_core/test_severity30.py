@@ -111,6 +111,13 @@ class TestAlertDescription:
 
         assert alert.description == "Malware Infection (severity 25) for m-1."
 
+    def test_event_carries_the_description_for_the_message_field(self) -> None:
+        udm_event = {"metadata": {}, "extensions": {"severity": 25, "infected_machine_id": "m-1"}}
+
+        event = Parser.build_alert_from_udm_event(udm_event).events[0]
+
+        assert event["spycloud_description"] == "Malware Infection (severity 25) for m-1."
+
 
 class TestCollectionLabel:
     """Each event carries a readable label for the pull that collected it."""
