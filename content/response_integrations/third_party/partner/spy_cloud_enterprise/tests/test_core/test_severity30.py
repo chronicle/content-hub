@@ -67,3 +67,46 @@ class TestParserSeverity30:
             Parser.build_alert_name_from_udm(self._udm_event())
             == "SpyCloud Session Cookie Theft - victim@example.com"
         )
+
+
+class TestAlertDescription:
+    """The alert (and so the case) gets a one-line summary of the exposure."""
+
+    def test_full_description(self) -> None:
+        udm_event = {
+            "metadata": {},
+            "extensions": {
+                "severity": 20,
+                "email": "jane@acme.com",
+                "spycloud_publish_date": "2026-12-10T00:00:00Z",
+                "record_modification_date": "2026-12-15T08:30:00Z",
+                "title": "Combolist",
+            },
+        }
+
+        assert Parser.build_alert_description_from_udm(udm_event) == (
+            "Plaintext Credential Exposure (severity 20) for jane@acme.com: "
+            "published by SpyCloud on 2026-12-10, modified on 2026-12-15. Breach: Combolist."
+        )
+
+    def test_missing_parts_are_left_out(self) -> None:
+        udm_event = {
+            "metadata": {},
+            "extensions": {
+                "severity": 30,
+                "email": "victim@example.com",
+                "spycloud_publish_date": "2026-12-10",
+                "record_modification_date": "2026-12-10",
+            },
+        }
+
+        assert Parser.build_alert_description_from_udm(udm_event) == (
+            "Session Cookie Theft (severity 30) for victim@example.com: published by SpyCloud on 2026-12-10."
+        )
+
+    def test_alert_carries_the_description(self) -> None:
+        udm_event = {"metadata": {}, "extensions": {"severity": 25, "infected_machine_id": "m-1"}}
+
+        alert = Parser.build_alert_from_udm_event(udm_event)
+
+        assert alert.description == "Malware Infection (severity 25) for m-1."

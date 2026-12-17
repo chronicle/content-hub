@@ -305,6 +305,48 @@ def build_event_name_from_udm(udm_event: dict[str, Any]) -> str:
     return metadata.get("event_type") or "SpyCloud UDM Event"
 
 
+def _date_part(value: Any) -> str:
+    """Return the ``YYYY-MM-DD`` part of a SpyCloud date or timestamp, or ``""``."""
+    return str(value).strip()[:10] if value not in (None, "") else ""
+
+
+def build_alert_description_from_udm(udm_event: dict[str, Any]) -> str:
+    """Summarize an exposure in one line for the alert and case description.
+
+    For example: ``Plaintext Credential Exposure (severity 20) for jane@acme.com:
+    published by SpyCloud on 2026-12-10, modified on 2026-12-15. Breach:
+    Combolist.`` Parts with no data are left out, and the modified date is shown
+    only when it differs from the publish date.
+
+    Args:
+        udm_event: UDM event to describe.
+
+    Returns:
+        The one-line description.
+    """
+    extensions = get_udm_extensions(udm_event)
+    exposure = build_event_name_from_udm(udm_event).removeprefix("SpyCloud ")
+    severity = get_source_spycloud_severity(udm_event)
+    severity_text = f" (severity {severity})" if severity is not None else ""
+    description = f"{exposure}{severity_text} for {get_best_identifier_from_udm(udm_event)}"
+
+    published = _date_part(extensions.get("spycloud_publish_date"))
+    modified = _date_part(extensions.get("record_modification_date"))
+    dates = []
+    if published:
+        dates.append(f"published by SpyCloud on {published}")
+    if modified and modified != published:
+        dates.append(f"modified on {modified}")
+    if dates:
+        description += ": " + ", ".join(dates)
+    description += "."
+
+    breach_title = first_present(extensions, ["title", "short_title"])
+    if breach_title:
+        description += f" Breach: {breach_title}."
+    return description
+
+
 def get_udm_event_time_ms(udm_event: dict[str, Any]) -> int:
     metadata = get_udm_metadata(udm_event)
 
@@ -499,6 +541,7 @@ def build_alert_from_udm_event(
     alert.display_id = alert_id
     alert.ticket_id = alert_id
     alert.name = build_alert_name_from_udm(udm_event)
+    alert.description = build_alert_description_from_udm(udm_event)
     alert.rule_generator = build_rule_generator_from_udm(udm_event)
     alert.start_time = event_time_ms
     alert.end_time = event_time_ms
