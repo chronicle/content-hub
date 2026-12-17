@@ -126,3 +126,19 @@ class TestCollectionLabel:
         udm_event = {"metadata": {}, "extensions": {}}
 
         assert Parser.flatten_udm_event_for_alert(udm_event)["spycloud_collection_label"] == ""
+
+
+class TestCaseGrouping:
+    """Alerts for the same person share a grouping identifier, so they land in one case."""
+
+    def test_same_user_shares_an_identifier_regardless_of_case(self) -> None:
+        first = {"metadata": {}, "extensions": {"severity": 20, "email": "Jane@Acme.com"}}
+        second = {"metadata": {}, "extensions": {"severity": 30, "email": "jane@acme.com"}}
+
+        assert Parser.build_alert_from_udm_event(first).source_grouping_identifier == "SpyCloud:jane@acme.com"
+        assert Parser.build_alert_from_udm_event(second).source_grouping_identifier == "SpyCloud:jane@acme.com"
+
+    def test_machine_records_group_by_machine(self) -> None:
+        udm_event = {"metadata": {}, "extensions": {"severity": 25, "infected_machine_id": "M-1"}}
+
+        assert Parser.build_alert_from_udm_event(udm_event).source_grouping_identifier == "SpyCloud:m-1"

@@ -312,6 +312,22 @@ def build_event_name_from_udm(udm_event: dict[str, Any]) -> str:
     return metadata.get("event_type") or "SpyCloud UDM Event"
 
 
+def build_grouping_identifier_from_udm(udm_event: dict[str, Any]) -> str:
+    """Return the key SecOps uses to group alerts into one case.
+
+    Alerts with the same ``source_grouping_identifier`` are grouped into the
+    same case, so every exposure for one person (or, for malware and Compass
+    records with no user, one infected machine) lands together.
+
+    Args:
+        udm_event: UDM event to group.
+
+    Returns:
+        ``SpyCloud:<identifier>``, with the identifier lowercased.
+    """
+    return f"SpyCloud:{get_best_identifier_from_udm(udm_event).strip().lower()}"
+
+
 def _date_part(value: Any) -> str:
     """Return the ``YYYY-MM-DD`` part of a SpyCloud date or timestamp, or ``""``."""
     return str(value).strip()[:10] if value not in (None, "") else ""
@@ -549,6 +565,7 @@ def build_alert_from_udm_event(
     alert.ticket_id = alert_id
     alert.name = build_alert_name_from_udm(udm_event)
     alert.description = build_alert_description_from_udm(udm_event)
+    alert.source_grouping_identifier = build_grouping_identifier_from_udm(udm_event)
     alert.rule_generator = build_rule_generator_from_udm(udm_event)
     alert.start_time = event_time_ms
     alert.end_time = event_time_ms
