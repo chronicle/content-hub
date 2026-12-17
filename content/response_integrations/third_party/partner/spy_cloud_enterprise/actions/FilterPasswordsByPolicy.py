@@ -38,7 +38,7 @@ from __future__ import annotations
 
 import dataclasses
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from TIPCommon.base.action import ExecutionState
 
@@ -47,7 +47,9 @@ from ..core.base_action import BaseAction, parse_bool_param, parse_int_param
 from ..core.Constants import FILTER_PASSWORDS_BY_POLICY_SCRIPT_NAME
 
 if TYPE_CHECKING:
-    from TIPCommon.types import Entity
+    from collections.abc import Sequence
+
+    from TIPCommon.types import Entity, SingleJson
 
 SCRIPT_NAME = FILTER_PASSWORDS_BY_POLICY_SCRIPT_NAME
 
@@ -65,10 +67,35 @@ class _PasswordPolicy:
     require_symbol: bool
 
 
-def _filter_case_passwords(
-    alerts: list[Any],
+def _sort_passwords_into_bucket(
+    passwords: list[str],
     policy: _PasswordPolicy,
-) -> tuple[dict[str, Any], int, int, list[str]]:
+    bucket: SingleJson,
+) -> int:
+    """Add each password to the bucket's kept or dropped list as a masked entry.
+
+    Returns:
+        How many of the passwords still match the policy.
+    """
+    kept = 0
+    for password in passwords:
+        entry = {
+            "masked": datamodels.mask_password(password),
+            "length": len(password),
+            "has_symbol": datamodels.has_symbol(password),
+        }
+        if datamodels.password_matches_policy(password, policy.minimum_length, policy.require_symbol):
+            kept += 1
+            bucket["kept"].append(entry)
+        else:
+            bucket["dropped"].append(entry)
+    return kept
+
+
+def _filter_case_passwords(
+    alerts: Sequence[object],
+    policy: _PasswordPolicy,
+) -> tuple[SingleJson, int, int, list[str]]:
     """Apply the password policy to every exposed password on the case.
 
     Groups the decision per exposed identity so an analyst can see which user's
@@ -82,7 +109,7 @@ def _filter_case_passwords(
     carry exposures with no password at all (a severity 30 session cookie theft, for
     instance), and the session-clearing path still needs an identity to act on.
     """
-    per_email: dict[str, dict[str, Any]] = {}
+    per_email: SingleJson = {}
     total_passwords = 0
     remaining = 0
     all_emails: set[str] = set()
@@ -99,24 +126,13 @@ def _filter_case_passwords(
             if not passwords:
                 continue
             bucket = per_email.setdefault(email, {"email": email, "kept": [], "dropped": []})
-            for password in passwords:
-                total_passwords += 1
-                matches = datamodels.password_matches_policy(password, policy.minimum_length, policy.require_symbol)
-                entry = {
-                    "masked": datamodels.mask_password(password),
-                    "length": len(password),
-                    "has_symbol": datamodels.has_symbol(password),
-                }
-                if matches:
-                    remaining += 1
-                    bucket["kept"].append(entry)
-                else:
-                    bucket["dropped"].append(entry)
+            total_passwords += len(passwords)
+            remaining += _sort_passwords_into_bucket(passwords, policy, bucket)
 
     return per_email, total_passwords, remaining, sorted(all_emails)
 
 
-def _count_resettable_passwords(per_email: dict[str, Any]) -> int:
+def _count_resettable_passwords(per_email: SingleJson) -> int:
     """Count the policy-matching passwords tied to an email address.
 
     Only these can drive a reset. The JSON result keeps the full ``remaining`` count,

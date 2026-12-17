@@ -38,7 +38,7 @@ from __future__ import annotations
 import dataclasses
 import re
 from datetime import datetime, time, timezone
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from TIPCommon.base.action import ExecutionState
 
@@ -47,7 +47,9 @@ from ..core.base_action import BaseAction, parse_bool_param
 from ..core.Constants import CHECK_PASSWORD_ROTATION_SCRIPT_NAME
 
 if TYPE_CHECKING:
-    from TIPCommon.types import Entity
+    from collections.abc import Sequence
+
+    from TIPCommon.types import Entity, SingleJson
 
 SCRIPT_NAME = CHECK_PASSWORD_ROTATION_SCRIPT_NAME
 
@@ -62,7 +64,7 @@ RESET_NOT_NEEDED = 0
 DATE_ONLY_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
-def _event_has_password(props: dict[str, Any]) -> bool:
+def _event_has_password(props: SingleJson) -> bool:
     """Report whether an exposure event involves a password at all.
 
     Unlike Filter Passwords By Policy this does not require the plaintext value:
@@ -92,7 +94,7 @@ def _parse_publish_date(raw_date: str | None) -> datetime | None:
 
 
 def _extract_latest_publish_date(
-    alerts: list[Any],
+    alerts: Sequence[object],
     email_filter: str,
     password_exposures_only: bool,
 ) -> tuple[datetime | None, str, int, int]:

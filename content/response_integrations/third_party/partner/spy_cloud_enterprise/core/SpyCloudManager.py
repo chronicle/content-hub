@@ -7,9 +7,8 @@ from typing import TYPE_CHECKING, Any
 
 from TIPCommon.extraction import extract_connector_param
 
-from .CheckpointManager import CheckpointManager
+from .CheckpointManager import DEFAULT_INGESTION_LAG_MINUTES, CheckpointManager
 from .Constants import ENDPOINT_PING
-from .exceptions import SpyCloudInvalidCursorException
 from .SpyCloudSDK import SpyCloudSDK
 
 if TYPE_CHECKING:
@@ -22,62 +21,28 @@ VERIFY_SSL = "Verify SSL"
 API_ROOT = "API Root"
 
 MAX_WATCHLIST_WINDOW_HOURS = 2
-MAX_COMPASS_WINDOW_HOURS = 2
 COMPASS_LAST_RUN_DATE_KEY = "compass_last_run_date"
 
-MAX_WATCHLIST_MODIFICATION_WINDOW_HOURS = 2
-WATCHLIST_MODIFICATION_LAST_RUN_DATE_KEY = "watchlist_modification_last_run_date"
+# Checkpoint for the modification-date pull (record_modification_date). The
+# platform timestamp already holds the publish-date checkpoint, so this one
+# lives in connector context.
 WATCHLIST_MODIFICATION_CHECKPOINT_KEY = "watchlist_modification_checkpoint"
+INITIAL_LOOKBACK_HOURS = 24
 
-# Resumable-drain state for the once-daily modification pull. SpyCloud's
-# modification endpoint can return hundreds of thousands of records per day
-# (guide: "newly cracked passwords"), far more than a SecOps dynamic-script
-# connector can fetch + convert + package within its hard ~59s timeout. We keep
-# the guide's semantics (once per calendar day, 2-hour windows, cursor
-# pagination) but drain a bounded slice per connector cycle and persist progress
-# so the next cycle resumes instead of restarting or timing out.
-WATCHLIST_MODIFICATION_WINDOW_UNTIL_KEY = "watchlist_modification_window_until"
-WATCHLIST_MODIFICATION_CURSOR_SINCE_KEY = "watchlist_modification_cursor_since"
-WATCHLIST_MODIFICATION_CURSOR_KEY = "watchlist_modification_cursor"
+# Wall-clock budget for all fetching in one cycle, leaving the rest of the ~59s
+# SecOps timeout for catalog enrichment, UDM conversion and return_package.
+FETCH_TIME_BUDGET_SECONDS = 25
 
-# Consecutive-failure counter for the resumable drain. A drain that is resumed
-# from persisted state can fail identically on every cycle (an expired cursor, a
-# window the API keeps rejecting), and because a failed cycle persists no
-# progress the connector would retry the same doomed request forever. After this
-# many consecutive failures the in-progress window is abandoned so the drain can
-# re-plan from the modification checkpoint instead of staying wedged.
-WATCHLIST_MODIFICATION_FAILURE_COUNT_KEY = "watchlist_modification_failure_count"
-MODIFICATION_MAX_CONSECUTIVE_FAILURES = 3
-
-# An expired cursor is recovered by restarting the current 2-hour chunk without
-# it. Bound the retries per cycle so a chunk that keeps handing back cursors the
-# API then rejects cannot spin inside a single connector cycle.
-MODIFICATION_MAX_CURSOR_RESETS_PER_CYCLE = 2
-
-# Per-cycle bounds. The record cap normally binds first and keeps the volume
-# handed to UDM conversion + return_package small enough to finish well inside
-# the connector timeout. The time budget is a wall-clock backstop covering all
-# fetching (publish-date pull + modification drain) so that the remaining time
-# in the ~59s SecOps cycle is reserved for catalog enrichment, UDM conversion,
-# and return_package.
+# Both Watchlist pulls (publish date and modification date) split their window
+# into 2-hour chunks and fetch at most this many chunks per cycle, checkpointing
+# at the end of the last chunk fetched. On a normal schedule the window is
+# shorter than one chunk; the cap only matters when catching up a backlog (the
+# first-run lookback or downtime), which then drains over later cycles instead
+# of landing in one oversized return_package (~10 KB per alert).
 #
-# The record cap is also a *payload* bound, not just a time bound. Each packaged
-# alert carries a full UDM event (a serialized JSON blob plus ~110 flattened
-# spycloud_* fields) and runs about 10 KB on the wire, so a cycle that delivered
-# ~2,000 alerts wrote ~20 MB to stdout in a single return_package -- far beyond
-# what the platform will parse back, and every alert in the cycle was dropped.
-# Keep the combined per-cycle total in the low hundreds.
-MODIFICATION_MAX_RECORDS_PER_CYCLE = 400
-MODIFICATION_TIME_BUDGET_SECONDS = 25
-
-# Per-cycle bound on the publish-date pull, for the same payload reason.
-# `_build_time_chunks` can yield a dozen 2-hour chunks (the initial 24-hour
-# lookback, or any cycle resuming after downtime) and the pull used to drain all
-# of them at once while advancing the checkpoint straight to `until`. Instead,
-# take a bounded slice and only advance the checkpoint to the chunk boundary
-# actually reached, so the remaining chunks are picked up by later cycles.
+# Each chunk is fetched whole, following every page in the same cycle. SpyCloud
+# cursors expire after 2 minutes, so they are never carried across cycles.
 WATCHLIST_MAX_CHUNKS_PER_CYCLE = 1
-WATCHLIST_MAX_RECORDS_PER_CYCLE = 400
 
 # Breach catalog enrichment (integration guide 9.1.2 Option A: cache the catalog
 # locally and join on source_id). We never download the full global catalog;
@@ -235,12 +200,11 @@ class SpyCloudManager:
             verify_ssl=self.verify_ssl,
         )
 
-        # Progress (modification-drain cursor/window, Compass daily gate) is
+        # Progress (modification checkpoint, Compass daily gate) is
         # queued here during a cycle and only persisted via commit_pending()
         # after return_package succeeds, so a mid-cycle failure re-delivers
         # rather than skips records (integration guide 9.2).
         self._pending_context_writes: list[tuple[str, str]] = []
-        self._modification_drain_in_progress = False
 
     def _parse_iso_z(self, value: str) -> datetime:
         return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
@@ -313,52 +277,28 @@ class SpyCloudManager:
 
         return last_run_date != today
 
-    def _load_watchlist_modification_last_run_date(self) -> str | None:
-        return self._get_context_property(WATCHLIST_MODIFICATION_LAST_RUN_DATE_KEY)
-
-    def _save_watchlist_modification_last_run_date(self, value: str) -> None:
-        self._set_context_property(WATCHLIST_MODIFICATION_LAST_RUN_DATE_KEY, value)
-
-    def _should_run_watchlist_modification_today(self) -> bool:
-        today = datetime.now(timezone.utc).date().isoformat()
-        last_run_date = self._load_watchlist_modification_last_run_date()
-
-        self.siemplify.LOGGER.info(
-            f"Watchlist modification daily gate check. last_run_date={last_run_date}, today={today}"
-        )
-
-        return last_run_date != today
-
-    def _load_watchlist_modification_checkpoint(self) -> str | None:
-        return self._get_context_property(WATCHLIST_MODIFICATION_CHECKPOINT_KEY)
-
-    def _save_watchlist_modification_checkpoint(self, value: str) -> None:
-        self._set_context_property(WATCHLIST_MODIFICATION_CHECKPOINT_KEY, value)
-
     def _get_watchlist_modification_time_window(self) -> tuple[str, str]:
-        """Derive the window for the once-daily modified-record ingestion.
+        """Build the next modification-date window, mirroring the publish-date window.
 
-        Initial run uses the same 24-hour lookback behavior as the normal connector.
-        Subsequent runs continue from the saved modification checkpoint.
+        ``since`` is the saved modification checkpoint + 1 second, or a 24-hour
+        lookback when there is no readable checkpoint. ``until`` trails now by the
+        same ingestion lag as the publish-date window.
         """
-        checkpoint_value = self._load_watchlist_modification_checkpoint()
         now = datetime.now(timezone.utc)
-        until = self._format_iso_z(now)
+        until = self._format_iso_z(now - timedelta(minutes=DEFAULT_INGESTION_LAG_MINUTES))
+        lookback = self._format_iso_z(now - timedelta(hours=INITIAL_LOOKBACK_HOURS))
 
+        checkpoint_value = self._get_context_property(WATCHLIST_MODIFICATION_CHECKPOINT_KEY)
         if not checkpoint_value:
-            since = self._format_iso_z(now - timedelta(hours=24))
-            return since, until
+            return lookback, until
 
         try:
-            since_dt = self._parse_iso_z(checkpoint_value) + timedelta(seconds=1)
-            since = self._format_iso_z(since_dt)
-            return since, until
-        except Exception:
+            return self._format_iso_z(self._parse_iso_z(checkpoint_value) + timedelta(seconds=1)), until
+        except ValueError:
             self.siemplify.LOGGER.error(
                 "Invalid Watchlist modification checkpoint found. Falling back to a 24-hour modification lookback."
             )
-            since = self._format_iso_z(now - timedelta(hours=24))
-            return since, until
+            return lookback, until
 
     def _is_sensitive_key(self, key: object) -> bool:
         key_lower = str(key).lower()
@@ -420,297 +360,105 @@ class SpyCloudManager:
         until: str,
         deadline_monotonic: float | None = None,
         is_test_run: bool = False,
-    ) -> tuple[list[dict[str, Any]], str | None]:
-        """Pull Watchlist records by publish date, bounded to a slice of the window per cycle.
+        modification: bool = False,
+    ) -> tuple[list[SingleJson], str | None]:
+        """Pull Watchlist records for a window, by publish date or by modification date.
 
         Returns ``(records, reached_until)``. ``reached_until`` is the end of the
-        last chunk actually fetched, which is what the caller may checkpoint --
-        it equals ``until`` only when the whole window was drained this cycle.
-        ``None`` means nothing was fetched and the checkpoint must not move.
+        last chunk fetched, which is as far as the caller may checkpoint. It equals
+        ``until`` only when the whole window was fetched this cycle, and is ``None``
+        when nothing was fetched and the checkpoint must not move.
         """
-        response: list[dict[str, Any]] = []
+        label = "Watchlist modification" if modification else "Watchlist"
+        source = SOURCE_WATCHLIST_MODIFICATION if modification else SOURCE_WATCHLIST
+        response: list[SingleJson] = []
 
-        watchlist_chunks = self._build_time_chunks(since=since, until=until, max_hours=MAX_WATCHLIST_WINDOW_HOURS)
+        chunks = self._build_time_chunks(since=since, until=until, max_hours=MAX_WATCHLIST_WINDOW_HOURS)
 
         self.siemplify.LOGGER.info(
-            "Watchlist collection plan. "
-            f"endpoint={WATCHLIST_ENDPOINT}, chunks={len(watchlist_chunks)}, "
+            f"{label} collection plan. "
+            f"endpoint={WATCHLIST_ENDPOINT}, chunks={len(chunks)}, "
             f"chunks_this_cycle<={WATCHLIST_MAX_CHUNKS_PER_CYCLE}, "
             f"window={since} -> {until}, severities={self.severities}"
         )
 
         reached_until: str | None = None
 
-        for index, (chunk_since, chunk_until) in enumerate(watchlist_chunks, start=1):
+        for index, (chunk_since, chunk_until) in enumerate(chunks, start=1):
             if index > WATCHLIST_MAX_CHUNKS_PER_CYCLE:
                 self.siemplify.LOGGER.info(
-                    "Watchlist pull paused: per-cycle chunk cap "
-                    f"({WATCHLIST_MAX_CHUNKS_PER_CYCLE}) reached at {reached_until}; "
-                    "remaining chunks resume next cycle."
-                )
-                break
-            if len(response) >= WATCHLIST_MAX_RECORDS_PER_CYCLE:
-                self.siemplify.LOGGER.info(
-                    "Watchlist pull paused: per-cycle record cap "
-                    f"({WATCHLIST_MAX_RECORDS_PER_CYCLE}) reached at {reached_until}; "
-                    "remaining chunks resume next cycle."
+                    f"{label} pull paused: per-cycle chunk cap ({WATCHLIST_MAX_CHUNKS_PER_CYCLE}) "
+                    f"reached at {reached_until}; remaining chunks resume next cycle."
                 )
                 break
             if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
                 self.siemplify.LOGGER.info(
-                    f"Watchlist pull paused: time budget reached at {reached_until}; "
-                    "remaining chunks resume next cycle."
+                    f"{label} pull paused: time budget reached at {reached_until}; remaining chunks resume next cycle."
                 )
                 break
 
+            if modification:
+                window = {"since_modification": chunk_since, "until_modification": chunk_until}
+            else:
+                window = {"since": chunk_since, "until": chunk_until}
+
             self.siemplify.LOGGER.info(
-                "Fetching Watchlist chunk from "
-                f"{WATCHLIST_ENDPOINT}: chunk={index}/{len(watchlist_chunks)}, "
-                f"since={chunk_since}, until={chunk_until}, severities={self.severities}"
+                f"Fetching {label} chunk {index}/{len(chunks)} from {WATCHLIST_ENDPOINT}: "
+                f"{window}, severities={self.severities}"
             )
 
-            chunk_response = (
-                self.sdk.breach_data.watchlist(since=chunk_since, until=chunk_until, severities=self.severities) or []
-            )
-            tagged_chunk_response = self._tag_records(chunk_response, SOURCE_WATCHLIST)
+            chunk_response = self.sdk.breach_data.watchlist(severities=self.severities, **window) or []
+            tagged_chunk_response = self._tag_records(chunk_response, source)
             response.extend(tagged_chunk_response)
             # Only advance past a chunk that was fully fetched, so a later pause
             # can never checkpoint over records this cycle did not deliver.
             reached_until = chunk_until
 
             self.siemplify.LOGGER.info(
-                f"Watchlist chunk {index}/{len(watchlist_chunks)} returned {len(tagged_chunk_response)} record(s)"
+                f"{label} chunk {index}/{len(chunks)} returned {len(tagged_chunk_response)} record(s)"
             )
             self._log_safe_samples(
-                label=f"Watchlist chunk {index}/{len(watchlist_chunks)}",
+                label=f"{label} chunk {index}/{len(chunks)}",
                 records=tagged_chunk_response,
                 is_test_run=is_test_run,
                 limit=1,
             )
 
         self.siemplify.LOGGER.info(
-            f"Watchlist total returned {len(response)} record(s); reached_until={reached_until} (window until={until})"
+            f"{label} total returned {len(response)} record(s); reached_until={reached_until} (window until={until})"
         )
         return response, reached_until
 
-    def _complete_watchlist_modification_window(self, window_until: str) -> None:
-        """Mark the current daily modification window fully drained (deferred)."""
-        today = datetime.now(timezone.utc).date().isoformat()
-        self._defer_context_property(WATCHLIST_MODIFICATION_LAST_RUN_DATE_KEY, today)
-        self._defer_context_property(WATCHLIST_MODIFICATION_CHECKPOINT_KEY, window_until)
-        self._defer_context_property(WATCHLIST_MODIFICATION_WINDOW_UNTIL_KEY, "")
-        self._defer_context_property(WATCHLIST_MODIFICATION_CURSOR_SINCE_KEY, "")
-        self._defer_context_property(WATCHLIST_MODIFICATION_CURSOR_KEY, "")
-        self.siemplify.LOGGER.info(
-            "Watchlist modification daily pull completed. "
-            f"Will save (on delivery) last_run_date={today}, checkpoint={window_until}"
-        )
+    def _run_watchlist_modification(self, deadline_monotonic: float) -> list[SingleJson]:
+        """Pull records modified since the last modification checkpoint.
 
-    def _clear_watchlist_modification_failures(self) -> None:
-        """Reset the consecutive-failure counter after a drain cycle succeeds."""
-        if self._get_context_property(WATCHLIST_MODIFICATION_FAILURE_COUNT_KEY):
-            self._set_context_property(WATCHLIST_MODIFICATION_FAILURE_COUNT_KEY, "0")
-
-    def _abandon_watchlist_modification_window(self, reason: str) -> None:
-        """Drop a wedged in-progress modification window.
-
-        Written immediately rather than deferred: this is failure recovery, not
-        delivery progress, and it must persist even on a cycle that delivers no
-        records. Nothing is lost by clearing it -- the modification checkpoint
-        only advances when a window completes, so the abandoned range is covered
-        again by the next window. The daily gate is marked as run so a
-        persistently failing window backs off for the rest of the day instead of
-        restarting on the very next cycle.
+        Works like the publish-date pull. The new checkpoint is deferred and only
+        saved after the records are delivered. A failure is logged and skipped so
+        it never blocks the publish-date or Compass data; the checkpoint stays put
+        and the next cycle retries the same window.
         """
-        today = datetime.now(timezone.utc).date().isoformat()
-        self._set_context_property(WATCHLIST_MODIFICATION_WINDOW_UNTIL_KEY, "")
-        self._set_context_property(WATCHLIST_MODIFICATION_CURSOR_SINCE_KEY, "")
-        self._set_context_property(WATCHLIST_MODIFICATION_CURSOR_KEY, "")
-        self._set_context_property(WATCHLIST_MODIFICATION_LAST_RUN_DATE_KEY, today)
-        self._set_context_property(WATCHLIST_MODIFICATION_FAILURE_COUNT_KEY, "0")
-        self.siemplify.LOGGER.warn(
-            "Abandoning the in-progress Watchlist modification window after "
-            f"{MODIFICATION_MAX_CONSECUTIVE_FAILURES} consecutive failures: {reason}. "
-            "Drain state cleared and backed off until tomorrow; the range will be "
-            "re-planned from the modification checkpoint, so no records are dropped."
-        )
+        since, until = self._get_watchlist_modification_time_window()
+        if self._parse_iso_z(since) >= self._parse_iso_z(until):
+            self.siemplify.LOGGER.info(
+                f"Modification window is not open yet (since={since} >= until={until}); skipping this cycle."
+            )
+            return []
 
-    def _record_watchlist_modification_failure(self, error: Exception) -> None:
-        """Count a failed drain cycle and abandon the window once it is clearly stuck.
-
-        A failing cycle persists no progress, so without this the connector would
-        replay the identical failing request on every cycle indefinitely.
-        """
         try:
-            failures = int(self._get_context_property(WATCHLIST_MODIFICATION_FAILURE_COUNT_KEY) or 0)
-        except (TypeError, ValueError):
-            failures = 0
-        failures += 1
-
-        window_until = self._get_context_property(WATCHLIST_MODIFICATION_WINDOW_UNTIL_KEY)
-        if window_until and failures >= MODIFICATION_MAX_CONSECUTIVE_FAILURES:
-            self._abandon_watchlist_modification_window(reason=str(error))
-            return
-
-        self._set_context_property(WATCHLIST_MODIFICATION_FAILURE_COUNT_KEY, str(failures))
-        self.siemplify.LOGGER.info(
-            "Watchlist modification drain failure recorded. "
-            f"consecutive_failures={failures}/{MODIFICATION_MAX_CONSECUTIVE_FAILURES}"
-        )
-
-    def _drain_watchlist_modification(
-        self,
-        deadline_monotonic: float,
-        is_test_run: bool = False,
-    ) -> list[dict[str, Any]]:
-        """Run a cursor-resumable, time-budgeted slice of the once-daily modification pull.
-
-        Follows the integration guide (once per calendar day, 2-hour windows,
-        cursor pagination) but only fetches a bounded slice per connector cycle
-        so the connector always returns before the ~59s SecOps timeout. Progress
-        (window, current chunk, cursor) is persisted to connector context after
-        every page, so the next cycle resumes exactly where this one stopped.
-
-        Returns the records fetched this cycle.
-
-        Progress (window, current chunk, cursor) is tracked in local variables
-        during the cycle and only *deferred* for persistence (committed after
-        return_package succeeds), so a mid-cycle timeout re-delivers the same
-        slice on the next cycle instead of advancing past undelivered records.
-        """
-        self._modification_drain_in_progress = False
-        window_until = self._get_context_property(WATCHLIST_MODIFICATION_WINDOW_UNTIL_KEY)
-
-        if not window_until:
-            # No drain in progress. Guardrail: start at most once per calendar day.
-            if not self._should_run_watchlist_modification_today():
-                self.siemplify.LOGGER.info("Skipping Watchlist modification pull because it already ran today.")
-                return []
-            window_since, window_until = self._get_watchlist_modification_time_window()
-            cursor_since = window_since
-            cursor = ""
-            self.siemplify.LOGGER.info(
-                "Watchlist modification daily pull starting. "
-                f"window={window_since} -> {window_until}, "
-                f"severities={self.severities}"
+            records, reached_until = self._run_watchlist(
+                since=since,
+                until=until,
+                deadline_monotonic=deadline_monotonic,
+                modification=True,
             )
-        else:
-            cursor_since = self._get_context_property(WATCHLIST_MODIFICATION_CURSOR_SINCE_KEY) or ""
-            cursor = self._get_context_property(WATCHLIST_MODIFICATION_CURSOR_KEY) or ""
-            self.siemplify.LOGGER.info(
-                "Resuming in-progress Watchlist modification drain. "
-                f"window_until={window_until}, cursor_since={cursor_since}"
+        except Exception as e:
+            self.siemplify.LOGGER.error(
+                f"Failed to fetch Watchlist modification data. Continuing with normal Watchlist/Compass data: {e}"
             )
+            return []
 
-        records = []
-        fetched = 0
-        completed = False
-        cursor_resets = 0
-
-        while True:
-            if fetched >= MODIFICATION_MAX_RECORDS_PER_CYCLE:
-                self.siemplify.LOGGER.info(
-                    f"Watchlist modification drain paused: per-cycle cap "
-                    f"({MODIFICATION_MAX_RECORDS_PER_CYCLE}) reached; will resume next cycle."
-                )
-                break
-            if time.monotonic() >= deadline_monotonic:
-                self.siemplify.LOGGER.info(
-                    "Watchlist modification drain paused: time budget reached; will resume next cycle."
-                )
-                break
-
-            if not cursor_since or self._parse_iso_z(cursor_since) >= self._parse_iso_z(window_until):
-                completed = True
-                break
-
-            chunk_until_dt = min(
-                self._parse_iso_z(cursor_since) + timedelta(hours=MAX_WATCHLIST_MODIFICATION_WINDOW_HOURS),
-                self._parse_iso_z(window_until),
-            )
-            chunk_until = self._format_iso_z(chunk_until_dt)
-            start_cursor = cursor or None
-            remaining_cap = MODIFICATION_MAX_RECORDS_PER_CYCLE - fetched
-
-            self.siemplify.LOGGER.info(
-                "Fetching Watchlist modification page from "
-                f"{WATCHLIST_ENDPOINT}: since_modification={cursor_since}, "
-                f"until_modification={chunk_until}, severities={self.severities}, "
-                f"resume_cursor={'yes' if start_cursor else 'no'}, max_records={remaining_cap}"
-            )
-
-            try:
-                page, next_cursor = self.sdk.breach_data.watchlist_page(
-                    since_modification=cursor_since,
-                    until_modification=chunk_until,
-                    severities=self.severities,
-                    start_cursor=start_cursor,
-                    max_records=remaining_cap,
-                )
-            except SpyCloudInvalidCursorException as e:
-                if not start_cursor:
-                    # No cursor was sent, so this is not a resumable failure.
-                    raise
-
-                cursor_resets += 1
-                if cursor_resets > MODIFICATION_MAX_CURSOR_RESETS_PER_CYCLE:
-                    self.siemplify.LOGGER.error(
-                        "Watchlist modification drain giving up this cycle after "
-                        f"{cursor_resets} cursor resets; will resume next cycle. Error: {e}"
-                    )
-                    cursor = ""
-                    break
-
-                # SpyCloud cursors expire, and this one was persisted across
-                # connector cycles. Restart this 2-hour chunk from its start
-                # instead of re-sending a dead cursor forever. Records already
-                # delivered from the chunk are re-fetched and deduplicated
-                # downstream by alert identifier, which is strictly better than a
-                # permanently wedged drain.
-                self.siemplify.LOGGER.warn(
-                    "SpyCloud rejected the resumed Watchlist modification cursor "
-                    f"(expired). Restarting chunk since_modification={cursor_since} "
-                    f"without a cursor. Error: {e}"
-                )
-                cursor = ""
-                continue
-
-            page = page or []
-            tagged_page = self._tag_records(page, SOURCE_WATCHLIST_MODIFICATION)
-            records.extend(tagged_page)
-            fetched += len(tagged_page)
-
-            if next_cursor:
-                # More pages remain within this 2-hour chunk; resume from cursor.
-                cursor = next_cursor
-                self.siemplify.LOGGER.info(
-                    f"Watchlist modification chunk partial: {len(tagged_page)} record(s) "
-                    "this page; more pages remain in chunk."
-                )
-            else:
-                # Chunk fully drained; advance to the next 2-hour chunk.
-                cursor_since = chunk_until
-                cursor = ""
-                self.siemplify.LOGGER.info(
-                    f"Watchlist modification chunk complete: {len(tagged_page)} record(s); advanced to {chunk_until}."
-                )
-
-        # Defer progress persistence until the records are actually delivered.
-        if completed:
-            self._complete_watchlist_modification_window(window_until)
-        else:
-            self._modification_drain_in_progress = True
-            self._defer_context_property(WATCHLIST_MODIFICATION_WINDOW_UNTIL_KEY, window_until)
-            self._defer_context_property(WATCHLIST_MODIFICATION_CURSOR_SINCE_KEY, cursor_since)
-            self._defer_context_property(WATCHLIST_MODIFICATION_CURSOR_KEY, cursor)
-
-        self._log_safe_samples(
-            label="Watchlist modification",
-            records=records,
-            is_test_run=is_test_run,
-            limit=1,
-        )
-        self.siemplify.LOGGER.info(f"Watchlist modification returned {len(records)} record(s) this cycle.")
+        if reached_until:
+            self._defer_context_property(WATCHLIST_MODIFICATION_CHECKPOINT_KEY, reached_until)
         return records
 
     def _run_compass(
@@ -718,7 +466,7 @@ class SpyCloudManager:
         since: str,
         until: str,
         is_test_run: bool = False,
-    ) -> list[dict[str, Any]]:
+    ) -> list[SingleJson]:
         response = []
 
         compass_since = self._format_compass_date_param(since)
@@ -885,7 +633,7 @@ class SpyCloudManager:
         )
         return True
 
-    def _maybe_run_compass(self, since: str, until: str) -> list[dict[str, Any]]:
+    def _maybe_run_compass(self, since: str, until: str) -> list[SingleJson]:
         """Run the once-daily Compass pull if it has not already run today."""
         try:
             if self._should_run_compass_today():
@@ -903,28 +651,25 @@ class SpyCloudManager:
             self.siemplify.LOGGER.error(f"Failed to fetch Compass data. Treating as unavailable: {e}")
         return []
 
-    def main(self, is_test_run: bool = False) -> tuple[list[dict[str, Any]], str | None]:
-        """Collect Watchlist, modification, and Compass records for one connector cycle.
+    def main(self, is_test_run: bool = False) -> tuple[list[SingleJson], str | None]:
+        """Collect Watchlist (publish and modification date) and Compass records for one cycle.
 
         Args:
             is_test_run: Whether to run only the connectivity check and skip collection.
 
         Returns:
             A ``(records, checkpoint_until)`` tuple. ``checkpoint_until`` is the end of the
-            Watchlist window actually fetched, or None when the checkpoint must not move.
+            publish-date window actually fetched, or None when the checkpoint must not move.
         """
         if is_test_run:
             self.siemplify.LOGGER.info(
                 "Test mode enabled. Running connectivity check only; skipping "
-                "Watchlist collection, Watchlist fallback backfill, Compass collection, "
-                "and checkpoint updates."
+                "Watchlist collection, Compass collection, and checkpoint updates."
             )
             self.test_connectivity()
             return [], None
 
-        # Wall-clock backstop so heavy once-daily pulls can never push the
-        # connector past the SecOps hard timeout.
-        fetch_deadline = time.monotonic() + MODIFICATION_TIME_BUDGET_SECONDS
+        fetch_deadline = time.monotonic() + FETCH_TIME_BUDGET_SECONDS
 
         since, until = self.get_time_window()
 
@@ -933,7 +678,7 @@ class SpyCloudManager:
         self.siemplify.LOGGER.info(f"severities: {self.severities}")
         self.siemplify.LOGGER.info(f"Compass enabled: {self.enable_compass}; is_test_run={is_test_run}")
 
-        response = []
+        response: list[SingleJson] = []
         checkpoint_until = None
 
         # The window trails `now` by the ingestion-lag buffer, so a cycle running
@@ -943,53 +688,24 @@ class SpyCloudManager:
         if self._parse_iso_z(since) >= self._parse_iso_z(until):
             self.siemplify.LOGGER.info(
                 f"Publish-date window is not open yet (since={since} >= until={until}); "
-                "skipping the Watchlist pull this cycle and leaving the checkpoint "
-                "unchanged. The modification drain still runs."
+                "skipping the Watchlist pull this cycle and leaving the checkpoint unchanged."
             )
         else:
-            watchlist_response, reached_until = self._run_watchlist(
+            watchlist_response, checkpoint_until = self._run_watchlist(
                 since=since,
                 until=until,
                 deadline_monotonic=fetch_deadline,
-                is_test_run=False,
             )
-            # Checkpoint only as far as this cycle actually fetched. When the
-            # pull paused early, the untouched tail of the window is re-planned
-            # by the next cycle instead of being skipped.
-            checkpoint_until = reached_until
             response.extend(watchlist_response)
 
-        modification_in_progress = False
-        try:
-            modification_response = self._drain_watchlist_modification(
-                deadline_monotonic=fetch_deadline,
-                is_test_run=False,
-            )
-            response.extend(modification_response)
-            # A drain is still in progress if this cycle paused mid-window.
-            # (Read the in-cycle flag, not context: progress is now deferred and
-            # not yet persisted at this point.)
-            modification_in_progress = self._modification_drain_in_progress
-            self._clear_watchlist_modification_failures()
-        except Exception as e:
-            self.siemplify.LOGGER.error(
-                f"Failed to fetch Watchlist modification data. Continuing with normal Watchlist/Compass data: {e}"
-            )
-            self._record_watchlist_modification_failure(e)
+        response.extend(self._run_watchlist_modification(deadline_monotonic=fetch_deadline))
 
-        # Defer Compass while a modification drain is mid-flight or the cycle's
-        # time budget is spent, so the two heavy once-daily pulls don't compete
-        # for the same connector cycle. Compass stays gated to once per day.
-        if self.enable_compass:
-            if modification_in_progress or time.monotonic() >= fetch_deadline:
-                self.siemplify.LOGGER.info(
-                    "Deferring Compass this cycle (modification drain in progress or "
-                    "time budget spent); will attempt on a later cycle."
-                )
-            else:
-                response.extend(self._maybe_run_compass(since, until))
-        else:
+        if not self.enable_compass:
             self.siemplify.LOGGER.info("Compass collection is disabled by connector configuration.")
+        elif time.monotonic() >= fetch_deadline:
+            self.siemplify.LOGGER.info("Deferring Compass this cycle (time budget spent); will attempt next cycle.")
+        else:
+            response.extend(self._maybe_run_compass(since, until))
 
         self._log_safe_samples(
             label="Combined SpyCloud raw records",

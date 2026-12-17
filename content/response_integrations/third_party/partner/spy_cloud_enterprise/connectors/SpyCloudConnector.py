@@ -4,7 +4,6 @@ import dataclasses
 import json
 import sys
 from collections import Counter
-from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from EnvironmentCommon import GetEnvironmentCommonFactory
@@ -17,6 +16,8 @@ from ..core.spycloud_udm_converter import SpyCloudUdmConverter
 from ..core.SpyCloudManager import SpyCloudManager
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from EnvironmentCommon import EnvironmentHandle
     from soar_sdk.SiemplifyConnectorsDataModel import AlertInfo
     from soar_sdk.SiemplifyLogger import SiemplifyLogger
@@ -45,7 +46,7 @@ def _commit_progress(
     checkpoint_until: str | None,
     is_test_run: bool,
 ) -> None:
-    """Advance the publish-date checkpoint and flush deferred drain/Compass progress.
+    """Advance the publish-date checkpoint and flush deferred modification/Compass progress.
 
     Call only after a successful return_package (integration guide 9.2). Empty
     cycles commit too: `checkpoint_until` is only set when a mature window was
@@ -170,23 +171,6 @@ def _safe_udm_sample(udm_event: Any) -> dict[str, Any]:
     }
 
 
-def _log_udm_samples(
-    logger: Any,
-    udm_events: Any,
-    is_test_run: bool,
-    limit: int = 3,
-) -> None:
-    if not is_test_run:
-        return
-
-    for index, udm_event in enumerate((udm_events or [])[:limit], start=1):
-        try:
-            preview = json.dumps(_safe_udm_sample(udm_event), sort_keys=True, default=str)
-        except Exception:
-            preview = str(_safe_udm_sample(udm_event))
-        logger.info(f"UDM safe sample #{index}: {preview}")
-
-
 @dataclasses.dataclass(slots=True, frozen=True)
 class _AlertPackaging:
     """How each UDM event is packaged into a SOAR alert."""
@@ -202,9 +186,9 @@ def _log_alert_build_sample(
 ) -> None:
     """Log the key fields of one UDM event, sampled to keep large cycles fast.
 
-    High-volume modification pulls can produce thousands of events per cycle, and
-    logging every one is a significant contributor to hitting the connector timeout,
-    so only the first 10 events and every 500th after that are logged.
+    A busy cycle can produce thousands of events, and logging every one is a
+    significant contributor to hitting the connector timeout, so only the first
+    10 events and every 500th after that are logged.
     """
     if index > 10 and index % 500 != 0:
         return
@@ -270,20 +254,14 @@ def _build_alerts_from_udm_events(
     return alerts
 
 
-def _collect_alerts(
+def _read_connector_settings(
     siemplify: SiemplifyConnectorExecution,
-    is_test_run: bool,
-) -> tuple[SpyCloudManager, list[AlertInfo], str | None]:
-    """Run one collection cycle and return ``(manager, alerts, checkpoint_until)``.
+) -> tuple[_AlertPackaging, bool]:
+    """Read the alert-packaging parameters and the plaintext-secrets switch.
 
-    Deliberately does no stdout writing: `main` owns the single `return_package`
-    call for the whole execution.
+    Returns:
+        ``(packaging, include_secrets)``.
     """
-    if is_test_run:
-        siemplify.LOGGER.info("***** IDE test run *****")
-
-    manager = SpyCloudManager(siemplify)
-
     device_product_field = extract_connector_param(
         siemplify,
         param_name="DeviceProductField",
@@ -326,6 +304,53 @@ def _collect_alerts(
             "sensitive breach fields will be persisted onto case events."
         )
 
+    packaging = _AlertPackaging(
+        environment_common=environment_common,
+        device_product_field=device_product_field,
+    )
+    return packaging, include_secrets
+
+
+def _convert_records(
+    siemplify: SiemplifyConnectorExecution,
+    manager: SpyCloudManager,
+    raw_records: list[SingleJson],
+    include_secrets: bool,
+) -> list[SingleJson]:
+    """Enrich raw records from the breach catalog and convert them to UDM events."""
+    # Breach catalog enrichment (integration guide 9.1.2 Option A): a cached,
+    # source_id-scoped index. This does NOT download the full global catalog
+    # every cycle; it lazily caches only the sources we actually see.
+    try:
+        breach_catalog_by_id: SingleJson = manager.get_breach_catalog_index(raw_records) or {}
+    except Exception as e:
+        siemplify.LOGGER.error(f"Breach catalog enrichment failed. Continuing without enrichment. Error: {e}")
+        breach_catalog_by_id = {}
+
+    converter = SpyCloudUdmConverter(include_secrets=include_secrets)
+    return converter.convert_records(
+        records=raw_records,
+        breach_catalog_by_id=breach_catalog_by_id,
+        merge_endpoint_by_log_id=True,
+    )
+
+
+def _collect_alerts(
+    siemplify: SiemplifyConnectorExecution,
+    is_test_run: bool,
+) -> tuple[SpyCloudManager, list[AlertInfo], str | None]:
+    """Run one collection cycle and return ``(manager, alerts, checkpoint_until)``.
+
+    Deliberately does no stdout writing: `main` owns the single `return_package`
+    call for the whole execution.
+    """
+    if is_test_run:
+        siemplify.LOGGER.info("***** IDE test run *****")
+
+    manager = SpyCloudManager(siemplify)
+
+    packaging, include_secrets = _read_connector_settings(siemplify)
+
     if is_test_run:
         manager.main(is_test_run=True)
         return manager, [], None
@@ -341,47 +366,23 @@ def _collect_alerts(
 
     if not raw_records:
         siemplify.LOGGER.info("No SpyCloud records returned for the requested time window")
-        # Nothing to deliver, but an empty mature window plus any drained-empty
-        # modification window / Compass daily gate is valid progress.
+        # Nothing to deliver, but an empty mature window (publish-date or
+        # modification-date) and the Compass daily gate are still valid progress.
         return manager, [], checkpoint_until
 
-    # Breach catalog enrichment (integration guide 9.1.2 Option A): a cached,
-    # source_id-scoped index. This does NOT download the full global catalog
-    # every cycle; it lazily caches only the sources we actually see.
-    breach_catalog_by_id: SingleJson = {}
-    try:
-        breach_catalog_by_id = manager.get_breach_catalog_index(raw_records) or {}
-    except Exception as e:
-        siemplify.LOGGER.error(f"Breach catalog enrichment failed. Continuing without enrichment. Error: {e}")
-        breach_catalog_by_id = {}
-
-    converter = SpyCloudUdmConverter(include_secrets=include_secrets)
-
-    udm_events = converter.convert_records(
-        records=raw_records,
-        breach_catalog_by_id=breach_catalog_by_id,
-        merge_endpoint_by_log_id=True,
-    )
+    udm_events = _convert_records(siemplify, manager, raw_records, include_secrets)
 
     siemplify.LOGGER.info(f"Converted {len(udm_events)} UDM events")
     siemplify.LOGGER.info(
         "UDM event source counts after conversion/merge: "
         f"{_format_source_counts(_count_sources(udm_events, _get_udm_event_sources))}"
     )
-    _log_udm_samples(siemplify.LOGGER, udm_events, is_test_run=is_test_run)
 
     if not udm_events:
         siemplify.LOGGER.info("No UDM events were produced from the fetched SpyCloud records")
         return manager, [], checkpoint_until
 
-    alerts = _build_alerts_from_udm_events(
-        siemplify.LOGGER,
-        udm_events,
-        _AlertPackaging(
-            environment_common=environment_common,
-            device_product_field=device_product_field,
-        ),
-    )
+    alerts = _build_alerts_from_udm_events(siemplify.LOGGER, udm_events, packaging)
 
     siemplify.LOGGER.info(f"Created {len(alerts)} alerts")
     siemplify.LOGGER.info(
@@ -436,8 +437,8 @@ def main(is_test_run: bool) -> None:
         _commit_progress(siemplify, manager, checkpoint_until, is_test_run)
     except Exception as e:
         siemplify.LOGGER.error(
-            "Alerts were delivered but committing progress failed; the checkpoint "
-            f"and drain cursors stay put and this slice replays next cycle. Error: {e}"
+            "Alerts were delivered but committing progress failed; the publish-date and modification "
+            f"checkpoints stay put and this window replays next cycle. Error: {e}"
         )
 
 

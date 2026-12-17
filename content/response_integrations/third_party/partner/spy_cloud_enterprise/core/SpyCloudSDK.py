@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import time
 from email.utils import parsedate_to_datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urljoin
 
 import requests
@@ -13,7 +13,10 @@ from .Constants import (
     ENDPOINT_COMPASS_DATA,
     ENDPOINT_PING,
 )
-from .exceptions import SpyCloudException, SpyCloudInvalidCursorException
+from .exceptions import SpyCloudException
+
+if TYPE_CHECKING:
+    from TIPCommon.types import SingleJson
 
 DEFAULT_TIMEOUT = 30
 DEFAULT_MAX_RETRIES = 4
@@ -318,11 +321,6 @@ class APIClient:
     def validate_response(self, response: requests.Response, error_msg: str = "An error occurred") -> None:
         """Validate the response and log relevant headers on HTTP errors.
 
-        A 400 that mentions the cursor raises ``SpyCloudInvalidCursorException``
-        rather than ``SpyCloudException``: a rejected cursor is recoverable (restart
-        the window) whereas other 400s are not, so it is surfaced as a distinct type
-        instead of forcing callers to string-match on the message.
-
         Args:
             response: HTTP response to validate.
             error_msg: Prefix for the raised exception message.
@@ -347,9 +345,6 @@ class APIClient:
                     body_text = str(response.content)
 
             detail = message or body_text or "No response body returned"
-
-            if response.status_code == 400 and "cursor" in str(detail).lower():
-                raise SpyCloudInvalidCursorException(f"{error_msg}: {error} {detail}") from error
 
             raise SpyCloudException(f"{error_msg}: {error} {detail}") from error
 
@@ -396,18 +391,20 @@ class BaseClient:
         until: str | None = None,
         since_modification: str | None = None,
         until_modification: str | None = None,
-        additional_params: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
+        additional_params: SingleJson | None = None,
+    ) -> SingleJson:
         """Build a parameters dictionary with optional publish-time and modification-time filters.
 
         since / until:
             Standard incremental publish-time window.
 
         since_modification / until_modification:
-            Daily modified-record window used to catch records updated after initial publish,
-            such as newly cracked passwords or modified records.
+            Modification-date window (sent as ``since_modification_date`` /
+            ``until_modification_date``, filtering on ``record_modification_date``)
+            used to catch records updated after initial publish, such as newly
+            cracked passwords.
         """
-        params: dict[str, Any] = {}
+        params: SingleJson = {}
 
         if since:
             params["since"] = since
@@ -415,73 +412,46 @@ class BaseClient:
             params["until"] = until
 
         if since_modification:
-            params["since_modification"] = since_modification
+            params["since_modification_date"] = since_modification
         if until_modification:
-            params["until_modification"] = until_modification
+            params["until_modification_date"] = until_modification
 
         if additional_params:
             params.update(additional_params)
 
         return params
 
-    def _paginate_page(
-        self,
-        url: str,
-        params: dict[str, Any] | None = None,
-        err_msg: str = "Unable to get results",
-        start_cursor: str | None = None,
-        max_records: int | None = None,
-    ) -> tuple[list[dict[str, Any]], str | None]:
-        """Fetch a bounded slice of a query using resumable cursor pagination.
-
-        The SpyCloud API returns at most ~1,000 records per request and hands
-        back a ``cursor`` to fetch the next page (see integration guide). This
-        method fetches pages starting from ``start_cursor`` and stops once
-        ``max_records`` is reached (soft cap, checked at page boundaries) or the
-        cursor is exhausted.
-
-        :return tuple: ``(results, next_cursor)``. ``next_cursor`` is ``None``
-            when the query has been fully drained; otherwise it is the cursor to
-            resume from on the next call.
-        """
-        request_params = dict(params or {})
-        results: list[dict[str, Any]] = []
-
-        if start_cursor:
-            request_params["cursor"] = start_cursor
-
-        while True:
-            response = self._handler.get(url, params=request_params)
-            self._handler.validate_response(response, err_msg)
-
-            json_body = response.json() or {}
-            page_results = json_body.get("results", []) or []
-            results.extend(page_results)
-
-            cursor = json_body.get("cursor")
-            if not cursor:
-                return results, None
-
-            request_params["cursor"] = cursor
-
-            if max_records is not None and len(results) >= max_records:
-                return results, cursor
-
     def _paginate_results(
         self,
         url: str,
-        params: dict[str, Any] | None = None,
+        params: SingleJson | None = None,
         err_msg: str = "Unable to get results",
-    ) -> list[dict[str, Any]]:
-        """Paginate the results of a request, draining every page.
+    ) -> list[SingleJson]:
+        """Fetch every page of a query by following the response cursor.
+
+        The SpyCloud API returns up to 1,000 records per request and hands back a
+        ``cursor`` for the next page. Cursors expire after 2 minutes, so a query
+        is always drained in one go rather than resumed later.
 
         :param url (str): The url to send request to
         :param params (dict, optional): The params of the request
         :param err_msg (str): The message to display on error
         :return list: List of results
         """
-        results, _ = self._paginate_page(url, params=params, err_msg=err_msg)
-        return results
+        request_params = dict(params or {})
+        results: list[SingleJson] = []
+
+        while True:
+            response = self._handler.get(url, params=request_params)
+            self._handler.validate_response(response, err_msg)
+
+            json_body = response.json() or {}
+            results.extend(json_body.get("results", []) or [])
+
+            cursor = json_body.get("cursor")
+            if not cursor:
+                return results
+            request_params["cursor"] = cursor
 
 
 class BreachCatalogClient(BaseClient):
@@ -497,7 +467,7 @@ class BreachCatalogClient(BaseClient):
         self._handler.validate_response(response, "Unable to connect to SpyCloud breach catalog")
         return True
 
-    def catalog(self, since: str | None = None, until: str | None = None) -> list[dict[str, Any]]:
+    def catalog(self, since: str | None = None, until: str | None = None) -> list[SingleJson]:
         """Fetch all breach catalog entries in the given publish-date window.
 
         Args:
@@ -510,7 +480,7 @@ class BreachCatalogClient(BaseClient):
         params = self._build_date_params(since=since, until=until)
         return self._paginate_results(ENDPOINT_BREACH_CATALOG, params)
 
-    def catalog_by_id(self, source_id: Any) -> dict[str, Any] | None:
+    def catalog_by_id(self, source_id: Any) -> SingleJson | None:
         """Fetch a single breach catalog entry by its source_id.
 
         Used for incremental, source_id-scoped enrichment (integration guide
@@ -543,7 +513,7 @@ class BreachDataClient(BaseClient):
         since_modification: str | None = None,
         until_modification: str | None = None,
         severities: list[int] | None = None,
-    ) -> list[dict[str, Any]]:
+    ) -> list[SingleJson]:
         """Fetch all Watchlist breach records matching the given filters.
 
         Args:
@@ -556,7 +526,7 @@ class BreachDataClient(BaseClient):
         Returns:
             All matching records across every result page.
         """
-        additional_params: dict[str, Any] = {}
+        additional_params: SingleJson = {}
 
         if severities:
             additional_params["severity"] = ",".join(str(x) for x in severities)
@@ -569,53 +539,6 @@ class BreachDataClient(BaseClient):
             additional_params=additional_params,
         )
         return self._paginate_results(ENDPOINT_BREACH_DATA_WATCHLIST, params)
-
-    def watchlist_page(
-        self,
-        since: str | None = None,
-        until: str | None = None,
-        since_modification: str | None = None,
-        until_modification: str | None = None,
-        severities: list[int] | None = None,
-        start_cursor: str | None = None,
-        max_records: int | None = None,
-    ) -> tuple[list[dict[str, Any]], str | None]:
-        """Drain a bounded, resumable slice of the Watchlist query.
-
-        Resumable variant of :meth:`watchlist` for high-volume, once-daily
-        modification pulls. Returns ``(records, next_cursor)`` so a caller can
-        drain a bounded slice per invocation and resume from ``next_cursor``.
-
-        Args:
-            since: Optional start of the publish-date window.
-            until: Optional end of the publish-date window.
-            since_modification: Optional start of the modification-date window.
-            until_modification: Optional end of the modification-date window.
-            severities: Optional severity values to filter on.
-            start_cursor: Optional cursor to resume pagination from.
-            max_records: Optional soft cap on records fetched, checked at page boundaries.
-
-        Returns:
-            A ``(records, next_cursor)`` tuple; ``next_cursor`` is None once the query is drained.
-        """
-        additional_params: dict[str, Any] = {}
-
-        if severities:
-            additional_params["severity"] = ",".join(str(x) for x in severities)
-
-        params = self._build_date_params(
-            since=since,
-            until=until,
-            since_modification=since_modification,
-            until_modification=until_modification,
-            additional_params=additional_params,
-        )
-        return self._paginate_page(
-            ENDPOINT_BREACH_DATA_WATCHLIST,
-            params,
-            start_cursor=start_cursor,
-            max_records=max_records,
-        )
 
 
 class CompassClient(BaseClient):
@@ -632,7 +555,7 @@ class CompassClient(BaseClient):
             return text[:10]
         return text
 
-    def data(self, since: str | None = None, until: str | None = None) -> list[dict[str, Any]]:
+    def data(self, since: str | None = None, until: str | None = None) -> list[SingleJson]:
         """Fetch all Compass records in the given date window.
 
         Args:
