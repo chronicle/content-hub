@@ -15,12 +15,50 @@
 from __future__ import annotations
 
 import abc
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from pathlib import Path
 
+    import requests
+
     from mp.core.custom_types import SingleJson
+
+_ATTACHED_DELETE_STATUS: int = 2
+
+
+def raise_for_failed_delete_response(resp: requests.Response) -> None:
+    """Raise RuntimeError if a DeleteWorkflows HTTP 200 payload reports per-item failures.
+
+    Args:
+        resp: HTTP response returned by the playbook deletion endpoint.
+
+    Raises:
+        RuntimeError: If any workflow item failed deletion or is attached to a case.
+
+    """
+    try:
+        body: Any = resp.json()
+    except ValueError:
+        return
+    raw_results: Any = body.get("results") if isinstance(body, dict) else (body if isinstance(body, list) else None)
+    if not isinstance(raw_results, list):
+        return
+    failures: list[str] = []
+    for item in raw_results:
+        if not isinstance(item, dict):
+            continue
+        status: Any = item.get("status")
+        is_attached: bool = (isinstance(status, str) and status.strip().upper() == "ATTACHED") or (
+            isinstance(status, int) and not isinstance(status, bool) and status == _ATTACHED_DELETE_STATUS
+        )
+        if item.get("failed") is True or is_attached:
+            wf_id: str = str(item.get("identifier") or "<unknown>")
+            err_msg: str = str(item.get("errorMessage") or f"status={status}")
+            failures.append(f"{wf_id} ({err_msg})")
+    if failures:
+        msg: str = f"Failed to delete workflow(s): {', '.join(failures)}"
+        raise RuntimeError(msg)
 
 
 class DevEnvClient(abc.ABC):

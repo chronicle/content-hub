@@ -19,6 +19,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
+import uuid
 import zipfile
 from typing import TYPE_CHECKING, Any
 
@@ -30,14 +31,17 @@ from mp.core.data_models.playbooks.meta.display_info import PlaybookType
 from mp.core.data_models.playbooks.meta.metadata import PlaybookMetadata
 from mp.dev_env.sub_commands.playbook.categories import (
     is_block_card,
+    resolve_imported_canonical_name,
     resolve_or_create_category,
     strip_import_prefix,
 )
 from mp.dev_env.sub_commands.playbook.workflow_ops import (
     BlockLinkContext,
     merge_workflow_full_info,
+    rekey_built_workflow_definition,
     remap_full_info_block_steps,
     remap_missing_built_block_links,
+    rewrite_built_block_references,
 )
 from mp.dev_env.sub_commands.quick_actions import (
     IntegrationInstanceIndex,
@@ -72,6 +76,7 @@ class FinalizePushContext:
     target_category: tuple[int, str] | None
     block_remap: dict[str, str]
     staging_to_delete: list[str]
+    expected_names: set[str] | None = None
 
 
 def collect_local_block_names_by_id(src: Path | None = None) -> dict[str, str]:
@@ -102,13 +107,14 @@ def collect_local_block_names_by_id(src: Path | None = None) -> dict[str, str]:
     return mapping
 
 
-def stage_built_playbooks_for_zip(
+def stage_built_playbooks_for_zip(  # ruff:ignore[too-many-arguments]
     built_paths: list[Path],
     staging_dir: Path,
     installed_cards: list[SingleJson],
     local_block_names_by_id: dict[str, str],
     *,
     instance_index: IntegrationInstanceIndex | None = None,
+    rekey_blocks: bool = False,
 ) -> list[Path]:
     """Copy built playbook JSONs to staging_dir, remapping external block IDs and Quick Actions instances.
 
@@ -118,6 +124,8 @@ def stage_built_playbooks_for_zip(
         installed_cards: Installed workflow cards on the target SOAR instance.
         local_block_names_by_id: Local block UUID to display-name map.
         instance_index: Optional target SOAR integration instance index for Quick Actions resolution.
+        rekey_blocks: When True, assign fresh ephemeral UUIDs to staged blocks and rewrite
+            in-archive block references so SOAR avoids archived/cross-tenant ``Copy of ...`` collisions.
 
     Returns:
         list[Path]: Paths to staged built JSON files ready for archiving.
@@ -134,22 +142,56 @@ def stage_built_playbooks_for_zip(
     )
 
     qa_errors: list[str] = []
-    staged_paths: list[Path] = []
-    for filename, doc in parsed_docs:
+    for _filename, doc in parsed_docs:
         if ctx is not None:
             remap_missing_built_block_links((doc.get("Definition") or {}).get("Steps") or [], ctx)
         if instance_index is not None:
             qa_errors.extend(resolve_playbook_quick_actions_display_names_to_ids(doc, instance_index))
-        out_file: Path = staging_dir / filename
-        out_file.write_text(json.dumps(doc, indent=2), encoding="utf-8")
-        staged_paths.append(out_file)
 
     if qa_errors:
         for err in qa_errors:
             logger.error("%s", err)
         raise typer.Exit(1)
 
+    if rekey_blocks:
+        _rekey_staged_block_definitions(parsed_docs)
+
+    staged_paths: list[Path] = []
+    for filename, doc in parsed_docs:
+        out_file: Path = staging_dir / filename
+        out_file.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+        staged_paths.append(out_file)
+
     return staged_paths
+
+
+def _is_built_block_definition(defn: SingleJson) -> bool:
+    raw_type: Any = defn.get("PlaybookType")
+    if isinstance(raw_type, bool):
+        return False
+    if isinstance(raw_type, str):
+        return raw_type.strip().upper() in {"1", "NESTED", "BLOCK"}
+    return raw_type == PlaybookType.BLOCK.value
+
+
+def _rekey_staged_block_definitions(parsed_docs: list[tuple[str, SingleJson]]) -> None:
+    block_id_map: dict[str, str] = {}
+    for _filename, doc in parsed_docs:
+        defn: Any = doc.get("Definition")
+        if not isinstance(defn, dict) or not _is_built_block_definition(defn):
+            continue
+        old_id: str = str(defn.get("Identifier") or "")
+        name: str = str(defn.get("Name") or "")
+        if not old_id or not name:
+            continue
+        new_id: str = str(uuid.uuid4())
+        block_id_map[old_id] = new_id
+        rekey_built_workflow_definition(doc, new_id=new_id, new_name=name, preserve_enable=True)
+
+    if not block_id_map:
+        return
+    for _filename, doc in parsed_docs:
+        rewrite_built_block_references((doc.get("Definition") or {}).get("Steps") or [], block_id_map)
 
 
 def _build_block_link_context(
@@ -245,34 +287,54 @@ def upload_and_finalize_archive(
         and _matches_expected_archive_names(c, expected_names)
     ]
 
-    staging_to_delete: list[str] = []
+    staging_pbs_to_delete: list[str] = []
+    staging_blocks_to_delete: list[str] = []
     try:
         block_remap: dict[str, str] = {}
+        active_before_cards: list[SingleJson] = before_cards
         if options.replace:
             block_remap = replace_existing_blocks_in_place(
                 backend_api,
                 before_cards=before_cards,
                 new_block_cards=[c for c in new_cards if is_block_card(c)],
-                staging_to_delete=staging_to_delete,
+                staging_to_delete=staging_blocks_to_delete,
+                expected_names=expected_names,
             )
+            if any(saved_id not in before_ids for saved_id in block_remap.values()):
+                staging_ids: set[str] = {str(c["identifier"]) for c in new_cards if c.get("identifier")}
+                active_before_cards = [
+                    c for c in backend_api.list_playbooks() if str(c.get("identifier") or "") not in staging_ids
+                ]
 
         fin_ctx = FinalizePushContext(
-            before_cards=before_cards,
+            before_cards=active_before_cards,
             new_pb_cards=[c for c in new_cards if not is_block_card(c)],
             options=options,
             target_category=target_category,
             block_remap=block_remap,
-            staging_to_delete=staging_to_delete,
+            staging_to_delete=staging_pbs_to_delete,
+            expected_names=expected_names,
         )
         effective_ids, any_replaced = finalize_pushed_playbooks(backend_api, fin_ctx)
     finally:
-        if staging_to_delete:
-            try:
-                backend_api.delete_playbooks(staging_to_delete)
-            except Exception as exc:  # ruff:ignore[blind-except]
-                logger.warning("Failed to clean up temporary staging playbooks %s: %s", staging_to_delete, exc)
+        _cleanup_staging_workflows(backend_api, staging_pbs_to_delete, staging_blocks_to_delete)
 
     return upload_res, effective_ids, any_replaced
+
+
+def _cleanup_staging_workflows(
+    backend_api: DevEnvClient,
+    staging_pbs_to_delete: list[str],
+    staging_blocks_to_delete: list[str],
+) -> None:
+    """Delete temporary staging playbooks before temporary staging blocks."""
+    for label, ids in (("playbooks", staging_pbs_to_delete), ("blocks", staging_blocks_to_delete)):
+        if not ids:
+            continue
+        try:
+            backend_api.delete_playbooks(ids)
+        except Exception as exc:  # ruff:ignore[blind-except]
+            logger.warning("Failed to clean up temporary staging %s %s: %s", label, ids, exc)
 
 
 def replace_existing_blocks_in_place(
@@ -281,6 +343,7 @@ def replace_existing_blocks_in_place(
     before_cards: list[SingleJson],
     new_block_cards: list[SingleJson],
     staging_to_delete: list[str],
+    expected_names: set[str] | None = None,
 ) -> dict[str, str]:
     """Replace existing server blocks in place and return temp-to-existing UUID remappings.
 
@@ -289,9 +352,10 @@ def replace_existing_blocks_in_place(
         before_cards: Workflow cards installed prior to upload.
         new_block_cards: Newly imported block cards from this upload.
         staging_to_delete: Mutable list accumulating temporary IDs to delete in cleanup.
+        expected_names: Optional set of case-folded workflow names present in the uploaded archive.
 
     Returns:
-        dict[str, str]: Mapping from temporary imported block UUID to preserved block UUID.
+        dict[str, str]: Mapping from temporary imported block UUID to active preserved block UUID.
 
     """
     existing_blocks: dict[str, SingleJson] = {
@@ -303,7 +367,7 @@ def replace_existing_blocks_in_place(
     remap: dict[str, str] = {}
     for nb in new_block_cards:
         nb_id: str = str(nb["identifier"])
-        canon_name: str = strip_import_prefix(str(nb["name"]))
+        canon_name: str = resolve_imported_canonical_name(str(nb["name"]), expected_names)
         existing: SingleJson | None = existing_blocks.get(canon_name.casefold())
         if existing is None:
             continue
@@ -317,9 +381,11 @@ def replace_existing_blocks_in_place(
         if remap:
             remap_full_info_block_steps(new_full.get("steps") or [], remap)
         merged: SingleJson = merge_workflow_full_info(old_full, new_full)
-        backend_api.save_playbook_definition(merged)
+        saved: SingleJson = backend_api.save_playbook_definition(merged)
+        saved_id: str = str(saved.get("identifier") or existing_id) if isinstance(saved, dict) else existing_id
+        remap[nb_id] = saved_id
         staging_to_delete.append(nb_id)
-        logger.info("Replaced existing block '%s' (%s) in place.", canon_name, existing_id)
+        logger.info("Replaced existing block '%s' (%s) in place.", canon_name, saved_id)
 
     return remap
 
@@ -344,14 +410,13 @@ def finalize_pushed_playbooks(backend_api: DevEnvClient, ctx: FinalizePushContex
     any_replaced: bool = False
     for npb in ctx.new_pb_cards:
         npb_id: str = str(npb["identifier"])
-        canon_name: str = strip_import_prefix(str(npb["name"]))
+        canon_name: str = resolve_imported_canonical_name(str(npb["name"]), ctx.expected_names)
         existing: SingleJson | None = existing_pbs.get(canon_name.casefold()) if ctx.options.replace else None
         if existing is not None:
             effective_ids.append(_replace_single_playbook_in_place(backend_api, npb_id, existing, ctx))
             any_replaced = True
         else:
-            _configure_newly_pushed_playbook(backend_api, npb_id, ctx)
-            effective_ids.append(npb_id)
+            effective_ids.append(_configure_newly_pushed_playbook(backend_api, npb_id, ctx))
     return effective_ids, any_replaced
 
 
@@ -384,19 +449,20 @@ def _replace_single_playbook_in_place(
         target_category=ctx.target_category,
         force_enable=ctx.options.enable,
     )
-    backend_api.save_playbook_definition(merged)
+    saved: SingleJson = backend_api.save_playbook_definition(merged)
+    saved_id: str = str(saved.get("identifier") or existing_id) if isinstance(saved, dict) else existing_id
     if ctx.target_category is not None:
-        backend_api.move_playbooks_to_category(ctx.target_category[0], [existing_id])
+        backend_api.move_playbooks_to_category(ctx.target_category[0], [saved_id])
     ctx.staging_to_delete.append(npb_id)
-    logger.info("Replaced existing playbook '%s' (%s) in place.", existing.get("name"), existing_id)
-    return existing_id
+    logger.info("Replaced existing playbook '%s' (%s) in place.", existing.get("name"), saved_id)
+    return saved_id
 
 
-def _configure_newly_pushed_playbook(backend_api: DevEnvClient, npb_id: str, ctx: FinalizePushContext) -> None:
+def _configure_newly_pushed_playbook(backend_api: DevEnvClient, npb_id: str, ctx: FinalizePushContext) -> str:
     if ctx.target_category is not None:
         backend_api.move_playbooks_to_category(ctx.target_category[0], [npb_id])
     if not ctx.options.enable and not ctx.block_remap:
-        return
+        return npb_id
     cur_full: SingleJson = backend_api.get_playbook_full_info(npb_id)
     if ctx.block_remap:
         remap_full_info_block_steps(cur_full.get("steps") or [], ctx.block_remap)
@@ -405,7 +471,8 @@ def _configure_newly_pushed_playbook(backend_api: DevEnvClient, npb_id: str, ctx
     if ctx.target_category is not None:
         cur_full["categoryId"] = ctx.target_category[0]
         cur_full["categoryName"] = ctx.target_category[1]
-    backend_api.save_playbook_definition(cur_full)
+    saved: SingleJson = backend_api.save_playbook_definition(cur_full)
+    return str(saved.get("identifier") or npb_id) if isinstance(saved, dict) else npb_id
 
 
 def _extract_archive_workflow_names(zip_path: Path) -> set[str] | None:
@@ -438,7 +505,8 @@ def _matches_expected_archive_names(card: SingleJson, expected_names: set[str] |
     raw_name: str = str(card.get("name") or "").strip()
     if not raw_name:
         return False
-    if raw_name.casefold() in expected_names or strip_import_prefix(raw_name).casefold() in expected_names:
+    canonical: str = resolve_imported_canonical_name(raw_name, expected_names)
+    if raw_name.casefold() in expected_names or canonical.casefold() in expected_names:
         return True
     logger.debug("Ignoring concurrently created workflow '%s' not present in uploaded archive.", raw_name)
     return False

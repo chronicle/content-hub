@@ -140,22 +140,24 @@ def _package_and_upload_playbook(
         backend_api=backend_api,
         src=src,
         pre_cards=pre_cards,
+        rekey_blocks=options.replace,
     )
     result: SingleJson = push_ops.push_playbook_with_options(backend_api, zip_path, options, pre_cards=pre_cards)
     return zip_path, result
 
 
-def _prepare_playbook_zip(
+def _prepare_playbook_zip(  # ruff:ignore[too-many-arguments]
     main_playbook: str,
     content_names: set[str],
     *,
     backend_api: DevEnvClient | None = None,
     src: Path | None = None,
     pre_cards: list[SingleJson] | None = None,
+    rekey_blocks: bool = False,
 ) -> Path:
     built_paths: list[Path] = [utils.get_built_playbook_path(p) for p in content_names]
     needs_qa: bool = built_playbook_files_need_quick_actions_push(built_paths)
-    if not pre_cards and not needs_qa:
+    if not pre_cards and not needs_qa and not rekey_blocks:
         zip_path: Path = utils.zip_built_playbook(main_playbook, built_paths)
         logger.info("Zipped built playbooks at %s", zip_path)
         return zip_path
@@ -174,6 +176,7 @@ def _prepare_playbook_zip(
             installed_cards=pre_cards or [],
             local_block_names_by_id=local_block_names,
             instance_index=instance_index,
+            rekey_blocks=rekey_blocks,
         )
         out_zip: Path = built_paths[0].parent / f"{main_playbook}.zip"
         temp_zip: Path = utils.zip_built_playbook(main_playbook, staged_paths)
