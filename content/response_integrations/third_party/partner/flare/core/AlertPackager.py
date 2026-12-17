@@ -766,6 +766,7 @@ def create_alerts(
         tenant_key,
     )
 
+
     for event in events:
         source_type = _source_type(event)
         finding_key = _uid(event) or str(uuid.uuid4())
