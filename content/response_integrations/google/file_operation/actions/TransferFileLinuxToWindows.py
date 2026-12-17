@@ -13,29 +13,43 @@
 # limitations under the License.
 
 from __future__ import annotations
-from soar_sdk.SiemplifyUtils import output_handler
-from ..core.FileOperationManager import FileOperationManager
+
+from soar_sdk.ScriptResult import EXECUTION_STATE_FAILED
 from soar_sdk.SiemplifyAction import *
+from soar_sdk.SiemplifyUtils import output_handler
+
+from ..core.FileOperationManager import (
+    SSH_KNOWN_HOSTS_ERRORS,
+    create_file_operation_manager,
+)
 
 
 @output_handler
 def main():
     siemplify = SiemplifyAction()
-    file_manager = FileOperationManager()
+    file_manager = create_file_operation_manager(siemplify)
     source_linux_file = siemplify.parameters["source_linux_file_path"]
     source_linux_ip = siemplify.parameters["source_linux_ip"]
     source_linux_username = siemplify.parameters["source_linux_username"]
     source_linux_password = siemplify.parameters["source_linux_password"]
     dest_win_path = siemplify.parameters["dest_win_path"]
     keep_file = siemplify.parameters["keep_file"]
-    dest_path = file_manager.transfer_file_unix_to_win(
-        source_linux_ip,
-        source_linux_username,
-        source_linux_password,
-        source_linux_file,
-        dest_win_path,
-        keep_file,
-    )
+    try:
+        dest_path = file_manager.transfer_file_unix_to_win(
+            source_linux_ip,
+            source_linux_username,
+            source_linux_password,
+            source_linux_file,
+            dest_win_path,
+            keep_file,
+        )
+    except SSH_KNOWN_HOSTS_ERRORS as err:
+        siemplify.end(
+            f'Error executing action "Transfer File Linux to Windows". Reason: {err}',
+            "False",
+            EXECUTION_STATE_FAILED,
+        )
+        return
 
     output_message = (
         f"Transfer File {source_linux_file} to -> {dest_win_path} completed "
