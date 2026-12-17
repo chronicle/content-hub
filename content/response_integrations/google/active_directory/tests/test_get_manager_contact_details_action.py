@@ -39,7 +39,7 @@ MANAGER_CSV = ["Manager Name,Manager Phone", "Manager Name,+1 555 0100"]
 
 
 class TestGetManagerContactDetailsAction(unittest.TestCase):
-    def _run_action(self, attribute_names_to_return):
+    def _run_action(self, attribute_names_to_return: str | None) -> tuple[MagicMock, MagicMock, MagicMock]:
         """Run the action for one user entity whose manager is MANAGER_RAW_DATA.
 
         Returns:
@@ -93,7 +93,7 @@ class TestGetManagerContactDetailsAction(unittest.TestCase):
 
             return mock_siemplify, entity, mock_extract_action_param
 
-    def _assert_untouched_outputs(self, mock_siemplify, entity):
+    def _assert_untouched_outputs(self, mock_siemplify: MagicMock, entity: MagicMock) -> None:
         # Entity enrichment, entity table and output message do not depend on
         # the "Specific Attribute Names To Return" parameter.
         self.assertEqual(
@@ -111,7 +111,7 @@ class TestGetManagerContactDetailsAction(unittest.TestCase):
         )
         self.assertTrue(result_value)
 
-    def test_parameter_is_extracted_as_optional(self):
+    def test_parameter_is_extracted_as_optional(self) -> None:
         mock_siemplify, _, mock_extract_action_param = self._run_action("")
 
         mock_extract_action_param.assert_called_once_with(
@@ -121,7 +121,7 @@ class TestGetManagerContactDetailsAction(unittest.TestCase):
             print_value=True,
         )
 
-    def test_empty_parameter_returns_all_attributes(self):
+    def test_empty_parameter_returns_all_attributes(self) -> None:
         for empty_value in ("", None, "  ", " , ,"):
             with self.subTest(parameter_value=empty_value):
                 mock_siemplify, entity = self._run_action(empty_value)[:2]
@@ -133,7 +133,7 @@ class TestGetManagerContactDetailsAction(unittest.TestCase):
                 )
                 self._assert_untouched_outputs(mock_siemplify, entity)
 
-    def test_parameter_returns_only_specified_attributes(self):
+    def test_parameter_returns_only_specified_attributes(self) -> None:
         mock_siemplify, entity = self._run_action(
             "displayName, mail ,telephoneNumber,,notExistingAttribute"
         )[:2]
@@ -151,7 +151,7 @@ class TestGetManagerContactDetailsAction(unittest.TestCase):
         )
         self._assert_untouched_outputs(mock_siemplify, entity)
 
-    def test_parameter_is_case_sensitive(self):
+    def test_parameter_is_case_sensitive(self) -> None:
         mock_siemplify, entity = self._run_action("DISPLAYNAME,mail")[:2]
 
         mock_siemplify.result.add_result_json.assert_called_once_with(
