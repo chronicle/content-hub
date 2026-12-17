@@ -163,3 +163,17 @@ class TestAccountUsername:
         udm_event = {"metadata": {}, "extensions": {"email": "jane@acme.com", "username": "jdoe"}}
 
         assert Parser.flatten_udm_event_for_alert(udm_event)["spycloud_account_username"] == "jdoe"
+
+
+class TestEmptyTimeFields:
+    """Empty time fields are left off the event so SecOps does not show 1970-01-01."""
+
+    def test_empty_infected_time_is_dropped(self) -> None:
+        flattened = Parser.flatten_udm_event_for_alert({"metadata": {}, "extensions": {}})
+
+        assert "spycloud_infected_time" not in flattened
+
+    def test_present_infected_time_is_kept(self) -> None:
+        udm_event = {"metadata": {}, "extensions": {"infected_time": "2026-12-01T10:00:00Z"}}
+
+        assert Parser.flatten_udm_event_for_alert(udm_event)["spycloud_infected_time"] == "2026-12-01T10:00:00Z"

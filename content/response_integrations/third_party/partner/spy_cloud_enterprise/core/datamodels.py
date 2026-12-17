@@ -587,7 +587,7 @@ _INSIGHT_COLUMNS = (
 
 # Cap the rows rendered inline so a large case does not produce an unwieldy
 # panel. The data table and JSON result still carry every row.
-INSIGHT_MAX_ROWS = 25
+INSIGHT_MAX_ROWS = 10
 
 
 def _row_is_high_risk(row: dict[str, Any]) -> bool:
@@ -661,10 +661,9 @@ def build_case_insight_html(rows: list[dict[str, Any]]) -> str:
     if total > INSIGHT_MAX_ROWS:
         more = (
             f"<p style='margin:6px 0 0;font-style:italic;'>"
-            f"Showing {INSIGHT_MAX_ROWS} of {total} exposures &mdash; "
-            f"expand &ldquo;Show all fields&rdquo; below or see the "
+            f"Showing {INSIGHT_MAX_ROWS} of {total} exposures &mdash; see the "
             f"&ldquo;{html.escape('SpyCloud Watchlist Exposures')}&rdquo; "
-            f"table for the rest.</p>"
+            f"table on the case wall for the rest.</p>"
         )
 
     return (
@@ -675,62 +674,6 @@ def build_case_insight_html(rows: list[dict[str, Any]]) -> str:
         f"<thead><tr>{header}</tr></thead>"
         f"<tbody>{''.join(body_rows)}</tbody></table>"
         f"{more}"
-        f"{build_full_detail_html(rows)}"
-    )
-
-
-def _rows_contain_secrets(rows: list[dict[str, Any]]) -> bool:
-    """True if any row carries a non-empty value in a secret column."""
-    secret_labels = [label for _key, label in SECRET_DISPLAY_FIELDS]
-    return any(_clean_str(row.get(label)) for row in rows for label in secret_labels)
-
-
-def build_full_detail_html(rows: list[dict[str, Any]]) -> str:
-    """A collapsible ``<details>`` block rendering every column for every row.
-
-    Rendered collapsed by default so the compact summary stays readable; clicking
-    the disclosure triangle expands the full-width table with all fields. When
-    plaintext secrets are present a warning banner is shown inside the block.
-    """
-    if not rows:
-        return ""
-
-    # event_row emits a stable key set, so the first row defines the columns.
-    columns = list(rows[0].keys())
-
-    header = "".join(
-        f"<th style='padding:4px 8px;text-align:left;border-bottom:1px solid #ccc;"
-        f"white-space:nowrap;'>{html.escape(column)}</th>"
-        for column in columns
-    )
-
-    body_rows: list[str] = []
-    for row in rows:
-        cells = "".join(
-            f"<td style='padding:2px 8px;border-bottom:1px solid #eee;"
-            f"vertical-align:top;'>{html.escape(_clean_str(row.get(column)))}</td>"
-            for column in columns
-        )
-        body_rows.append(f"<tr>{cells}</tr>")
-
-    warning = ""
-    if _rows_contain_secrets(rows):
-        warning = (
-            "<p style='margin:6px 0;padding:4px 8px;background:#fbe9e7;color:#b3261e;"
-            "border-left:3px solid #b3261e;font-weight:bold;'>"
-            "&#9888; This table contains plaintext secrets (passwords / cookies / "
-            "tokens). Handle and share accordingly.</p>"
-        )
-
-    return (
-        "<details style='margin-top:10px;'>"
-        "<summary style='cursor:pointer;font-weight:bold;'>"
-        f"Show all fields ({len(columns)} columns &times; {len(rows)} rows)</summary>"
-        f"{warning}"
-        "<div style='overflow-x:auto;'>"
-        "<table style='border-collapse:collapse;width:100%;font-size:0.85em;'>"
-        f"<thead><tr>{header}</tr></thead>"
-        f"<tbody>{''.join(body_rows)}</tbody></table></div></details>"
     )
 
 

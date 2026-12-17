@@ -237,10 +237,15 @@ class TestCaseInsight:
         markup = datamodels.build_case_insight_html(rows)
 
         assert f"Showing {datamodels.INSIGHT_MAX_ROWS} of 30 exposures" in markup
-        # The compact summary table caps its body rows; count only its rows (the
-        # collapsible "Show all fields" block below renders every row uncapped).
-        summary = markup.split("<details", 1)[0]
-        assert summary.count("<tr>") == datamodels.INSIGHT_MAX_ROWS + 1
+        assert markup.count("<tr>") == datamodels.INSIGHT_MAX_ROWS + 1
+
+    def test_build_case_insight_html_stays_compact(self) -> None:
+        """The insight carries only the summary table, so SecOps shows it inline."""
+        rows = [datamodels.event_row("Alert", _event_props()) for _ in range(30)]
+        markup = datamodels.build_case_insight_html(rows)
+
+        assert "<details" not in markup
+        assert len(markup) < 6000
 
 
 class TestPasswordPolicy:

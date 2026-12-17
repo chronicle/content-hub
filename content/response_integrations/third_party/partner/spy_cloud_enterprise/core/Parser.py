@@ -407,7 +407,13 @@ def normalize_scalar(value: Any) -> Any:
 
 
 def normalize_event(event_dict: dict[str, Any]) -> dict[str, Any]:
-    return {key: normalize_scalar(value) for key, value in event_dict.items()}
+    # SecOps shows an empty "*_time" event field as 1970-01-01, so leave empty
+    # time fields off the event instead of sending them as "".
+    return {
+        key: normalize_scalar(value)
+        for key, value in event_dict.items()
+        if not (key.endswith("_time") and value in (None, ""))
+    }
 
 
 def flatten_udm_event_for_alert(udm_event: dict[str, Any]) -> dict[str, Any]:
