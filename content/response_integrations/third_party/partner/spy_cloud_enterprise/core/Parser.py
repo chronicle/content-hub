@@ -428,6 +428,11 @@ def flatten_udm_event_for_alert(udm_event: dict[str, Any]) -> dict[str, Any]:
 
     principal_user = principal.get("user") if isinstance(principal.get("user"), dict) else {}
     collection_source = extensions.get("spycloud_collection_source") or additional.get("spycloud_collection_source")
+    # The breached site's account name becomes a second user entity only when it is
+    # not just the email again, so the same person is not listed twice.
+    username = str(extensions.get("username") or "").strip()
+    email = str(extensions.get("email") or "").strip()
+    account_username = username if username.lower() != email.lower() else ""
 
     flattened = {
         "udm_event_type": metadata.get("event_type"),
@@ -470,6 +475,7 @@ def flatten_udm_event_for_alert(udm_event: dict[str, Any]) -> dict[str, Any]:
         "spycloud_criticality": extensions.get("criticality") or additional.get("criticality"),
         "spycloud_email": extensions.get("email"),
         "spycloud_username": extensions.get("username"),
+        "spycloud_account_username": account_username,
         "spycloud_domain": extensions.get("domain"),
         "spycloud_password_type": extensions.get("password_type"),
         "spycloud_has_password": extensions.get("has_password") or additional.get("has_password"),

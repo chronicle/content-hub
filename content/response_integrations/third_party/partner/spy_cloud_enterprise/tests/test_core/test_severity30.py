@@ -149,3 +149,17 @@ class TestCaseGrouping:
         udm_event = {"metadata": {}, "extensions": {"severity": 25, "infected_machine_id": "M-1"}}
 
         assert Parser.build_alert_from_udm_event(udm_event).source_grouping_identifier == "SpyCloud:m-1"
+
+
+class TestAccountUsername:
+    """The breached site's username is a separate entity field only when it differs from the email."""
+
+    def test_username_same_as_email_is_left_out(self) -> None:
+        udm_event = {"metadata": {}, "extensions": {"email": "Jane@acme.com", "username": "jane@acme.com"}}
+
+        assert Parser.flatten_udm_event_for_alert(udm_event)["spycloud_account_username"] == ""
+
+    def test_distinct_username_is_kept(self) -> None:
+        udm_event = {"metadata": {}, "extensions": {"email": "jane@acme.com", "username": "jdoe"}}
+
+        assert Parser.flatten_udm_event_for_alert(udm_event)["spycloud_account_username"] == "jdoe"
