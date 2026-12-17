@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
 from spy_cloud_enterprise.core import datamodels
 from spy_cloud_enterprise.core.datamodels import SpyCloudExposure
@@ -12,7 +13,7 @@ CATALOG = {
 }
 
 
-def _credential_record() -> dict:
+def _credential_record() -> dict[str, Any]:
     """A high-severity record carrying secrets that must never be surfaced."""
     return {
         "document_id": "doc-1",
@@ -30,7 +31,7 @@ def _credential_record() -> dict:
     }
 
 
-def _informational_record() -> dict:
+def _informational_record() -> dict[str, Any]:
     return {
         "document_id": "doc-2",
         "source_id": 999,
@@ -132,7 +133,7 @@ class TestAggregations:
         assert "hunter2" not in html
 
 
-def _event_props() -> dict:
+def _event_props() -> dict[str, Any]:
     """Flattened SpyCloud fields as the connector stores them on an event.
 
     SecOps returns ``additional_properties`` as strings, so booleans arrive as
@@ -224,19 +225,130 @@ class TestCaseInsight:
         # Severity is conveyed by a word, legible without color perception.
         assert "HIGH RISK" in high_markup
         assert "REVIEW" in low_markup
-        # The <h2> tag itself sets no color, so the title inherits the theme's
-        # text color and stays readable on dark backgrounds. (The badge span
-        # sets its own color, which is fine — it controls its own background.)
-        h2_tag = high_markup.split(">", 1)[0]
-        assert h2_tag.startswith("<h2")
-        assert "color:" not in h2_tag
+        # The insight title already names the table, so the content repeats no heading.
+        assert "<h2" not in high_markup
+
+    def test_build_case_insight_html_hides_empty_columns(self) -> None:
+        row = {"Severity Label": "high", "Email": "jane@acme.com", "Username": "", "Malware Family": ""}
+
+        markup = datamodels.build_case_insight_html([row])
+
+        assert ">Email</th>" in markup
+        assert ">Username</th>" not in markup
+        assert ">Malware Family</th>" not in markup
 
     def test_build_case_insight_html_caps_rows(self) -> None:
         rows = [datamodels.event_row("Alert", _event_props()) for _ in range(30)]
         markup = datamodels.build_case_insight_html(rows)
 
         assert f"Showing {datamodels.INSIGHT_MAX_ROWS} of 30 exposures" in markup
-        # The compact summary table caps its body rows; count only its rows (the
-        # collapsible "Show all fields" block below renders every row uncapped).
-        summary = markup.split("<details", 1)[0]
-        assert summary.count("<tr>") == datamodels.INSIGHT_MAX_ROWS + 1
+        assert markup.count("<tr>") == datamodels.INSIGHT_MAX_ROWS + 1
+
+    def test_build_case_insight_html_stays_compact(self) -> None:
+        """The insight carries only the summary table, so SecOps shows it inline."""
+        rows = [datamodels.event_row("Alert", _event_props()) for _ in range(30)]
+        markup = datamodels.build_case_insight_html(rows)
+
+        assert "<details" not in markup
+        assert len(markup) < 6000
+
+
+class TestPasswordPolicy:
+    """Policy helpers used by the Entra ID password-response playbook."""
+
+    def test_has_symbol(self) -> None:
+        assert datamodels.has_symbol("hunter2!")
+        assert not datamodels.has_symbol("hunter2")
+        assert not datamodels.has_symbol("")
+
+    def test_matches_policy_length_and_symbol(self) -> None:
+        # Long enough and has a symbol -> matches.
+        assert datamodels.password_matches_policy("Sup3r$ecret", 8, True)
+
+    def test_matches_policy_rejects_short(self) -> None:
+        assert not datamodels.password_matches_policy("a$1", 8, True)
+
+    def test_matches_policy_rejects_missing_symbol_when_required(self) -> None:
+        assert not datamodels.password_matches_policy("longenough12", 8, True)
+
+    def test_matches_policy_allows_missing_symbol_when_not_required(self) -> None:
+        assert datamodels.password_matches_policy("longenough12", 8, False)
+
+    def test_matches_policy_rejects_empty(self) -> None:
+        assert not datamodels.password_matches_policy("", 0, False)
+
+    def test_collect_plaintext_passwords_reads_password_fields(self) -> None:
+        props = {
+            "spycloud_password_plaintext": "hunter2!",
+            "spycloud_password": "hunter2!",  # duplicate is de-duplicated
+            "spycloud_old_password": "oldpass1$",
+            "spycloud_cookies": "session=abc",  # not a password field
+        }
+        passwords = datamodels.collect_plaintext_passwords(props)
+        assert passwords == ["hunter2!", "oldpass1$"]
+
+    def test_collect_plaintext_passwords_empty_when_none_persisted(self) -> None:
+        assert datamodels.collect_plaintext_passwords({"spycloud_email": "a@b.com"}) == []
+        assert datamodels.collect_plaintext_passwords(None) == []
+
+    def test_mask_password_hides_value_keeps_length(self) -> None:
+        masked = datamodels.mask_password("hunter2!")
+        assert "hunter2" not in masked
+        assert "length 8" in masked
+
+
+class TestTimestamps:
+    """The rotation check compares timestamps from producers that disagree on format."""
+
+    def test_parses_iso_with_z_and_milliseconds(self) -> None:
+        """Okta's passwordChanged shape."""
+        parsed = datamodels.parse_timestamp("2026-07-01T09:15:00.000Z")
+        assert parsed is not None
+        assert parsed.isoformat() == "2026-07-01T09:15:00+00:00"
+
+    def test_parses_iso_with_offset(self) -> None:
+        parsed = datamodels.parse_timestamp("2026-07-01T11:15:00+02:00")
+        assert parsed is not None
+        assert parsed.isoformat() == "2026-07-01T09:15:00+00:00"
+
+    def test_parses_bare_date_as_utc_midnight(self) -> None:
+        """SpyCloud publish dates are frequently date-only."""
+        parsed = datamodels.parse_timestamp("2026-06-14")
+        assert parsed is not None
+        assert parsed.isoformat() == "2026-06-14T00:00:00+00:00"
+
+    def test_parses_naive_timestamp_as_utc(self) -> None:
+        parsed = datamodels.parse_timestamp("2026-06-14 08:30:00")
+        assert parsed is not None
+        assert parsed.isoformat() == "2026-06-14T08:30:00+00:00"
+
+    def test_trims_over_long_fractional_seconds(self) -> None:
+        """Nanosecond precision would otherwise raise inside fromisoformat."""
+        assert datamodels.parse_timestamp("2026-07-01T09:15:00.123456789Z") is not None
+
+    def test_parses_epoch_seconds_and_milliseconds(self) -> None:
+        seconds = datamodels.parse_timestamp("1782810900")
+        millis = datamodels.parse_timestamp("1782810900000")
+        assert seconds is not None and millis is not None
+        assert seconds == millis
+
+    def test_returns_none_for_unusable_values(self) -> None:
+        assert datamodels.parse_timestamp("") is None
+        assert datamodels.parse_timestamp(None) is None
+        assert datamodels.parse_timestamp("never") is None
+
+    def test_event_publish_date_prefers_publish_over_record_dates(self) -> None:
+        props = {
+            "spycloud_publish_date": "2026-06-14",
+            "spycloud_record_addition_date": "2026-01-01",
+            "spycloud_infected_time": "2025-01-01",
+        }
+        assert datamodels.event_publish_date(props) == "2026-06-14"
+
+    def test_event_publish_date_falls_back_through_record_dates(self) -> None:
+        assert datamodels.event_publish_date({"spycloud_record_addition_date": "2026-01-01"}) == "2026-01-01"
+        assert datamodels.event_publish_date({"spycloud_infected_time": "2025-01-01"}) == "2025-01-01"
+
+    def test_event_publish_date_empty_when_absent(self) -> None:
+        assert datamodels.event_publish_date({"spycloud_email": "a@b.com"}) == ""
+        assert datamodels.event_publish_date(None) == ""
