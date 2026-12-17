@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import time
 from email.utils import parsedate_to_datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 from urllib.parse import urljoin
 
 import requests
@@ -16,6 +16,8 @@ from .Constants import (
 from .exceptions import SpyCloudException
 
 if TYPE_CHECKING:
+    from types import TracebackType
+
     from TIPCommon.types import SingleJson
 
 DEFAULT_TIMEOUT = 30
@@ -148,10 +150,10 @@ class APIClient:
         self,
         method: str,
         endpoint: str,
-        data: dict[str, Any] | None = None,
-        params: dict[str, Any] | None = None,
+        data: SingleJson | None = None,
+        params: SingleJson | None = None,
         headers: dict[str, str] | None = None,
-        **kwargs: Any,
+        **kwargs: object,
     ) -> requests.Response:
         url = self._build_url(endpoint)
 
@@ -215,9 +217,9 @@ class APIClient:
     def get(
         self,
         endpoint: str,
-        params: dict[str, Any] | None = None,
+        params: SingleJson | None = None,
         headers: dict[str, str] | None = None,
-        **kwargs: Any,
+        **kwargs: object,
     ) -> requests.Response:
         """Send a GET request to the SpyCloud API with retries.
 
@@ -235,10 +237,10 @@ class APIClient:
     def post(
         self,
         endpoint: str,
-        data: dict[str, Any] | None = None,
-        params: dict[str, Any] | None = None,
+        data: SingleJson | None = None,
+        params: SingleJson | None = None,
         headers: dict[str, str] | None = None,
-        **kwargs: Any,
+        **kwargs: object,
     ) -> requests.Response:
         """Send a POST request to the SpyCloud API with retries.
 
@@ -257,10 +259,10 @@ class APIClient:
     def put(
         self,
         endpoint: str,
-        data: dict[str, Any] | None = None,
-        params: dict[str, Any] | None = None,
+        data: SingleJson | None = None,
+        params: SingleJson | None = None,
         headers: dict[str, str] | None = None,
-        **kwargs: Any,
+        **kwargs: object,
     ) -> requests.Response:
         """Send a PUT request to the SpyCloud API with retries.
 
@@ -279,9 +281,9 @@ class APIClient:
     def delete(
         self,
         endpoint: str,
-        params: dict[str, Any] | None = None,
+        params: SingleJson | None = None,
         headers: dict[str, str] | None = None,
-        **kwargs: Any,
+        **kwargs: object,
     ) -> requests.Response:
         """Send a DELETE request to the SpyCloud API with retries.
 
@@ -299,10 +301,10 @@ class APIClient:
     def patch(
         self,
         endpoint: str,
-        data: dict[str, Any] | None = None,
-        params: dict[str, Any] | None = None,
+        data: SingleJson | None = None,
+        params: SingleJson | None = None,
         headers: dict[str, str] | None = None,
-        **kwargs: Any,
+        **kwargs: object,
     ) -> requests.Response:
         """Send a PATCH request to the SpyCloud API with retries.
 
@@ -354,7 +356,12 @@ class APIClient:
     def __enter__(self) -> APIClient:
         return self
 
-    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
+    ) -> None:
         self.close()
 
     def _log_spycloud_headers(self, response: requests.Response) -> None:
@@ -480,7 +487,7 @@ class BreachCatalogClient(BaseClient):
         params = self._build_date_params(since=since, until=until)
         return self._paginate_results(ENDPOINT_BREACH_CATALOG, params)
 
-    def catalog_by_id(self, source_id: Any) -> SingleJson | None:
+    def catalog_by_id(self, source_id: int | str) -> SingleJson | None:
         """Fetch a single breach catalog entry by its source_id.
 
         Used for incremental, source_id-scoped enrichment (integration guide
@@ -610,10 +617,15 @@ class SpyCloudSDK:
     def __enter__(self) -> SpyCloudSDK:
         return self
 
-    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
+    ) -> None:
         self.close()
 
-    def __getattr__(self, name: str) -> Any:
+    def __getattr__(self, name: str) -> object:
         for client in self._clients.values():
             if hasattr(client, name):
                 return getattr(client, name)

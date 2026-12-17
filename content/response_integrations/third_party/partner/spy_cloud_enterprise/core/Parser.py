@@ -328,7 +328,7 @@ def build_grouping_identifier_from_udm(udm_event: dict[str, Any]) -> str:
     return f"SpyCloud:{get_best_identifier_from_udm(udm_event).strip().lower()}"
 
 
-def _date_part(value: Any) -> str:
+def _date_part(value: object) -> str:
     """Return the ``YYYY-MM-DD`` part of a SpyCloud date or timestamp, or ``""``."""
     return str(value).strip()[:10] if value not in (None, "") else ""
 
@@ -407,8 +407,17 @@ def normalize_scalar(value: Any) -> Any:
 
 
 def normalize_event(event_dict: dict[str, Any]) -> dict[str, Any]:
-    # SecOps shows an empty "*_time" event field as 1970-01-01, so leave empty
-    # time fields off the event instead of sending them as "".
+    """Convert event values to SecOps-friendly scalars and drop empty time fields.
+
+    SecOps shows an empty "*_time" event field as 1970-01-01, so empty time
+    fields are left off the event instead of being sent as "".
+
+    Args:
+        event_dict: Flattened event fields.
+
+    Returns:
+        The event fields ready to attach to an alert.
+    """
     return {
         key: normalize_scalar(value)
         for key, value in event_dict.items()

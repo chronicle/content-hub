@@ -477,7 +477,7 @@ class SpyCloudManager:
             self.siemplify.LOGGER.error(f"Failed to persist breach catalog cache: {e}")
 
     @staticmethod
-    def _minimal_catalog_entry(entry: Any) -> SingleJson:
+    def _minimal_catalog_entry(entry: object) -> SingleJson:
         if not isinstance(entry, dict):
             return {}
         return {key: entry.get(key) for key in BREACH_CATALOG_CACHE_FIELDS if entry.get(key) not in (None, "", [], {})}
