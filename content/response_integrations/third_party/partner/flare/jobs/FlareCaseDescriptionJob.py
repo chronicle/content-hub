@@ -1,16 +1,8 @@
-"""Case description job via One Platform ListCases (Flare products).
+"""Scheduled job that refreshes open Flare case descriptions.
 
-Discovery (Chronicle / One Platform only — no legacy CaseSearchEverything):
-1. ListCases ``/cases`` with server-side filters:
-   - products → Flare (``anyContains(products.displayName,'Flare')`` / OData any)
-   - environment
-   - updateTime window
-   - open status when supported
-2. Load overview for those IDs only; skip closed (do not burn sync_limit)
-3. Safety checks: rule_generator / product fields still verified on overview
-
-Auth: uses the job's existing ``soar_job`` session via TIPCommon
-``get_soar_client`` — no SA JSON and no extra API key.
+Discovers recently updated Flare cases in the job environment, loads each case
+overview, skips closed cases, and writes ungrouped or grouped descriptions from
+the latest alert fields.
 """
 
 from __future__ import annotations
@@ -220,15 +212,12 @@ class FlareCaseDescriptionJob(CaseDescriptionSyncJob):
         return []
 
     def _list_cases_flare_one_platform(self) -> list[dict[str, Any]]:
-        """ListCases on One Platform with server-side Flare products filter.
-
-        Uses the job session only (no SA JSON / extra API key).
-        """
+        """List open Flare cases updated since the job watermark."""
         client = get_soar_client(self.soar_job)
         if not isinstance(client, OnePlatformSoarApi):
             self.logger.warn(
-                "SOAR client is not OnePlatformSoarApi; cannot use ListCases "
-                "products filter on this runtime."
+                "SOAR client does not support ListCases with a products filter "
+                "on this runtime."
             )
             return []
 

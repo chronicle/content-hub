@@ -1,10 +1,8 @@
 """
 Threat Findings Ingestion connector.
 
-Polls Flare findings → SOAR AlertInfo packages via return_package().
-When Auto Remediate is enabled, syncs closed SOAR Flare cases back to Flare
-via Chronicle One Platform ListCases/GetCase using the connector session
-(no Google service account / SA JSON / SecOps API key).
+Polls Flare findings and packages them as SOAR alerts. When Auto Remediate is
+enabled, closed SOAR Flare cases are synced back to Flare remediations.
 
 Supports one or more Flare Tenant IDs (comma-separated). Checkpoint and
 remediation state keys are scoped by connector identifier + tenant ID so

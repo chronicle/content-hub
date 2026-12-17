@@ -1,13 +1,10 @@
 """
 Auto-remediation sync: closed SOAR Flare cases → Flare remediate.
 
-Uses Chronicle One Platform SOAR APIs via the connector session only
-(no Google service account, no SecOps API key / AppKey from the user):
-  - ListCases ``GET /cases`` (closed + products=Flare + updateTime window)
-  - GetCase / caseAlerts / involvedEvents:formatted for UID extraction
-  - First run: record the current time and do not search older closed cases
-  - Later runs: fetch closed since last_successful_check_timestamp
-  - Flare remediate API uses a fixed batch size of 10
+When enabled on the connector, finds closed Flare cases updated since the last
+successful check, extracts Flare event UIDs, and calls Flare remediate in
+batches of 10. The first run only records a baseline and does not remediate
+older closes.
 """
 from __future__ import annotations
 
@@ -532,7 +529,7 @@ def _case_is_flare(case_obj: Any, vendor_name: str = VENDOR_NAME) -> bool:
 
 
 class SoarRemediator:
-    """Sync closed SOAR Flare cases → Flare remediate (no Google SA)."""
+    """Sync closed SOAR Flare cases back to Flare remediate."""
 
     def __init__(
         self,
@@ -579,11 +576,11 @@ class SoarRemediator:
         return max(0, ms - lookback_ms)
 
     # ------------------------------------------------------------------
-    # Chronicle One Platform helpers (connector session — no SA JSON)
+    # Case discovery helpers (ListCases / GetCase via connector session)
     # ------------------------------------------------------------------
 
     def _one_platform_client(self) -> Optional[OnePlatformSoarApi]:
-        """Return OnePlatformSoarApi using the connector/job session, or None."""
+        """Return the One Platform SOAR client for this connector, or None."""
         try:
             client = get_soar_client(self.siemplify)
         except Exception as exc:
@@ -593,9 +590,8 @@ class SoarRemediator:
             return client
         self._log(
             "warning",
-            "SOAR client is not OnePlatformSoarApi; auto-remediation requires "
-            "Chronicle One Platform (uses the connector session — no SA JSON "
-            "or SecOps API key).",
+            "SOAR client does not support ListCases/GetCase for auto-remediation "
+            "on this runtime.",
         )
         return None
 
