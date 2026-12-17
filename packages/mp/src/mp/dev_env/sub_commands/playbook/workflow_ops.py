@@ -57,6 +57,14 @@ class CloneArchiveConfig:
     replace: bool = False
 
 
+@dataclasses.dataclass(frozen=True, slots=True)
+class _FullInfoMergeContext:
+    zero_id: int | str
+    workflow_id: str
+    orig_workflow_id: str
+    step_id_map: dict[str, str]
+
+
 def remap_missing_built_block_links(steps: list[SingleJson], ctx: BlockLinkContext) -> None:
     """Remap unresolved local nested-block step references to matching installed server blocks.
 
@@ -98,24 +106,42 @@ def merge_workflow_full_info(
     old_id: Any = old_full.get("id")
     zero_id: int | str = 0 if isinstance(old_id, int) and not isinstance(old_id, bool) else "0"
     target_wf_id: str = str(old_full["identifier"])
+    target_orig_wf_id: str = str(
+        old_full.get("originalPlaybookIdentifier") or old_full.get("originalWorkflowIdentifier") or target_wf_id
+    )
 
     if "id" in old_full:
         merged["id"] = old_id
     merged["identifier"] = target_wf_id
-    merged["originalPlaybookIdentifier"] = old_full.get("originalPlaybookIdentifier") or target_wf_id
+    merged["originalPlaybookIdentifier"] = target_orig_wf_id
+    if "originalWorkflowIdentifier" in old_full or "originalWorkflowIdentifier" in merged:
+        merged["originalWorkflowIdentifier"] = target_orig_wf_id
     merged["name"] = old_full["name"]
     _apply_merged_category(merged, old_full, target_category)
     merged["isEnabled"] = True if force_enable else bool(old_full.get("isEnabled", False))
 
-    for step in merged.get("steps") or []:
+    ctx = _FullInfoMergeContext(
+        zero_id=zero_id,
+        workflow_id=target_wf_id,
+        orig_workflow_id=target_orig_wf_id,
+        step_id_map={},
+    )
+    merged_steps: list[Any] = merged.get("steps") or []
+    for step in merged_steps:
         if isinstance(step, dict):
-            _reset_full_info_step_db_ids(step, zero_id=zero_id, workflow_id=target_wf_id)
+            _reset_and_rekey_full_info_step(step, ctx)
+    if ctx.step_id_map:
+        _remap_full_info_step_links(merged_steps, step_id_map=ctx.step_id_map)
+        _remap_full_info_steps_relations(merged.get("stepsRelations") or [], step_id_map=ctx.step_id_map)
 
     trigger: Any = merged.get("trigger")
     if isinstance(trigger, dict):
         trigger["id"] = zero_id
+        if "identifier" in trigger:
+            trigger["identifier"] = str(uuid.uuid4())
 
-    _reset_full_info_overview_templates(merged, zero_id=zero_id, workflow_id=target_wf_id)
+    _reset_full_info_permissions(merged, ctx)
+    _reset_full_info_overview_templates(merged, ctx)
 
     return merged
 
@@ -213,20 +239,28 @@ def assemble_cloned_archive(
     return buf.getvalue(), duplicated_block_names
 
 
-def rekey_built_workflow_definition(doc: SingleJson, *, new_id: str, new_name: str) -> None:
+def rekey_built_workflow_definition(
+    doc: SingleJson,
+    *,
+    new_id: str,
+    new_name: str,
+    preserve_enable: bool = False,
+) -> None:
     """Assign fresh UUIDs to a built workflow, its steps, triggers, and internal parent links.
 
     Args:
         doc: Built workflow JSON document to re-key in place.
         new_id: New workflow UUID identifier.
         new_name: New workflow display name.
+        preserve_enable: When True, keep the existing ``IsEnable`` flag instead of disabling.
 
     """
     defn: SingleJson = doc["Definition"]
     defn["Identifier"] = new_id
     defn["OriginalWorkflowIdentifier"] = new_id
     defn["Name"] = new_name
-    defn["IsEnable"] = False
+    if not preserve_enable:
+        defn["IsEnable"] = False
 
     step_id_map: dict[str, str] = {}
     steps: list[SingleJson] = defn.get("Steps") or []
@@ -307,32 +341,114 @@ def _apply_merged_category(merged: SingleJson, old_full: SingleJson, target_cate
         merged["categoryName"] = old_full["categoryName"]
 
 
-def _reset_full_info_step_db_ids(step: SingleJson, *, zero_id: int | str, workflow_id: str) -> None:
+def _reset_and_rekey_full_info_step(step: SingleJson, ctx: _FullInfoMergeContext) -> None:
     if "id" in step:
-        step["id"] = zero_id
-    step["parentWorkflowIdentifier"] = workflow_id
+        step["id"] = ctx.zero_id
+    step["workflowIdentifier"] = ctx.workflow_id
+    if "parentWorkflowIdentifier" in step:
+        step["parentWorkflowIdentifier"] = ctx.workflow_id
+
+    old_sid: str = str(step.get("identifier") or "")
+    new_sid: str = ""
+    if old_sid:
+        new_sid = str(uuid.uuid4())
+        ctx.step_id_map[old_sid] = new_sid
+        step["identifier"] = new_sid
+        if "originalStepIdentifier" in step:
+            step["originalStepIdentifier"] = new_sid
+
+    debug_data: Any = step.get("debugData")
+    if isinstance(debug_data, dict):
+        _reset_full_info_step_debug_data(debug_data, ctx, new_sid)
+    _reset_full_info_step_params(step.get("parameters") or [], ctx, new_sid)
+
     for parallel in step.get("parallelActions") or []:
         if isinstance(parallel, dict):
-            _reset_full_info_step_db_ids(parallel, zero_id=zero_id, workflow_id=workflow_id)
+            _reset_and_rekey_full_info_step(parallel, ctx)
 
 
-def _reset_full_info_overview_templates(merged: SingleJson, *, zero_id: int | str, workflow_id: str) -> None:
+def _reset_full_info_step_debug_data(debug_data: SingleJson, ctx: _FullInfoMergeContext, new_sid: str) -> None:
+    if "id" in debug_data:
+        debug_data["id"] = ctx.zero_id
+    if "originalWorkflowIdentifier" in debug_data:
+        debug_data["originalWorkflowIdentifier"] = ctx.orig_workflow_id
+    if new_sid and "originalStepIdentifier" in debug_data:
+        debug_data["originalStepIdentifier"] = new_sid
+
+
+def _reset_full_info_step_params(params: list[Any], ctx: _FullInfoMergeContext, new_sid: str) -> None:
+    for param in params:
+        if not isinstance(param, dict):
+            continue
+        if "id" in param:
+            param["id"] = ctx.zero_id
+        if "parentWorkflowIdentifier" in param:
+            param["parentWorkflowIdentifier"] = ctx.workflow_id
+        if new_sid and "parentStepIdentifier" in param:
+            param["parentStepIdentifier"] = new_sid
+
+
+def _remap_full_info_step_links(steps: list[Any], *, step_id_map: dict[str, str]) -> None:
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        for key in ("parentStepContainerId", "startLoopStepIdentifier"):
+            raw_val: Any = step.get(key)
+            if isinstance(raw_val, str) and raw_val in step_id_map:
+                step[key] = step_id_map[raw_val]
+        for param in step.get("parameters") or []:
+            if isinstance(param, dict) and param.get("name") == "EndLoopStepIdentifier":
+                end_id: str = str(param.get("value") or "")
+                if end_id in step_id_map:
+                    param["value"] = step_id_map[end_id]
+                    if "defaultValue" in param:
+                        param["defaultValue"] = step_id_map[end_id]
+        parallel: list[Any] = step.get("parallelActions") or []
+        if parallel:
+            _remap_full_info_step_links(parallel, step_id_map=step_id_map)
+
+
+def _remap_full_info_steps_relations(relations: list[Any], *, step_id_map: dict[str, str]) -> None:
+    for rel in relations:
+        if not isinstance(rel, dict):
+            continue
+        for key in ("fromStep", "toStep"):
+            raw_val: Any = rel.get(key)
+            if isinstance(raw_val, str) and raw_val in step_id_map:
+                rel[key] = step_id_map[raw_val]
+
+
+def _reset_full_info_permissions(merged: SingleJson, ctx: _FullInfoMergeContext) -> None:
+    for perm in merged.get("permissions") or []:
+        if not isinstance(perm, dict):
+            continue
+        if "id" in perm:
+            perm["id"] = ctx.zero_id
+        if "workflowOriginalIdentifier" in perm:
+            perm["workflowOriginalIdentifier"] = ctx.orig_workflow_id
+
+
+def _reset_full_info_overview_templates(merged: SingleJson, ctx: _FullInfoMergeContext) -> None:
     for overview in merged.get("overviewTemplates") or []:
         if not isinstance(overview, dict):
             continue
         new_ov_id: str = str(uuid.uuid4())
         if "id" in overview:
-            overview["id"] = zero_id
+            overview["id"] = ctx.zero_id
         overview["identifier"] = new_ov_id
-        overview["playbookIdentifier"] = workflow_id
+        overview["playbookIdentifier"] = ctx.workflow_id
         for widget in overview.get("widgets") or []:
             if not isinstance(widget, dict):
                 continue
             meta: SingleJson = widget["metadata"] if isinstance(widget.get("metadata"), dict) else widget
             if "id" in meta:
-                meta["id"] = zero_id
+                meta["id"] = ctx.zero_id
             meta["identifier"] = str(uuid.uuid4())
             meta["templateIdentifier"] = new_ov_id
+            for key in ("stepIdentifier", "blockStepIdentifier"):
+                raw_val: Any = meta.get(key)
+                if isinstance(raw_val, str) and raw_val in ctx.step_id_map:
+                    meta[key] = ctx.step_id_map[raw_val]
 
 
 def _remap_single_full_info_step_params(step: SingleJson, block_remap: dict[str, str]) -> None:

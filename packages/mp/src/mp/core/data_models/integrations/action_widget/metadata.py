@@ -224,10 +224,24 @@ class ActionWidgetMetadata(ComponentMetadata[BuiltActionWidgetMetadata, NonBuilt
         return non_built
 
 
+_WIDGET_ENUM_ALIASES: dict[str, str] = {
+    "one_third_width": "third_width",
+    "two_third_width": "two_thirds_width",
+    "json_results": "json_result",
+    "entities_highlight": "entities_highlights",
+    "siem_alerts": "composite_alert",
+}
+
+
 def _parse_widget_enum(raw: int | str | None, enum_cls: type[_WidgetEnumT], default: _WidgetEnumT) -> _WidgetEnumT:
     if raw is None:
         return default
-    candidates: tuple[int | str, ...] = (raw, to_snake_case(raw.strip())) if isinstance(raw, str) else (raw,)
+    if isinstance(raw, str):
+        snake: str = to_snake_case(raw.strip())
+        alias: str = _WIDGET_ENUM_ALIASES.get(snake, snake)
+        candidates: tuple[int | str, ...] = (raw, snake, alias)
+    else:
+        candidates = (raw,)
     for candidate in candidates:
         try:
             parsed: _WidgetEnumT | None = enum_cls.parse_optional(candidate)

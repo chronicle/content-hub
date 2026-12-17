@@ -14,16 +14,13 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
 from unittest import mock
 
+import pytest
 import requests
 
 from mp.dev_env import api as legacy_api
 from mp.dev_env import chronicle_api
-
-if TYPE_CHECKING:
-    import pytest
 
 
 def _mock_response(json_body: object = None, content: bytes = b"") -> mock.MagicMock:
@@ -150,3 +147,34 @@ def test_chronicle_resolve_integration_prefers_prod_and_falls_back_to_staging(mo
     assert client._resolve_integration_name("OnlyStaged") == (  # ruff:ignore[private-member-access]
         "projects/p/locations/us/instances/i/integrations/OnlyStaged__uuid"
     )
+
+
+def test_delete_playbooks_raises_on_http_200_per_item_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    legacy_client = legacy_api.BackendAPI(api_root="https://soar.example.com", api_key="test-key")
+    with (
+        mock.patch.object(
+            legacy_client.session,
+            "request",
+            return_value=_mock_response(
+                json_body=[{"identifier": "blk-1", "status": 2, "failed": True, "errorMessage": "Block is attached"}]
+            ),
+        ),
+        pytest.raises(RuntimeError, match=r"blk-1.*Block is attached"),
+    ):
+        legacy_client.delete_playbooks(["blk-1"])
+
+    real_session = requests.Session()
+    monkeypatch.setattr("google.auth.default", lambda scopes=None: (mock.MagicMock(), "p"))
+    monkeypatch.setattr(chronicle_api, "AuthorizedSession", lambda _creds: real_session)
+    client_1p = chronicle_api.ChronicleClient("p", "us", "i")
+    with (
+        mock.patch.object(
+            real_session,
+            "request",
+            return_value=_mock_response(
+                json_body={"results": [{"identifier": "blk-2", "status": "ATTACHED", "failed": False}]}
+            ),
+        ),
+        pytest.raises(RuntimeError, match=r"blk-2.*ATTACHED"),
+    ):
+        client_1p.delete_playbooks(["blk-2"])

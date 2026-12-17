@@ -259,7 +259,41 @@ def test_duplicate_playbook_replace_updates_existing_staging_playbook_and_block_
     assert by_id["blk-stg-orig"]["description"] == "Updated block v2"
     assert by_id["pb-stg-orig"]["isEnabled"] is True
     assert by_id["pb-stg-orig"]["steps"][0]["parameters"][0]["value"] == "blk-stg-orig"
-    api.delete_playbooks.assert_called_once_with(["blk-stg-tmp", "pb-stg-tmp"])
+    assert api.delete_playbooks.call_args_list == [mock.call(["pb-stg-tmp"]), mock.call(["blk-stg-tmp"])]
+
+
+def test_duplicate_playbook_replace_with_copy_of_name_does_not_overwrite_source() -> None:
+    pb_doc = _make_sample_built_playbook_dict(wf_id="pb-src", name="Dev Triage")
+    blob_b64: str = _zip_docs_b64([("Dev Triage.json", pb_doc)])
+
+    before_cards: list[SingleJson] = [
+        {"name": "Dev Triage", "identifier": "pb-src", "categoryName": "Dev", "playbookType": 0},
+        {"name": "Copy of Dev Triage", "identifier": "pb-copy-orig", "categoryName": "Dev", "playbookType": 0},
+    ]
+    after_cards: list[SingleJson] = [
+        *before_cards,
+        {"name": "IMPORT 1 - Copy of Dev Triage", "identifier": "pb-copy-tmp", "playbookType": 0},
+    ]
+    full_infos: dict[str, SingleJson] = {
+        "pb-copy-orig": {"id": 12, "identifier": "pb-copy-orig", "name": "Copy of Dev Triage", "steps": []},
+        "pb-copy-tmp": {"id": 22, "identifier": "pb-copy-tmp", "name": "IMPORT 1 - Copy of Dev Triage", "steps": []},
+    }
+    saved_defs: list[SingleJson] = []
+    api: mock.MagicMock = mock.MagicMock()
+    api.list_playbooks.side_effect = [before_cards, after_cards]
+    api.list_playbook_categories.return_value = [{"id": 1, "name": "Dev"}]
+    api.download_playbook.return_value = {"blob": blob_b64}
+    api.upload_playbook.return_value = {}
+    api.get_playbook_full_info.side_effect = lambda wf_id: full_infos[wf_id]
+    api.save_playbook_definition.side_effect = lambda d: saved_defs.append(d) or d
+
+    opts = duplicate_ops.PlaybookDuplicateOptions(playbook="Dev Triage", replace=True)
+    res: SingleJson = duplicate_ops.duplicate_playbook_on_soar(api, opts)
+    assert res["playbook_name"] == "Copy of Dev Triage"
+    assert res["playbook_identifiers"] == ["pb-copy-orig"]
+    assert res["replaced"] is True
+    assert [d["identifier"] for d in saved_defs] == ["pb-copy-orig"]
+    api.delete_playbooks.assert_called_once_with(["pb-copy-tmp"])
 
 
 def test_duplicate_playbook_replace_blocks_self_replacement() -> None:

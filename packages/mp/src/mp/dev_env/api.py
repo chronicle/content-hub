@@ -24,7 +24,7 @@ import requests
 import typer
 import urllib3
 
-from mp.dev_env.interfaces import DevEnvClient
+from mp.dev_env.interfaces import DevEnvClient, raise_for_failed_delete_response
 
 logger: logging.Logger = logging.getLogger(__name__)
 
@@ -477,6 +477,7 @@ class BackendAPI(DevEnvClient):  # ruff:ignore[too-many-public-methods]
         url: str = f"{self.api_root}/api/external/v1/playbooks/DeleteWorkflows?format=camel"
         resp = self.session.post(url, json={"identifiers": identifiers}, timeout=DEFAULT_TIMEOUT)
         resp.raise_for_status()
+        raise_for_failed_delete_response(resp)
 
     def list_views(self) -> list[dict[str, Any]]:
         """Get all installed view templates (cards) from the SOAR platform.
