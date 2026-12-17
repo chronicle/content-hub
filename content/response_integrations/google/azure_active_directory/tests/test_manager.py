@@ -826,31 +826,6 @@ def test_get_user_groups_membership_paginates_with_headers_and_stops_at_limit(
     assert page_2.json.call_count == 1
 
 
-def test_get_group_id_uses_odata_filter_and_escapes_quotes(
-    azure_ad_manager: AzureADManager,
-) -> None:
-    """Checks get_group_id filters v1.0/groups server-side instead of fetching the full directory."""
-    group_name = "IT O'Malley's Team"
-    mock_response = MagicMock()
-    mock_response.status_code = 200
-    mock_response.json.return_value = {
-        "value": [{"id": GROUP_ID, "displayName": group_name}]
-    }
-    azure_ad_manager.session.request.return_value = mock_response
-
-    found_id = azure_ad_manager.get_group_id(group_name)
-
-    assert found_id == GROUP_ID
-    azure_ad_manager.session.request.assert_called_once()
-    call_args, call_kwargs = azure_ad_manager.session.request.call_args
-    assert call_args == ("GET", urljoin(CUSTOM_API_ROOT, "v1.0/groups"))
-    assert call_kwargs["params"] == {
-        "$filter": "displayName eq 'IT O''Malley''s Team'",
-        "$select": "id,displayName",
-    }
-    assert "timeout" not in call_kwargs
-
-
 def test_get_user_groups_membership_clamps_top_to_max_page_size(
     azure_ad_manager: AzureADManager,
 ) -> None:
@@ -879,16 +854,6 @@ def test_get_user_groups_membership_non_positive_limit_makes_no_request(
         )
         == []
     )
-    azure_ad_manager.session.request.assert_not_called()
-
-
-@pytest.mark.parametrize("group_name", [None, ""])
-def test_get_group_id_empty_name_returns_none_without_request(
-    azure_ad_manager: AzureADManager,
-    group_name: str | None,
-) -> None:
-    """Verify empty or None group_name returns None without making an HTTP call."""
-    assert azure_ad_manager.get_group_id(group_name) is None
     azure_ad_manager.session.request.assert_not_called()
 
 
@@ -1119,19 +1084,3 @@ def test_directory_listing_methods_are_not_capped_by_max_pagination_pages(
     assert len(results) == total_pages
     assert azure_ad_manager.session.request.call_count == total_pages
     assert "timeout" not in azure_ad_manager.session.request.call_args.kwargs
-
-
-def test_directory_listing_still_detects_repeated_next_link(
-    azure_ad_manager: AzureADManager,
-) -> None:
-    """Verify unbounded pagination still fails on a repeated @odata.nextLink."""
-    page_1 = _make_next_link_page(1, has_next=True)
-    page_2 = _make_next_link_page(1, has_next=True)
-    azure_ad_manager.session.request.side_effect = [page_1, page_2]
-
-    with pytest.raises(AzureADPaginationError, match="repeated @odata.nextLink"):
-        azure_ad_manager.get_list_of_groups(
-            filter_value=None, filter_logic="Equal", order_by="ASC"
-        )
-
-    assert azure_ad_manager.session.request.call_count == 2

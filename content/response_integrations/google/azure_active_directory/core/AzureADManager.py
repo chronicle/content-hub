@@ -211,9 +211,7 @@ class AzureADManager:
                 raise AzureADError(f"{error_msg}: {error} - {response.content}")
 
             if handle_404 and response.status_code == NOT_FOUND_ERROR_CODE:
-                raise AzureADNotFoundError(
-                    f"{error_msg}: {error} - {response.json().get('error', 'No error message.')}"
-                )
+                raise AzureADNotFoundError
             if check_message:
                 message = response.json().get("error", {}).get("message", "")
                 expected_error_message = (
@@ -338,7 +336,7 @@ class AzureADManager:
         }
 
         url = self._get_full_url("groups")
-        response = self.session.get(url, params=params, **self._timeout_kwargs())
+        response = self.session.get(url, params=params)
         self.validate_response(
             response, f"Unable to find group by name {group_name}"
         )
@@ -355,9 +353,7 @@ class AzureADManager:
         """
         payload = {"accountEnabled": "true"}
         response = self.session.patch(
-            self._get_full_url("user", user=user_principal_name),
-            json=payload,
-            **self._timeout_kwargs(),
+            self._get_full_url("user", user=user_principal_name), json=payload
         )
         self.validate_response(
             response,
@@ -373,9 +369,7 @@ class AzureADManager:
         """
         payload = {"accountEnabled": "false"}
         response = self.session.patch(
-            self._get_full_url("user", user=user_principal_name),
-            json=payload,
-            **self._timeout_kwargs(),
+            self._get_full_url("user", user=user_principal_name), json=payload
         )
         self.validate_response(
             response,
@@ -400,7 +394,7 @@ class AzureADManager:
             params["$select"] = fields_to_return
 
         url = self._get_full_url("user", user=user_principal_name)
-        response = self.session.get(url, params=params, **self._timeout_kwargs())
+        response = self.session.get(url, params=params)
         self.validate_response(
             response,
             f"Unable to enrich the user: {user_principal_name} in Azure Active Directory.",
@@ -419,7 +413,7 @@ class AzureADManager:
         sanitized_upn = sanitize_odata_filter_value(user_principal_name)
         params = {"$filter": f"userPrincipalName eq '{sanitized_upn}'"}
         url = self._get_full_url("user_registration_details")
-        response = self.session.get(url, params=params, **self._timeout_kwargs())
+        response = self.session.get(url, params=params)
 
         try:
             self.validate_response(
@@ -446,8 +440,7 @@ class AzureADManager:
         sanitized_hostname = sanitize_odata_filter_value(hostname)
         response = self.session.get(
             self._get_full_url("devices"),
-            params=DEVICES_FILTER.format(sanitized_hostname),
-            **self._timeout_kwargs(),
+            params=DEVICES_FILTER.format(sanitized_hostname)
         )
         self.validate_response(
             response,
@@ -472,7 +465,6 @@ class AzureADManager:
         response = self.session.patch(
             self._get_full_url("user", user=user_principal_name),
             json=FORCE_PASSWORD_UPDATE,
-            **self._timeout_kwargs(),
         )
         self.validate_response(
             response,
@@ -494,9 +486,7 @@ class AzureADManager:
         }
 
         response = self.session.patch(
-            self._get_full_url("user", user=user_principal_name),
-            json=payload,
-            **self._timeout_kwargs(),
+            self._get_full_url("user", user=user_principal_name), json=payload
         )
         self.validate_response(
             response,
@@ -516,7 +506,6 @@ class AzureADManager:
         response = self.session.get(
             self._get_full_url("user_member_of", user=user_principal_name),
             params=params,
-            **self._timeout_kwargs(),
         )
         self.validate_response(
             response,
@@ -532,8 +521,7 @@ class AzureADManager:
         :return: {string} user's ID in AZureAD
         """
         response = self.session.get(
-            self._get_full_url("user", user=user_principal_name),
-            **self._timeout_kwargs(),
+            self._get_full_url("user", user=user_principal_name)
         )
         self.validate_response(
             response, f"Unable to get the ID of the user {user_principal_name}."
@@ -561,7 +549,7 @@ class AzureADManager:
         )
 
         params = {"$filter": filter_string}
-        response = self.session.get(url, params=params, **self._timeout_kwargs())
+        response = self.session.get(url, params=params)
         self.validate_response(response)
 
         users = response.json().get("value")
@@ -583,7 +571,7 @@ class AzureADManager:
         :param user_id: {str} Id of the user
         """
         url = self._get_full_url("revoke_user_session", user_id=user_id)
-        response = self.session.post(url, **self._timeout_kwargs())
+        response = self.session.post(url)
         self.validate_response(response)
 
         return response.json()
@@ -599,9 +587,7 @@ class AzureADManager:
             "@odata.id": directory_object.format(self.get_user_id(user_principal_name))
         }
         response = self.session.post(
-            self._get_full_url("group_users", group_id=group_id),
-            json=payload,
-            **self._timeout_kwargs(),
+            self._get_full_url("group_users", group_id=group_id), json=payload
         )
         self.validate_response(
             response,
@@ -618,7 +604,7 @@ class AzureADManager:
         request_url = self._get_full_url(
             "remove_user_from_group", group_id=group_id, user_id=user_id
         )
-        response = self.session.delete(request_url, **self._timeout_kwargs())
+        response = self.session.delete(request_url)
         self.validate_response(
             response,
             "Unable to remove user from the group.",
@@ -626,25 +612,16 @@ class AzureADManager:
             handle_404=True,
         )
 
-    def get_group_id(self, group_name: str | None) -> str | None:
+    def get_group_id(self, group_name):
         """
         Function that gets group's ID based on the group name
         :param group_name: {string} Group's name
         :return: {string} group's ID in AZureAD
         """
-        if not group_name:
-            return None
-
-        sanitized_group_name = sanitize_odata_filter_value(group_name)
-        params = {
-            "$filter": f"displayName eq '{sanitized_group_name}'",
-            "$select": "id,displayName",
-        }
         request_url = self._get_full_url("groups")
         groups = self._paginate_results(
             url=request_url,
             parser_method="build_siemplify_group_list",
-            params=params,
             err_msg="Unable to get list of groups from Azure Active Directory, "
                     "please check the connection.",
         )
@@ -701,7 +678,7 @@ class AzureADManager:
         else:
             params["$top"] = DEFAULT_PAGE_SIZE
 
-        return self._paginate_results(
+        return self._paginate_user_groups_membership(
             url=url,
             parser_method="build_user_groups_membership_list",
             params=params,
@@ -716,7 +693,6 @@ class AzureADManager:
             filter_key=query.filter_key,
             max_pages=MAX_PAGINATION_PAGES,
             execution_deadline_unix_time_ms=execution_deadline_unix_time_ms,
-            handle_404=True,
             only_security_enabled_groups=query.only_security_enabled_groups,
         )
 
@@ -756,7 +732,7 @@ class AzureADManager:
         else:
             url = base_url
 
-        response = self.session.get(url, params=params, **self._timeout_kwargs())
+        response = self.session.get(url, params=params)
 
         if response.status_code == NOT_FOUND_ERROR_CODE:
             raise AzureADNotFoundError(
@@ -815,7 +791,27 @@ class AzureADManager:
         else:
             _LOGGER.warning(message)
 
-    def _paginate_results(
+    def _validate_user_groups_membership_response(
+        self, response: requests.Response, err_msg: str
+    ) -> None:
+        """Validate a transitiveMemberOf response, describing HTTP 404 errors.
+
+        Args:
+            response: Raw Graph API response.
+            err_msg: Message prefix used when the response is an error.
+
+        Raises:
+            AzureADNotFoundError: If Graph returned a JSON HTTP 404 response.
+            AzureADError: For any other error response.
+        """
+        try:
+            self.validate_response(response, err_msg, handle_404=True)
+        except AzureADNotFoundError as error:
+            raise AzureADNotFoundError(
+                f"{err_msg}: {response.json().get('error', 'No error message.')}"
+            ) from error
+
+    def _paginate_user_groups_membership(
         self,
         url,
         parser_method,
@@ -830,11 +826,13 @@ class AzureADManager:
         filter_key=None,
         max_pages: int | None = None,
         execution_deadline_unix_time_ms: int | None = None,
-        handle_404: bool = False,
         **parser_kwargs: object,
     ):
         """
-        Paginate the results of a job
+        Paginate a user's transitive group memberships with bounded paging.
+
+        Used only by ``get_user_groups_membership``; other listing methods keep
+        using ``_paginate_results``.
         :param method: {str} The method of the request (GET, POST, PUT, DELETE, PATCH)
         :param url: {str} The url to send request to
         :param parser_method: {str} The name of parser method to build the result
@@ -849,7 +847,6 @@ class AzureADManager:
         :param max_pages: {int} Maximum number of pages to fetch before raising
             AzureADPaginationError. None (default) means no page limit.
         :param execution_deadline_unix_time_ms: {int} Optional Unix ms deadline to stop pagination.
-        :param handle_404: {bool} Raise AzureADNotFoundError on HTTP 404 responses.
         :return: {list} List of results
         """
         method = method or "GET"
@@ -866,7 +863,7 @@ class AzureADManager:
             request_kwargs["headers"] = headers
 
         response = self.session.request(method, url, **request_kwargs)
-        self.validate_response(response, err_msg, handle_404=handle_404)
+        self._validate_user_groups_membership_response(response, err_msg)
         response_json: SingleJson = response.json()
         results = getattr(self.parser, parser_method)(
             raw_data=response_json,
@@ -919,7 +916,7 @@ class AzureADManager:
                 next_kwargs["headers"] = headers
 
             response = self.session.request(method, next_link, **next_kwargs)
-            self.validate_response(response, err_msg, handle_404=handle_404)
+            self._validate_user_groups_membership_response(response, err_msg)
             response_json: SingleJson = response.json()
             results.extend(
                 getattr(self.parser, parser_method)(
@@ -928,6 +925,67 @@ class AzureADManager:
                     filter_logic=filter_logic,
                     filter_key=filter_key,
                     **parser_kwargs,
+                )
+            )
+        return results[:limit] if limit else results
+
+    def _paginate_results(
+        self,
+        url,
+        parser_method,
+        method=None,
+        params=None,
+        body=None,
+        limit=None,
+        err_msg=None,
+        filter_value=None,
+        filter_logic=None,
+        filter_key=None,
+    ):
+        """
+        Paginate the results of a job
+        :param method: {str} The method of the request (GET, POST, PUT, DELETE, PATCH)
+        :param url: {str} The url to send request to
+        :param parser_method: {str} The name of parser method to build the result
+        :param params: {dict} The params of the request
+        :param body: {dict} The json payload of the request
+        :param limit: {int} The limit of the results to fetch
+        :param err_msg: {str} The message to display on error
+        :param filter_value: {string} What value should be used in the filter
+        :param filter_logic: {string} What filter logic should be applied.
+        :param filter_key: {string} What filter key should be applied.
+        :return: {list} List of results
+        """
+        method = method or "GET"
+        err_msg = err_msg or "Unable to get results"
+        params = params or {}
+
+        response = self.session.request(method, url, params=params, json=body)
+
+        self.validate_response(response, err_msg)
+        results = getattr(self.parser, parser_method)(
+            raw_data=response.json(),
+            filter_value=filter_value,
+            filter_logic=filter_logic,
+            filter_key=filter_key,
+        )
+        while True:
+            if limit and len(results) >= limit:
+                break
+
+            if not self.parser.get_page_next_link(response.json()):
+                break
+
+            response = self.session.request(
+                method, self.parser.get_page_next_link(response.json())
+            )
+            self.validate_response(response, err_msg)
+            results.extend(
+                getattr(self.parser, parser_method)(
+                    raw_data=response.json(),
+                    filter_value=filter_value,
+                    filter_logic=filter_logic,
+                    filter_key=filter_key,
                 )
             )
         return results[:limit] if limit else results
