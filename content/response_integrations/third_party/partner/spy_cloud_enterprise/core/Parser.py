@@ -10,6 +10,13 @@ from soar_sdk.SiemplifyConnectorsDataModel import AlertInfo
 VENDOR = "SpyCloud"
 PRODUCT = "SpyCloud Enterprise"
 
+# Readable name for the pull that collected a record, used for case tags.
+COLLECTION_LABELS = {
+    "watchlist": "Published",
+    "watchlist_modification": "Modified",
+    "compass": "Compass",
+}
+
 
 def first_present(record: dict[str, Any], keys: list[str]) -> Any | None:
     for key in keys:
@@ -404,6 +411,7 @@ def flatten_udm_event_for_alert(udm_event: dict[str, Any]) -> dict[str, Any]:
     additional = get_udm_additional(udm_event)
 
     principal_user = principal.get("user") if isinstance(principal.get("user"), dict) else {}
+    collection_source = extensions.get("spycloud_collection_source") or additional.get("spycloud_collection_source")
 
     flattened = {
         "udm_event_type": metadata.get("event_type"),
@@ -504,9 +512,8 @@ def flatten_udm_event_for_alert(udm_event: dict[str, Any]) -> dict[str, Any]:
         "spycloud_malware_family": extensions.get("malware_family"),
         "spycloud_confidence": extensions.get("confidence"),
         "spycloud_tlp": extensions.get("tlp"),
-        "spycloud_collection_source": (
-            extensions.get("spycloud_collection_source") or additional.get("spycloud_collection_source")
-        ),
+        "spycloud_collection_source": collection_source,
+        "spycloud_collection_label": COLLECTION_LABELS.get(collection_source or "", ""),
         "spycloud_merged_record_count": (
             extensions.get("_merged_record_count") or additional.get("_merged_record_count")
         ),

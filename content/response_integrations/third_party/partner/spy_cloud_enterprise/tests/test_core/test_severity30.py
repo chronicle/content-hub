@@ -110,3 +110,19 @@ class TestAlertDescription:
         alert = Parser.build_alert_from_udm_event(udm_event)
 
         assert alert.description == "Malware Infection (severity 25) for m-1."
+
+
+class TestCollectionLabel:
+    """Each event carries a readable label for the pull that collected it."""
+
+    def test_known_sources_get_a_label(self) -> None:
+        expected = {"watchlist": "Published", "watchlist_modification": "Modified", "compass": "Compass"}
+        for source, label in expected.items():
+            udm_event = {"metadata": {}, "extensions": {"spycloud_collection_source": source}}
+
+            assert Parser.flatten_udm_event_for_alert(udm_event)["spycloud_collection_label"] == label
+
+    def test_unknown_source_gets_no_label(self) -> None:
+        udm_event = {"metadata": {}, "extensions": {}}
+
+        assert Parser.flatten_udm_event_for_alert(udm_event)["spycloud_collection_label"] == ""
