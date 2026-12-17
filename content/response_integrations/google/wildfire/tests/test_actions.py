@@ -977,3 +977,11 @@ def test_ping_action_init_failure(mocker: Any) -> None:
         False,
         EXECUTION_STATE_FAILED,
     )
+
+
+def test_get_report_select_fields_keeps_null_parent() -> None:
+    report = {"task_info": None, "file_info": {"sha256": "abc"}}
+
+    selected = GetReport._select_fields(report, {"task_info": {"report": None}})
+
+    assert selected == {"task_info": None}

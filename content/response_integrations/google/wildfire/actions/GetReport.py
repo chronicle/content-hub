@@ -74,6 +74,8 @@ def _select_fields(data: Any, fields_tree: dict[str, Any]) -> Any:
             continue
         if fields_tree[key] is None:
             selected[key] = value
+        elif value is None:
+            selected[key] = None
         elif isinstance(value, (dict, list)):
             selected[key] = _select_fields(value, fields_tree[key])
     return selected
@@ -268,7 +270,9 @@ def main() -> None:
     fields_to_return = extract_action_param(
         siemplify,
         param_name="Fields To Return",
+        input_type=str,
         is_mandatory=False,
+        default_value="",
         print_value=True,
     )
     fields_tree = _build_fields_tree(fields_to_return)
