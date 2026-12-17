@@ -366,8 +366,8 @@ def _collect_alerts(
 
     if not raw_records:
         siemplify.LOGGER.info("No SpyCloud records returned for the requested time window")
-        # Nothing to deliver, but an empty mature window (publish-date or
-        # modification-date) and the Compass daily gate are still valid progress.
+        # Nothing to deliver, but empty mature windows (publish date, modification
+        # date, Compass) are still valid progress.
         return manager, [], checkpoint_until
 
     udm_events = _convert_records(siemplify, manager, raw_records, include_secrets)
@@ -437,7 +437,7 @@ def main(is_test_run: bool) -> None:
         _commit_progress(siemplify, manager, checkpoint_until, is_test_run)
     except Exception as e:
         siemplify.LOGGER.error(
-            "Alerts were delivered but committing progress failed; the publish-date and modification "
+            "Alerts were delivered but committing progress failed; the publish-date, modification and Compass "
             f"checkpoints stay put and this window replays next cycle. Error: {e}"
         )
 

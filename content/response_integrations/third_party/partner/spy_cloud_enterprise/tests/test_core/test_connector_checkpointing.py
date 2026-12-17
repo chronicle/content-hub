@@ -3,9 +3,9 @@
 1. A publish-date window ending at ``now`` returns 0 for records SpyCloud has
    published but not yet indexed, and the checkpoint then advances past them, so
    they can never be fetched again. The window must trail ``now``.
-2. Both Watchlist pulls (publish date and modification date) checkpoint only as
-   far as they fetched, and the modification checkpoint is saved only after the
-   records are delivered.
+2. Every pull (Watchlist by publish date, Watchlist by modification date, and
+   Compass) checkpoints only as far as it fetched, and the context-held
+   checkpoints are saved only after the records are delivered.
 3. SpyCloud cursors expire after 2 minutes, so none is carried across cycles.
 """
 
@@ -22,11 +22,13 @@ from spy_cloud_enterprise.core.CheckpointManager import (
 )
 from spy_cloud_enterprise.core.SpyCloudManager import (
     COLLECTION_SOURCE_FIELD,
+    COMPASS_CHECKPOINT_KEY,
+    SOURCE_COMPASS,
     SOURCE_WATCHLIST_MODIFICATION,
     WATCHLIST_MODIFICATION_CHECKPOINT_KEY,
     SpyCloudManager,
 )
-from spy_cloud_enterprise.core.SpyCloudSDK import BaseClient, SpyCloudException
+from spy_cloud_enterprise.core.SpyCloudSDK import BaseClient, CompassClient, SpyCloudException
 
 ISO = "%Y-%m-%dT%H:%M:%SZ"
 
@@ -137,8 +139,20 @@ class TestIngestionLagBuffer:
 
 
 class _FakeSdk:
-    def __init__(self, breach_data: Any) -> None:
+    def __init__(self, breach_data: Any, compass: Any = None) -> None:
         self.breach_data = breach_data
+        self.compass = compass if compass is not None else _CountingCompass()
+
+
+class _CountingCompass:
+    """Serves one Compass record per chunk request."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+
+    def data(self, **kwargs: Any) -> list[dict[str, Any]]:
+        self.calls.append(kwargs)
+        return [{"infected_machine_id": f"{kwargs['since']}-0"}]
 
 
 class _CountingBreachData:
@@ -178,23 +192,23 @@ class TestWatchlistPerCycleBound:
         instance = _manager(siemplify)
         instance.sdk = _FakeSdk(_CountingBreachData())
 
-        records, reached_until = instance._run_watchlist(since=since, until=until)
+        records, reached_until = instance._run_pull(instance._watchlist_pull(), since=since, until=until)
 
-        assert len(instance.sdk.breach_data.calls) == manager_module.WATCHLIST_MAX_CHUNKS_PER_CYCLE
-        assert len(records) == manager_module.WATCHLIST_MAX_CHUNKS_PER_CYCLE
+        assert len(instance.sdk.breach_data.calls) == manager_module.MAX_CHUNKS_PER_CYCLE
+        assert len(records) == manager_module.MAX_CHUNKS_PER_CYCLE
         # The untouched tail of the window must not be checkpointed over.
         assert reached_until != until
         assert _parse(reached_until) == _parse(since) + timedelta(
-            hours=manager_module.MAX_WATCHLIST_WINDOW_HOURS * manager_module.WATCHLIST_MAX_CHUNKS_PER_CYCLE
+            hours=manager_module.CHUNK_HOURS * manager_module.MAX_CHUNKS_PER_CYCLE
         )
 
     def test_fully_drained_window_reports_until_unchanged(self) -> None:
-        since, until = self._window(hours=manager_module.MAX_WATCHLIST_WINDOW_HOURS)
+        since, until = self._window(hours=manager_module.CHUNK_HOURS)
         siemplify = _Siemplify()
         instance = _manager(siemplify)
         instance.sdk = _FakeSdk(_CountingBreachData())
 
-        _, reached_until = instance._run_watchlist(since=since, until=until)
+        _, reached_until = instance._run_pull(instance._watchlist_pull(), since=since, until=until)
 
         assert reached_until == until
 
@@ -204,7 +218,8 @@ class TestWatchlistPerCycleBound:
         instance = _manager(siemplify)
         instance.sdk = _FakeSdk(_CountingBreachData())
 
-        records, reached_until = instance._run_watchlist(
+        records, reached_until = instance._run_pull(
+            instance._watchlist_pull(),
             since=since,
             until=until,
             deadline_monotonic=time.monotonic() - 1,
@@ -213,6 +228,10 @@ class TestWatchlistPerCycleBound:
         assert instance.sdk.breach_data.calls == []
         assert records == []
         assert reached_until is None
+
+
+def _minutes_ago(minutes: int) -> str:
+    return (datetime.now(timezone.utc) - timedelta(minutes=minutes)).strftime(ISO)
 
 
 class TestModificationPull:
@@ -226,13 +245,21 @@ class TestModificationPull:
 
     @staticmethod
     def _checkpoint(minutes_ago: int) -> str:
-        return (datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)).strftime(ISO)
+        return _minutes_ago(minutes_ago)
+
+    @staticmethod
+    def _run(instance: SpyCloudManager) -> list[dict[str, Any]]:
+        return instance._run_checkpointed_pull(
+            instance._modification_pull(),
+            WATCHLIST_MODIFICATION_CHECKPOINT_KEY,
+            deadline_monotonic=time.monotonic() + 30,
+        )
 
     def test_resumes_one_second_after_the_saved_checkpoint(self) -> None:
         checkpoint = self._checkpoint(minutes_ago=60)
         instance = self._instance({WATCHLIST_MODIFICATION_CHECKPOINT_KEY: checkpoint})
 
-        instance._run_watchlist_modification(deadline_monotonic=time.monotonic() + 30)
+        self._run(instance)
 
         call = instance.sdk.breach_data.calls[0]
         assert _parse(call["since_modification"]) == _parse(checkpoint) + timedelta(seconds=1)
@@ -244,7 +271,7 @@ class TestModificationPull:
     def test_records_are_tagged_and_the_checkpoint_waits_for_delivery(self) -> None:
         instance = self._instance({WATCHLIST_MODIFICATION_CHECKPOINT_KEY: self._checkpoint(minutes_ago=60)})
 
-        records = instance._run_watchlist_modification(deadline_monotonic=time.monotonic() + 30)
+        records = self._run(instance)
 
         assert records[0][COLLECTION_SOURCE_FIELD] == SOURCE_WATCHLIST_MODIFICATION
         until = instance.sdk.breach_data.calls[0]["until_modification"]
@@ -255,7 +282,7 @@ class TestModificationPull:
     def test_first_run_uses_the_24_hour_lookback(self) -> None:
         instance = self._instance()
 
-        instance._run_watchlist_modification(deadline_monotonic=time.monotonic() + 30)
+        self._run(instance)
 
         since = _parse(instance.sdk.breach_data.calls[0]["since_modification"])
         span_hours = (datetime.now(timezone.utc) - since).total_seconds() / 3600
@@ -264,7 +291,7 @@ class TestModificationPull:
     def test_window_inside_the_lag_interval_is_skipped(self) -> None:
         instance = self._instance({WATCHLIST_MODIFICATION_CHECKPOINT_KEY: self._checkpoint(minutes_ago=1)})
 
-        records = instance._run_watchlist_modification(deadline_monotonic=time.monotonic() + 30)
+        records = self._run(instance)
 
         assert records == []
         assert instance.sdk.breach_data.calls == []
@@ -277,7 +304,7 @@ class TestModificationPull:
             error=SpyCloudException("boom"),
         )
 
-        records = instance._run_watchlist_modification(deadline_monotonic=time.monotonic() + 30)
+        records = self._run(instance)
 
         assert records == []
         assert instance._pending_context_writes == []
@@ -297,3 +324,112 @@ class TestModificationDateParams:
             "since_modification_date": "2026-12-01T00:00:00Z",
             "until_modification_date": "2026-12-01T02:00:00Z",
         }
+
+
+class TestCompassPull:
+    """Compass runs every cycle from its own checkpoint, with full datetimes."""
+
+    @staticmethod
+    def _instance(context: dict[str, str] | None = None) -> SpyCloudManager:
+        instance = _manager(_Siemplify(context=context))
+        instance.sdk = _FakeSdk(_CountingBreachData())
+        return instance
+
+    @staticmethod
+    def _run(instance: SpyCloudManager) -> list[dict[str, Any]]:
+        return instance._run_checkpointed_pull(
+            instance._compass_pull(),
+            COMPASS_CHECKPOINT_KEY,
+            deadline_monotonic=time.monotonic() + 30,
+        )
+
+    def test_sends_datetimes_from_its_own_checkpoint(self) -> None:
+        checkpoint = _minutes_ago(60)
+        instance = self._instance({
+            COMPASS_CHECKPOINT_KEY: checkpoint,
+            WATCHLIST_MODIFICATION_CHECKPOINT_KEY: _minutes_ago(600),
+        })
+
+        self._run(instance)
+
+        call = instance.sdk.compass.calls[0]
+        assert _parse(call["since"]) == _parse(checkpoint) + timedelta(seconds=1)
+        # Full datetimes, not date-only values, and the usual ingestion lag.
+        lag_seconds = (datetime.now(timezone.utc) - _parse(call["until"])).total_seconds()
+        assert DEFAULT_INGESTION_LAG_MINUTES * 60 - 5 <= lag_seconds
+
+    def test_records_are_tagged_and_only_the_compass_checkpoint_is_deferred(self) -> None:
+        instance = self._instance({COMPASS_CHECKPOINT_KEY: _minutes_ago(60)})
+
+        records = self._run(instance)
+
+        assert records[0][COLLECTION_SOURCE_FIELD] == SOURCE_COMPASS
+        pending = dict(instance._pending_context_writes)
+        assert pending == {COMPASS_CHECKPOINT_KEY: instance.sdk.compass.calls[0]["until"]}
+
+
+class TestMainRunsEveryPull:
+    """One cycle runs all three pulls, and Compass only when enabled."""
+
+    @staticmethod
+    def _instance(enable_compass: bool) -> SpyCloudManager:
+        hour_ago_ms = int((datetime.now(timezone.utc) - timedelta(hours=1)).timestamp() * 1000)
+        siemplify = _Siemplify(
+            timestamp=hour_ago_ms,
+            context={
+                WATCHLIST_MODIFICATION_CHECKPOINT_KEY: _minutes_ago(60),
+                COMPASS_CHECKPOINT_KEY: _minutes_ago(60),
+            },
+        )
+        instance = _manager(siemplify)
+        instance.checkpoint_manager = CheckpointManager(siemplify)
+        instance.enable_compass = enable_compass
+        instance.sdk = _FakeSdk(_CountingBreachData())
+        return instance
+
+    def test_all_three_pulls_run_and_checkpoint(self) -> None:
+        instance = self._instance(enable_compass=True)
+
+        records, checkpoint_until = instance.main()
+
+        sources = {record[COLLECTION_SOURCE_FIELD] for record in records}
+        assert sources == {"watchlist", SOURCE_WATCHLIST_MODIFICATION, SOURCE_COMPASS}
+        assert checkpoint_until is not None
+        assert set(dict(instance._pending_context_writes)) == {
+            WATCHLIST_MODIFICATION_CHECKPOINT_KEY,
+            COMPASS_CHECKPOINT_KEY,
+        }
+
+    def test_disabled_compass_is_not_queried(self) -> None:
+        instance = self._instance(enable_compass=False)
+
+        instance.main()
+
+        assert instance.sdk.compass.calls == []
+        assert COMPASS_CHECKPOINT_KEY not in dict(instance._pending_context_writes)
+
+
+class _RecordingHandler:
+    def __init__(self) -> None:
+        self.params: list[dict[str, Any]] = []
+
+    def get(self, _url: str, params: dict[str, Any] | None = None) -> Any:
+        self.params.append(dict(params or {}))
+        return _JsonResponse()
+
+    def validate_response(self, *_: object) -> None:
+        pass
+
+
+class _JsonResponse:
+    @staticmethod
+    def json() -> dict[str, Any]:
+        return {"results": []}
+
+
+def test_compass_client_sends_datetimes_unchanged() -> None:
+    handler = _RecordingHandler()
+
+    CompassClient(handler).data(since="2026-12-01T00:00:00Z", until="2026-12-01T02:00:00Z")
+
+    assert handler.params == [{"since": "2026-12-01T00:00:00Z", "until": "2026-12-01T02:00:00Z"}]

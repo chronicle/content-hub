@@ -544,31 +544,18 @@ class BreachDataClient(BaseClient):
 class CompassClient(BaseClient):
     """Endpoints related to SpyCloud Compass."""
 
-    @staticmethod
-    def _date_only(value: str | None) -> str | None:
-        """Normalize Compass date filters to YYYY-MM-DD."""
-        if value in (None, ""):
-            return value
-
-        text = str(value).strip()
-        if len(text) >= 10:
-            return text[:10]
-        return text
-
     def data(self, since: str | None = None, until: str | None = None) -> list[SingleJson]:
-        """Fetch all Compass records in the given date window.
+        """Fetch all Compass records in the given publish-date window.
 
         Args:
-            since: Optional start date; truncated to ``YYYY-MM-DD``.
-            until: Optional end date; truncated to ``YYYY-MM-DD``.
+            since: Optional start of the ``spycloud_publish_date`` window, as a date
+                (``YYYY-MM-DD``) or datetime (``YYYY-MM-DDThh:mm:ssZ``).
+            until: Optional end of the window, in the same formats.
 
         Returns:
             All Compass records across every result page.
         """
-        params = self._build_date_params(
-            since=self._date_only(since),
-            until=self._date_only(until),
-        )
+        params = self._build_date_params(since=since, until=until)
         return self._paginate_results(ENDPOINT_COMPASS_DATA, params)
 
 

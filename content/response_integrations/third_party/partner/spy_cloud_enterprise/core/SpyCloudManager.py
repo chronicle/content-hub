@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import json
 import time
 from datetime import datetime, timedelta, timezone
@@ -12,6 +13,8 @@ from .Constants import ENDPOINT_PING
 from .SpyCloudSDK import SpyCloudSDK
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from TIPCommon.types import SingleJson
 
 SPYCLOUD_API_KEY = "API Key"
@@ -20,29 +23,29 @@ SEVERITIES = "SEVERITIES"
 VERIFY_SSL = "Verify SSL"
 API_ROOT = "API Root"
 
-MAX_WATCHLIST_WINDOW_HOURS = 2
-COMPASS_LAST_RUN_DATE_KEY = "compass_last_run_date"
-
-# Checkpoint for the modification-date pull (record_modification_date). The
-# platform timestamp already holds the publish-date checkpoint, so this one
-# lives in connector context.
+# Checkpoints for the pulls that are not the publish-date Watchlist pull (that one
+# uses the platform timestamp). Each lives in connector context and is saved
+# only after the cycle's records are delivered.
 WATCHLIST_MODIFICATION_CHECKPOINT_KEY = "watchlist_modification_checkpoint"
+COMPASS_CHECKPOINT_KEY = "compass_checkpoint"
 INITIAL_LOOKBACK_HOURS = 24
 
 # Wall-clock budget for all fetching in one cycle, leaving the rest of the ~59s
 # SecOps timeout for catalog enrichment, UDM conversion and return_package.
 FETCH_TIME_BUDGET_SECONDS = 25
 
-# Both Watchlist pulls (publish date and modification date) split their window
-# into 2-hour chunks and fetch at most this many chunks per cycle, checkpointing
-# at the end of the last chunk fetched. On a normal schedule the window is
-# shorter than one chunk; the cap only matters when catching up a backlog (the
-# first-run lookback or downtime), which then drains over later cycles instead
-# of landing in one oversized return_package (~10 KB per alert).
+# Every pull (Watchlist by publish date, Watchlist by modification date, and
+# Compass) splits its window into chunks of CHUNK_HOURS and fetches at most
+# MAX_CHUNKS_PER_CYCLE of them per cycle, checkpointing at the end of the last
+# chunk fetched. On a normal schedule the window is shorter than one chunk; the
+# cap only matters when catching up a backlog (the first-run lookback or
+# downtime), which then drains over later cycles instead of landing in one
+# oversized return_package (~10 KB per alert).
 #
 # Each chunk is fetched whole, following every page in the same cycle. SpyCloud
 # cursors expire after 2 minutes, so they are never carried across cycles.
-WATCHLIST_MAX_CHUNKS_PER_CYCLE = 1
+CHUNK_HOURS = 2
+MAX_CHUNKS_PER_CYCLE = 1
 
 # Breach catalog enrichment (integration guide 9.1.2 Option A: cache the catalog
 # locally and join on source_id). We never download the full global catalog;
@@ -115,6 +118,16 @@ SENSITIVE_KEY_FRAGMENTS = (
     "ssn",
     "national_id",
 )
+
+
+@dataclasses.dataclass(slots=True, frozen=True)
+class _Pull:
+    """One windowed SpyCloud query: how to fetch a chunk and how to tag its records."""
+
+    label: str
+    source: str
+    endpoint: str
+    fetch: Callable[[str, str], list[SingleJson] | None]
 
 
 class SpyCloudManager:
@@ -200,7 +213,7 @@ class SpyCloudManager:
             verify_ssl=self.verify_ssl,
         )
 
-        # Progress (modification checkpoint, Compass daily gate) is
+        # Progress (modification and Compass checkpoints) is
         # queued here during a cycle and only persisted via commit_pending()
         # after return_package succeeds, so a mid-cycle failure re-delivers
         # rather than skips records (integration guide 9.2).
@@ -211,23 +224,6 @@ class SpyCloudManager:
 
     def _format_iso_z(self, value: datetime) -> str:
         return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-    def _format_compass_date_param(self, value: str) -> str:
-        """Reduce a window bound to the date-only format the Compass endpoint accepts.
-
-        The Compass data endpoint currently accepts date-only since/until values
-        in YYYY-MM-DD format. Watchlist continues to use full ISO timestamps.
-        """
-        if value in (None, ""):
-            return value
-
-        try:
-            return self._parse_iso_z(value).date().isoformat()
-        except Exception:
-            # Fall back to the leading date portion. This keeps the request
-            # date-only even if a future caller provides a slightly different
-            # timestamp format.
-            return str(value).strip()[:10]
 
     def _build_time_chunks(self, since: str, until: str, max_hours: int) -> list[tuple[str, str]]:
         start = self._parse_iso_z(since)
@@ -252,7 +248,7 @@ class SpyCloudManager:
     def _defer_context_property(self, key: str, value: str) -> None:
         """Queue a connector-context write to be committed only after this cycle's
         records have been successfully delivered (see commit_pending). Keeps
-        modification-drain / Compass progress from advancing ahead of delivery.
+        modification and Compass checkpoints from advancing ahead of delivery.
         """
         self._pending_context_writes = [(k, v) for (k, v) in self._pending_context_writes if k != key]
         self._pending_context_writes.append((key, value))
@@ -263,41 +259,25 @@ class SpyCloudManager:
             self._set_context_property(key, value)
         self._pending_context_writes = []
 
-    def _load_compass_last_run_date(self) -> str | None:
-        return self._get_context_property(COMPASS_LAST_RUN_DATE_KEY)
+    def _get_checkpointed_window(self, checkpoint_key: str, label: str) -> tuple[str, str]:
+        """Build the next window for a pull whose checkpoint lives in connector context.
 
-    def _save_compass_last_run_date(self, value: str) -> None:
-        self._set_context_property(COMPASS_LAST_RUN_DATE_KEY, value)
-
-    def _should_run_compass_today(self) -> bool:
-        today = datetime.now(timezone.utc).date().isoformat()
-        last_run_date = self._load_compass_last_run_date()
-
-        self.siemplify.LOGGER.info(f"Compass daily gate check. last_run_date={last_run_date}, today={today}")
-
-        return last_run_date != today
-
-    def _get_watchlist_modification_time_window(self) -> tuple[str, str]:
-        """Build the next modification-date window, mirroring the publish-date window.
-
-        ``since`` is the saved modification checkpoint + 1 second, or a 24-hour
-        lookback when there is no readable checkpoint. ``until`` trails now by the
-        same ingestion lag as the publish-date window.
+        Mirrors the publish-date window: ``since`` is the saved checkpoint + 1
+        second, or a 24-hour lookback when there is no readable checkpoint, and
+        ``until`` trails now by the same ingestion lag.
         """
         now = datetime.now(timezone.utc)
         until = self._format_iso_z(now - timedelta(minutes=DEFAULT_INGESTION_LAG_MINUTES))
         lookback = self._format_iso_z(now - timedelta(hours=INITIAL_LOOKBACK_HOURS))
 
-        checkpoint_value = self._get_context_property(WATCHLIST_MODIFICATION_CHECKPOINT_KEY)
+        checkpoint_value = self._get_context_property(checkpoint_key)
         if not checkpoint_value:
             return lookback, until
 
         try:
             return self._format_iso_z(self._parse_iso_z(checkpoint_value) + timedelta(seconds=1)), until
         except ValueError:
-            self.siemplify.LOGGER.error(
-                "Invalid Watchlist modification checkpoint found. Falling back to a 24-hour modification lookback."
-            )
+            self.siemplify.LOGGER.error(f"Invalid {label} checkpoint found. Falling back to a 24-hour lookback.")
             return lookback, until
 
     def _is_sensitive_key(self, key: object) -> bool:
@@ -354,153 +334,130 @@ class SpyCloudManager:
         """
         return self.checkpoint_manager.get_next_since_until()
 
-    def _run_watchlist(
+    def _watchlist_pull(self) -> _Pull:
+        return _Pull(
+            label="Watchlist",
+            source=SOURCE_WATCHLIST,
+            endpoint=WATCHLIST_ENDPOINT,
+            fetch=lambda since, until: self.sdk.breach_data.watchlist(
+                since=since, until=until, severities=self.severities
+            ),
+        )
+
+    def _modification_pull(self) -> _Pull:
+        return _Pull(
+            label="Watchlist modification",
+            source=SOURCE_WATCHLIST_MODIFICATION,
+            endpoint=WATCHLIST_ENDPOINT,
+            fetch=lambda since, until: self.sdk.breach_data.watchlist(
+                since_modification=since, until_modification=until, severities=self.severities
+            ),
+        )
+
+    def _compass_pull(self) -> _Pull:
+        return _Pull(
+            label="Compass",
+            source=SOURCE_COMPASS,
+            endpoint=COMPASS_ENDPOINT,
+            fetch=lambda since, until: self.sdk.compass.data(since=since, until=until),
+        )
+
+    def _run_pull(
         self,
+        pull: _Pull,
         since: str,
         until: str,
         deadline_monotonic: float | None = None,
         is_test_run: bool = False,
-        modification: bool = False,
     ) -> tuple[list[SingleJson], str | None]:
-        """Pull Watchlist records for a window, by publish date or by modification date.
+        """Fetch one pull's window chunk by chunk, within the per-cycle bounds.
 
         Returns ``(records, reached_until)``. ``reached_until`` is the end of the
         last chunk fetched, which is as far as the caller may checkpoint. It equals
         ``until`` only when the whole window was fetched this cycle, and is ``None``
         when nothing was fetched and the checkpoint must not move.
         """
-        label = "Watchlist modification" if modification else "Watchlist"
-        source = SOURCE_WATCHLIST_MODIFICATION if modification else SOURCE_WATCHLIST
         response: list[SingleJson] = []
-
-        chunks = self._build_time_chunks(since=since, until=until, max_hours=MAX_WATCHLIST_WINDOW_HOURS)
+        chunks = self._build_time_chunks(since=since, until=until, max_hours=CHUNK_HOURS)
 
         self.siemplify.LOGGER.info(
-            f"{label} collection plan. "
-            f"endpoint={WATCHLIST_ENDPOINT}, chunks={len(chunks)}, "
-            f"chunks_this_cycle<={WATCHLIST_MAX_CHUNKS_PER_CYCLE}, "
-            f"window={since} -> {until}, severities={self.severities}"
+            f"{pull.label} collection plan. "
+            f"endpoint={pull.endpoint}, chunks={len(chunks)}, "
+            f"chunks_this_cycle<={MAX_CHUNKS_PER_CYCLE}, window={since} -> {until}"
         )
 
         reached_until: str | None = None
 
         for index, (chunk_since, chunk_until) in enumerate(chunks, start=1):
-            if index > WATCHLIST_MAX_CHUNKS_PER_CYCLE:
+            if index > MAX_CHUNKS_PER_CYCLE:
                 self.siemplify.LOGGER.info(
-                    f"{label} pull paused: per-cycle chunk cap ({WATCHLIST_MAX_CHUNKS_PER_CYCLE}) "
+                    f"{pull.label} pull paused: per-cycle chunk cap ({MAX_CHUNKS_PER_CYCLE}) "
                     f"reached at {reached_until}; remaining chunks resume next cycle."
                 )
                 break
             if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
                 self.siemplify.LOGGER.info(
-                    f"{label} pull paused: time budget reached at {reached_until}; remaining chunks resume next cycle."
+                    f"{pull.label} pull paused: time budget reached at {reached_until}; "
+                    "remaining chunks resume next cycle."
                 )
                 break
 
-            if modification:
-                window = {"since_modification": chunk_since, "until_modification": chunk_until}
-            else:
-                window = {"since": chunk_since, "until": chunk_until}
-
             self.siemplify.LOGGER.info(
-                f"Fetching {label} chunk {index}/{len(chunks)} from {WATCHLIST_ENDPOINT}: "
-                f"{window}, severities={self.severities}"
+                f"Fetching {pull.label} chunk {index}/{len(chunks)} from {pull.endpoint}: "
+                f"window={chunk_since} -> {chunk_until}"
             )
 
-            chunk_response = self.sdk.breach_data.watchlist(severities=self.severities, **window) or []
-            tagged_chunk_response = self._tag_records(chunk_response, source)
+            tagged_chunk_response = self._tag_records(pull.fetch(chunk_since, chunk_until) or [], pull.source)
             response.extend(tagged_chunk_response)
             # Only advance past a chunk that was fully fetched, so a later pause
             # can never checkpoint over records this cycle did not deliver.
             reached_until = chunk_until
 
             self.siemplify.LOGGER.info(
-                f"{label} chunk {index}/{len(chunks)} returned {len(tagged_chunk_response)} record(s)"
+                f"{pull.label} chunk {index}/{len(chunks)} returned {len(tagged_chunk_response)} record(s)"
             )
             self._log_safe_samples(
-                label=f"{label} chunk {index}/{len(chunks)}",
+                label=f"{pull.label} chunk {index}/{len(chunks)}",
                 records=tagged_chunk_response,
                 is_test_run=is_test_run,
                 limit=1,
             )
 
         self.siemplify.LOGGER.info(
-            f"{label} total returned {len(response)} record(s); reached_until={reached_until} (window until={until})"
+            f"{pull.label} total returned {len(response)} record(s); "
+            f"reached_until={reached_until} (window until={until})"
         )
         return response, reached_until
 
-    def _run_watchlist_modification(self, deadline_monotonic: float) -> list[SingleJson]:
-        """Pull records modified since the last modification checkpoint.
+    def _run_checkpointed_pull(
+        self,
+        pull: _Pull,
+        checkpoint_key: str,
+        deadline_monotonic: float,
+    ) -> list[SingleJson]:
+        """Run a pull from its own connector-context checkpoint.
 
         Works like the publish-date pull. The new checkpoint is deferred and only
         saved after the records are delivered. A failure is logged and skipped so
-        it never blocks the publish-date or Compass data; the checkpoint stays put
-        and the next cycle retries the same window.
+        it never blocks the other pulls; the checkpoint stays put and the next
+        cycle retries the same window.
         """
-        since, until = self._get_watchlist_modification_time_window()
+        since, until = self._get_checkpointed_window(checkpoint_key, pull.label)
         if self._parse_iso_z(since) >= self._parse_iso_z(until):
             self.siemplify.LOGGER.info(
-                f"Modification window is not open yet (since={since} >= until={until}); skipping this cycle."
+                f"{pull.label} window is not open yet (since={since} >= until={until}); skipping this cycle."
             )
             return []
 
         try:
-            records, reached_until = self._run_watchlist(
-                since=since,
-                until=until,
-                deadline_monotonic=deadline_monotonic,
-                modification=True,
-            )
+            records, reached_until = self._run_pull(pull, since, until, deadline_monotonic=deadline_monotonic)
         except Exception as e:
-            self.siemplify.LOGGER.error(
-                f"Failed to fetch Watchlist modification data. Continuing with normal Watchlist/Compass data: {e}"
-            )
+            self.siemplify.LOGGER.error(f"Failed to fetch {pull.label} data. Continuing with the other pulls: {e}")
             return []
 
         if reached_until:
-            self._defer_context_property(WATCHLIST_MODIFICATION_CHECKPOINT_KEY, reached_until)
+            self._defer_context_property(checkpoint_key, reached_until)
         return records
-
-    def _run_compass(
-        self,
-        since: str,
-        until: str,
-        is_test_run: bool = False,
-    ) -> list[SingleJson]:
-        response = []
-
-        compass_since = self._format_compass_date_param(since)
-        compass_until = self._format_compass_date_param(until)
-
-        self.siemplify.LOGGER.info(
-            "Compass collection plan. "
-            f"endpoint={COMPASS_ENDPOINT}, requests=1, "
-            f"source_window={since} -> {until}, "
-            f"api_date_window={compass_since} -> {compass_until}"
-        )
-        self.siemplify.LOGGER.info(
-            "Compass API requires date-only parameters. "
-            f"Converted since/until for Compass only: "
-            f"since={compass_since}, until={compass_until}"
-        )
-        self.siemplify.LOGGER.info(
-            f"Fetching Compass data from {COMPASS_ENDPOINT}: since={compass_since}, until={compass_until}"
-        )
-
-        chunk_response = self.sdk.compass.data(since=compass_since, until=compass_until) or []
-        tagged_chunk_response = self._tag_records(chunk_response, SOURCE_COMPASS)
-        response.extend(tagged_chunk_response)
-
-        self.siemplify.LOGGER.info(f"Compass request returned {len(tagged_chunk_response)} record(s)")
-        self._log_safe_samples(
-            label="Compass request",
-            records=tagged_chunk_response,
-            is_test_run=is_test_run,
-            limit=1,
-        )
-
-        self.siemplify.LOGGER.info(f"Compass total returned {len(response)} record(s)")
-        return response
 
     def _load_breach_catalog_cache(self) -> SingleJson:
         raw = self._get_context_property(BREACH_CATALOG_CACHE_KEY)
@@ -616,8 +573,8 @@ class SpyCloudManager:
         """Ping SpyCloud to verify credentials and reachability, and nothing else.
 
         This intentionally avoids Watchlist and Compass collection so published
-        Content Hub test runs cannot bypass production since/until windows,
-        Compass daily gating, or connector checkpoints.
+        Content Hub test runs cannot bypass production since/until windows or
+        connector checkpoints.
 
         Returns:
             True when the ping succeeds.
@@ -632,24 +589,6 @@ class SpyCloudManager:
             "are processed during connector test runs."
         )
         return True
-
-    def _maybe_run_compass(self, since: str, until: str) -> list[SingleJson]:
-        """Run the once-daily Compass pull if it has not already run today."""
-        try:
-            if self._should_run_compass_today():
-                compass_response = self._run_compass(
-                    since=since,
-                    until=until,
-                    is_test_run=False,
-                )
-                today = datetime.now(timezone.utc).date().isoformat()
-                self._defer_context_property(COMPASS_LAST_RUN_DATE_KEY, today)
-                self.siemplify.LOGGER.info(f"Compass run completed. Will save (on delivery) last_run_date={today}")
-                return compass_response
-            self.siemplify.LOGGER.info("Skipping Compass because it already ran today.")
-        except Exception as e:
-            self.siemplify.LOGGER.error(f"Failed to fetch Compass data. Treating as unavailable: {e}")
-        return []
 
     def main(self, is_test_run: bool = False) -> tuple[list[SingleJson], str | None]:
         """Collect Watchlist (publish and modification date) and Compass records for one cycle.
@@ -691,21 +630,24 @@ class SpyCloudManager:
                 "skipping the Watchlist pull this cycle and leaving the checkpoint unchanged."
             )
         else:
-            watchlist_response, checkpoint_until = self._run_watchlist(
+            watchlist_response, checkpoint_until = self._run_pull(
+                self._watchlist_pull(),
                 since=since,
                 until=until,
                 deadline_monotonic=fetch_deadline,
             )
             response.extend(watchlist_response)
 
-        response.extend(self._run_watchlist_modification(deadline_monotonic=fetch_deadline))
+        response.extend(
+            self._run_checkpointed_pull(
+                self._modification_pull(), WATCHLIST_MODIFICATION_CHECKPOINT_KEY, fetch_deadline
+            )
+        )
 
-        if not self.enable_compass:
-            self.siemplify.LOGGER.info("Compass collection is disabled by connector configuration.")
-        elif time.monotonic() >= fetch_deadline:
-            self.siemplify.LOGGER.info("Deferring Compass this cycle (time budget spent); will attempt next cycle.")
+        if self.enable_compass:
+            response.extend(self._run_checkpointed_pull(self._compass_pull(), COMPASS_CHECKPOINT_KEY, fetch_deadline))
         else:
-            response.extend(self._maybe_run_compass(since, until))
+            self.siemplify.LOGGER.info("Compass collection is disabled by connector configuration.")
 
         self._log_safe_samples(
             label="Combined SpyCloud raw records",
