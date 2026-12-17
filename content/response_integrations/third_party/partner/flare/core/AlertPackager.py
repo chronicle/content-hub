@@ -775,7 +775,6 @@ def create_alerts(
         description = _description(event)
         alert_metadata = _alert_rule_metadata(event)
         source_url = _source_system_url(event)
-        ingest_test_prefix = "133"
         alert = AlertInfo()
         alert.display_id = f"{VENDOR_NAME}:{finding_key}"
         alert.ticket_id = alert_id
