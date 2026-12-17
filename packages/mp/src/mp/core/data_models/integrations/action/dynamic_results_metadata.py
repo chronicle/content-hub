@@ -15,15 +15,18 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any, Self, TypedDict
 
 import pydantic  # ruff:ignore[typing-only-third-party-import]
 
 from mp.core.data_models.abc import Buildable
 
+logger: logging.Logger = logging.getLogger(__name__)
+
 
 class BuiltDynamicResultsMetadata(TypedDict):
-    ResultExample: str | None
+    ResultExample: str | dict[str, Any] | list[Any] | None
     ResultName: str
     ShowResult: bool
 
@@ -50,9 +53,8 @@ class DynamicResultsMetadata(Buildable[BuiltDynamicResultsMetadata, NonBuiltDyna
             A `DynamicResultsMetadata` object
 
         """
-        result_example = built.get("ResultExample")
-        if result_example == "":  # ruff:ignore[compare-to-empty-string]
-            result_example = None
+        raw_example: Any = built.get("ResultExample")
+        result_example: str | None = _normalize_built_result_example(raw_example, built.get("ResultName", ""))
         return cls(
             result_example=result_example,
             result_name=built["ResultName"],
@@ -105,3 +107,18 @@ class DynamicResultsMetadata(Buildable[BuiltDynamicResultsMetadata, NonBuiltDyna
             result_name=self.result_name,
             show_result=self.show_result,
         )
+
+
+def _normalize_built_result_example(raw_example: object, result_name: str) -> str | None:
+    if raw_example is None or (isinstance(raw_example, str) and not raw_example):
+        return None
+    if isinstance(raw_example, (dict, list)):
+        return json.dumps(raw_example)
+    if isinstance(raw_example, str):
+        try:
+            json.loads(raw_example)
+        except json.JSONDecodeError:
+            logger.warning("Invalid JSON in ResultExample for '%s'; preserving raw text as JSON string.", result_name)
+            return json.dumps(raw_example)
+        return raw_example
+    return json.dumps(raw_example)

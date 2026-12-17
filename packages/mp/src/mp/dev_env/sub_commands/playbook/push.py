@@ -15,14 +15,20 @@
 from __future__ import annotations
 
 import logging
-from pathlib import Path  # ruff:ignore[typing-only-standard-library-import]
+import tempfile
+from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
 
 import typer
 
 import mp.core.utils
-from mp.dev_env.sub_commands.playbook import utils
+from mp.dev_env.sub_commands.playbook import push_ops, utils
 from mp.dev_env.sub_commands.push import push_app
+from mp.dev_env.sub_commands.quick_actions import (
+    IntegrationInstanceIndex,
+    LazyInstanceIndex,
+    built_playbook_files_need_quick_actions_push,
+)
 from mp.dev_env.utils import get_backend_api, load_dev_env_config
 from mp.telemetry import track_command
 
@@ -36,7 +42,7 @@ if TYPE_CHECKING:
 
 @push_app.command(name="playbook")
 @track_command
-def push_playbook(
+def push_playbook(  # ruff:ignore[too-many-arguments]
     playbook: Annotated[
         str,
         typer.Argument(help="Playbook to build and push."),
@@ -50,9 +56,24 @@ def push_playbook(
         bool,
         typer.Option(help="Push all playbook dependent blocks."),
     ] = False,
+    replace: Annotated[
+        bool,
+        typer.Option(
+            "--replace",
+            help="Safely replace existing playbook and shared blocks in place without duplicates.",
+        ),
+    ] = False,
+    folder: Annotated[
+        str | None,
+        typer.Option("--folder", help="Push playbook into a specific SOAR folder (created if missing)."),
+    ] = None,
+    enable: Annotated[
+        bool,
+        typer.Option("--enable", help="Automatically enable the pushed playbook on the SOAR platform."),
+    ] = False,
     keep_zip: Annotated[
         bool,
-        typer.Option("--keep-zip", help="Keep the integration zip file after pulling."),
+        typer.Option("--keep-zip", help="Keep the playbook zip file after pushing."),
     ] = False,
 ) -> None:
     """Build and push playbook to the SOAR environment.
@@ -61,50 +82,101 @@ def push_playbook(
         playbook: The playbook to build and push.
         src: Source folder, where the content will be pushed from.
         include_blocks: Push all playbook-dependent blocks.
-        keep_zip: Keep the integration zip file after pulling.
+        replace: Replace existing playbook and blocks in place instead of creating duplicates.
+        folder: Target SOAR folder (category) name to place the playbook into.
+        enable: Enable the pushed playbook on SOAR after upload.
+        keep_zip: Keep the playbook zip file after pushing.
 
     Raises:
-        typer.Exit: If the upload fails.
-
+        typer.Exit: If the build or upload fails.
 
     """
+    playbook_path: Path = utils.get_playbook_path_by_name(playbook, src=src)
+    dependent_block_ids: set[str] = mp.core.utils.get_playbook_dependent_blocks_ids(playbook_path)
+
     contents_to_push: set[str] = {playbook}
-    if include_blocks:
-        contents_to_push.update(_get_dependent_blocks_names(playbook, src=src))
+    if include_blocks and dependent_block_ids:
+        contents_to_push.update(utils.get_block_names_by_ids(dependent_block_ids, src=src))
 
     utils.build_playbook(contents_to_push, src=src)
+    options = push_ops.PlaybookPushOptions(replace=replace, folder=folder, enable=enable)
+    needs_pre_cards: bool = bool(dependent_block_ids) or replace or folder is not None or enable
 
-    zip_path: Path = _zip_playbooks(playbook, contents_to_push)
-
+    zip_path: Path | None = None
     try:
-        result: SingleJson = _push_playbook_zip_to_soar(zip_path)
+        zip_path, result = _package_and_upload_playbook(
+            playbook,
+            contents_to_push,
+            options=options,
+            src=src,
+            needs_pre_cards=needs_pre_cards,
+        )
         logger.info("Upload result for %s: %s", zip_path.stem, result)
         logger.info("✅ Playbook %s pushed successfully.", zip_path.stem)
-
+    except typer.Exit:
+        raise
     except Exception as e:
-        logger.exception("Upload failed for %s", zip_path.stem)
+        logger.exception("Upload failed for %s", playbook)
         raise typer.Exit(1) from e
-
     finally:
-        if not keep_zip:
+        if not keep_zip and zip_path is not None and zip_path.exists():
             zip_path.unlink()
 
 
-def _get_dependent_blocks_names(playbook: str, src: Path | None = None) -> set[str]:
-    playbook_path: Path = utils.get_playbook_path_by_name(playbook, src=src)
-    block_ids: set[str] = mp.core.utils.get_playbook_dependent_blocks_ids(playbook_path)
-    return utils.get_block_names_by_ids(block_ids, src=src)
-
-
-def _zip_playbooks(main_playbook: str, content_names: set[str]) -> Path:
-    built_paths: list[Path] = [utils.get_built_playbook_path(p) for p in content_names]
-    zip_path: Path = utils.zip_built_playbook(main_playbook, built_paths)
-    logger.info("Zipped built playbooks at %s", zip_path)
-    return zip_path
-
-
-def _push_playbook_zip_to_soar(zip_path: Path) -> SingleJson:
+def _package_and_upload_playbook(
+    playbook: str,
+    contents_to_push: set[str],
+    *,
+    options: push_ops.PlaybookPushOptions,
+    src: Path | None,
+    needs_pre_cards: bool,
+) -> tuple[Path, SingleJson]:
     config: SingleJson = load_dev_env_config()
     backend_api: DevEnvClient = get_backend_api(config)
-    result: SingleJson = backend_api.upload_playbook(zip_path)
-    return result
+    pre_cards: list[SingleJson] | None = backend_api.list_playbooks() if needs_pre_cards else None
+    zip_path: Path = _prepare_playbook_zip(
+        playbook,
+        contents_to_push,
+        backend_api=backend_api,
+        src=src,
+        pre_cards=pre_cards,
+    )
+    result: SingleJson = push_ops.push_playbook_with_options(backend_api, zip_path, options, pre_cards=pre_cards)
+    return zip_path, result
+
+
+def _prepare_playbook_zip(
+    main_playbook: str,
+    content_names: set[str],
+    *,
+    backend_api: DevEnvClient | None = None,
+    src: Path | None = None,
+    pre_cards: list[SingleJson] | None = None,
+) -> Path:
+    built_paths: list[Path] = [utils.get_built_playbook_path(p) for p in content_names]
+    needs_qa: bool = built_playbook_files_need_quick_actions_push(built_paths)
+    if not pre_cards and not needs_qa:
+        zip_path: Path = utils.zip_built_playbook(main_playbook, built_paths)
+        logger.info("Zipped built playbooks at %s", zip_path)
+        return zip_path
+
+    instance_index: IntegrationInstanceIndex | None = (
+        LazyInstanceIndex(backend_api=backend_api, context="playbook push", default_empty=True).get()
+        if needs_qa and backend_api is not None
+        else None
+    )
+
+    local_block_names: dict[str, str] = push_ops.collect_local_block_names_by_id(src=src) if pre_cards else {}
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        staged_paths: list[Path] = push_ops.stage_built_playbooks_for_zip(
+            built_paths,
+            Path(tmp_dir),
+            installed_cards=pre_cards or [],
+            local_block_names_by_id=local_block_names,
+            instance_index=instance_index,
+        )
+        out_zip: Path = built_paths[0].parent / f"{main_playbook}.zip"
+        temp_zip: Path = utils.zip_built_playbook(main_playbook, staged_paths)
+        out_zip.write_bytes(temp_zip.read_bytes())
+        logger.info("Zipped built playbooks at %s", out_zip)
+        return out_zip

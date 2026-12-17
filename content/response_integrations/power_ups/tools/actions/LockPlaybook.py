@@ -25,7 +25,13 @@ from soar_sdk.SiemplifyAction import SiemplifyAction
 from soar_sdk.SiemplifyUtils import output_handler
 from TIPCommon.rest.soar_api import get_workflow_instance_card
 
-from ..core.ToolsCommon import ExecutionScope, get_case_alerts
+from ..core.constants import SORT_BY_CREATION_TIME
+from ..core.ToolsCommon import (
+    ExecutionScope,
+    get_case_alerts,
+    get_execution_scope,
+    sort_alerts,
+)
 
 WF_STATUS_NONE = 0
 WF_STATUS_INPROGRESS = 1
@@ -56,26 +62,22 @@ def are_playbooks_complete(siemplify: SiemplifyAction, alert_group_id: str) -> b
 
 
 @output_handler
-def main():
+def main() -> None:
     siemplify: SiemplifyAction = SiemplifyAction()
     siemplify.script_name = "Lock Playbook"
-    
-    execution_scope: ExecutionScope = getattr(
-        siemplify, "execution_scope", ExecutionScope.Alert
-    )
-    
+
+    raw_scope = getattr(siemplify, "execution_scope", ExecutionScope.Alert.value)
+    execution_scope: ExecutionScope = get_execution_scope(raw_scope, logger=siemplify.LOGGER)
+
     output_message: str = ""
     result_value: str = "false"
     status: int = EXECUTION_STATE_FAILED
-    
+
     if execution_scope.value == ExecutionScope.Alert.value:
         case: Any = siemplify.case
         current_alert_index: int | None = None
-        case_alerts = case.alerts
-        alerts: list = list(sorted(
-            case_alerts,
-            key=lambda x: x.creation_time,
-        ))
+        case_alerts = list(case.alerts)
+        alerts: list[Any] = sort_alerts(case_alerts, sort_by=SORT_BY_CREATION_TIME)
 
         for alert_index, alert in enumerate(alerts):
             if alert.identifier == siemplify.alert_id:
@@ -115,16 +117,16 @@ def main():
             status = EXECUTION_STATE_FAILED
             output_message = "Couldn't find current alert"
             result_value = "false"
-            
+
     else:
         all_complete: bool = True
-        waiting_for: list = []
+        waiting_for: list[str] = []
         case_alerts = get_case_alerts(siemplify)
         for alert in case_alerts:
             if not are_playbooks_complete(siemplify, alert.alert_group_identifier):
                 all_complete = False
                 waiting_for.append(alert.identifier)
-                
+
         if all_complete:
             output_message = "Lock Released. All playbooks in the case are completed."
             result_value = "true"
@@ -136,7 +138,7 @@ def main():
             )
             result_value = "false"
             status = EXECUTION_STATE_INPROGRESS
-        
+
     siemplify.end(output_message, result_value, status)
 
 

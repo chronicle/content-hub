@@ -33,6 +33,7 @@ CONFIG: SingleJson = get_def_file_content(CONFIG_PATH)
 MOCK_PATH: pathlib.Path = pathlib.Path(__file__).parent / "mock_data.json"
 MOCK_DATA: SingleJson = get_def_file_content(MOCK_PATH)
 GET_ISSUE_DETAILS: SingleJson = MOCK_DATA["get_issue_details"]
+GET_ISSUE_COMMENTS: SingleJson = MOCK_DATA["get_issue_comments"]
 ADD_COMMENT_TO_ISSUE: SingleJson = MOCK_DATA["add_comment_to_issue"]
 IGNORE_ISSUE: SingleJson = MOCK_DATA["ignore_issue"]
 REOPEN_ISSUE: SingleJson = MOCK_DATA["reopen_issue"]
@@ -45,7 +46,8 @@ INVALID_ISSUE_ID: str = "99999999"
 INVALID_TOKEN_ID: str = "invalid_token"  # ruff: ignore[hardcoded-password-string]
 
 GET_ISSUE_QUERY_NAME: str = "GetIssue"
-ADD_COMMENT_QUERY_NAME: str = "CreateIssueComment"
+GET_ISSUE_COMMENTS_QUERY_NAME: str = "IssueComments"
+ADD_COMMENT_QUERY_NAME: str = "CreateCommentThreadComment"
 UPDATE_ISSUE_QUERY_NAME: str = "UpdateIssue"
 TEST_COMMENT: str = "Test comment for issue"
 

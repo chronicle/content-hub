@@ -30,7 +30,8 @@ def main():
     siemplify = SiemplifyAction()
     siemplify.script_name = SCRIPT_NAME
     status = EXECUTION_STATE_COMPLETED  # used to flag back to siemplify system, the action final status
-    output_message = "No match was found in the input string."  # human readable message, showed in UI as the action result
+    # human readable message, showed in UI as the action result
+    output_message = "No match was found in the input string."
     result_value = "false"  # Set a simple result value, used for playbook if\else and placeholders.
     json_result = {"matches": []}
     text = siemplify.extract_action_param("Text", "")

@@ -26,11 +26,22 @@
 # ============================= IMPORTS ===================================== #
 
 from __future__ import annotations
-import requests
-from simple_salesforce import Salesforce
-from pypika import Query, Table, Field
 
-from .constants import DEFAULT_API_VERSION
+from typing import Any
+
+import requests
+from pypika import Field, Query, Table
+from requests.adapters import HTTPAdapter
+from simple_salesforce import Salesforce, format_soql
+
+from .constants import (
+    DEFAULT_API_VERSION,
+    DEFAULT_MAX_RECORDS,
+    DEFAULT_TIMEOUT,
+    INVALID_MAX_RECORDS_MSG,
+    MAX_RECORDS_LIMIT,
+)
+from .exceptions import SalesforceManagerError
 
 # ============================== CONSTS ===================================== #
 
@@ -82,12 +93,32 @@ IDS_CHUNK = 50
 # ============================= CLASSES ===================================== #
 
 
-class SalesforceManagerError(Exception):
-    """
-    General Exception for Salesforce manager
-    """
+class TimeoutHTTPAdapter(HTTPAdapter):
+    """HTTPAdapter that applies a default timeout when none is specified per request."""
 
-    pass
+    def __init__(self, *args: Any, timeout: float = DEFAULT_TIMEOUT, **kwargs: Any) -> None:
+        self.timeout = timeout
+        super().__init__(*args, **kwargs)
+
+    def send(
+        self,
+        request: requests.PreparedRequest,
+        stream: bool = False,
+        timeout: float | tuple[float, float] | tuple[float, None] | None = None,
+        verify: bool | str = True,
+        cert: bytes | str | tuple[bytes | str, bytes | str] | None = None,
+        proxies: Any = None,
+    ) -> requests.Response:
+        if timeout is None:
+            timeout = self.timeout
+        return super().send(
+            request,
+            stream=stream,
+            timeout=timeout,
+            verify=verify,
+            cert=cert,
+            proxies=proxies,
+        )
 
 
 class SalesforceManager:
@@ -96,42 +127,68 @@ class SalesforceManager:
     """
 
     def __init__(
-        self, username, password, security_token, server_addr=None, verify_ssl=False
-    ):
+        self,
+        username: str,
+        password: str,
+        security_token: str,
+        server_addr: str | None = None,
+        verify_ssl: bool = False,
+        timeout: float = DEFAULT_TIMEOUT,
+    ) -> None:
         session = requests.Session()
         session.verify = verify_ssl
+        adapter = TimeoutHTTPAdapter(timeout=timeout)
+        session.mount("https://", adapter)
+        session.mount("http://", adapter)
         self.sf = Salesforce(
             instance_url=server_addr,
             username=username,
             password=password,
             security_token=security_token,
             session=session,
-            version = DEFAULT_API_VERSION
+            version=DEFAULT_API_VERSION,
         )
 
-    def test_connectivity(self):
+    def test_connectivity(self) -> bool:
+        """Test connectivity to Salesforce using a lightweight single-row query.
+
+        Returns:
+            True if connectivity succeeds.
+
         """
-        Test connectivity to Salesforce
-        :return: {bool} True if successful, exception otherwise.
-        """
-        self.get_cases()
+        self.sf.query("SELECT Id FROM Case LIMIT 1")
         return True
 
-    def get_case_by_number(self, case_number):
+    def get_case_by_number(self, case_number: str | None) -> dict[str, Any]:
+        """Get a case by CaseNumber.
+
+        The value is quoted with SOQL backslash escaping (format_soql), so
+        user input can never terminate the string literal.
+
+        Args:
+            case_number: The case's CaseNumber.
+
+        Returns:
+            The case info.
+
+        Raises:
+            SalesforceManagerError: If the case number is empty or not found.
+
         """
-        Get a case by CaseNumber
-        :param case_number: {str} The case's CaseNumber
-        :return: {dict} The case info
-        """
-        _table = Table("Case")
-        query = Query.from_(_table)
-        for case_property in CASE_PROPERTIES:
-            query = query.select(Field(case_property))
-        query = query.where(_table.CaseNumber == case_number)
-        case = self.run_query(query.get_sql(quote_char=""))
+        if not case_number or not str(case_number).strip():
+            msg = "Case Number cannot be empty."
+            raise SalesforceManagerError(msg)
+        case_number = str(case_number).strip()
+        query: str = format_soql(
+            "SELECT {:literal} FROM Case WHERE CaseNumber = {}",
+            ", ".join(CASE_PROPERTIES),
+            case_number,
+        )
+        case = self.run_query(query)
 
         if not case:
-            raise SalesforceManagerError(f"Case {case_number} was not found.")
+            msg = f"Case {case_number} was not found."
+            raise SalesforceManagerError(msg)
 
         return case[0]
 
@@ -141,28 +198,43 @@ class SalesforceManager:
         :param case_id: {str} The case id
         :return: {dict} The case info
         """
-        _table = Table("Case")
-        query = Query.from_(_table)
-        for case_property in CASE_PROPERTIES:
-            query = query.select(Field(case_property))
-        query = query.where(_table.Id == case_id)
-        case = self.run_query(query.get_sql(quote_char=""))
+        query: str = format_soql(
+            "SELECT {:literal} FROM Case WHERE Id = {}",
+            ", ".join(CASE_PROPERTIES),
+            case_id,
+        )
+        case = self.run_query(query)
 
         if not case:
             raise SalesforceManagerError(f"Case {case_id} was not found.")
 
         return case[0]
 
-    def get_cases(self):
+    def get_cases(self, max_records: int = DEFAULT_MAX_RECORDS) -> list[dict[str, Any]]:
+        """Get cases ordered from newest to oldest up to max_records.
+
+        Args:
+            max_records: Maximum number of cases to return.
+
+        Returns:
+            List of case records.
+
+        Raises:
+            SalesforceManagerError: If max_records is out of range.
+
         """
-        Get all cases
-        :return: {list} List of the cases
-        """
-        _table = Table("Case")
-        query = Query.from_(_table)
-        for case_property in CASE_PROPERTIES:
-            query = query.select(Field(case_property))
-        return self.run_query(query.get_sql(quote_char=""))
+        if (
+            isinstance(max_records, bool)
+            or not isinstance(max_records, int)
+            or not 1 <= max_records <= MAX_RECORDS_LIMIT
+        ):
+            raise SalesforceManagerError(INVALID_MAX_RECORDS_MSG)
+        query: str = format_soql(
+            "SELECT {:literal} FROM Case ORDER BY CreatedDate DESC LIMIT {:literal}",
+            ", ".join(CASE_PROPERTIES),
+            str(max_records),
+        )
+        return self.run_query(query, max_records=max_records)
 
     def close_case(self, case_id):
         """
@@ -383,16 +455,38 @@ class SalesforceManager:
         self.validate_response(result, f"Unable to add comment to case {case_id}")
         return True
 
-    def run_query(self, query, delete_attributes=True):
+    def run_query(
+        self,
+        query: str,
+        delete_attributes: bool = True,
+        max_records: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Execute a SOQL query and paginate up to max_records.
+
+        Args:
+            query: SOQL query string to execute.
+            delete_attributes: Whether to remove Salesforce metadata attributes.
+            max_records: Optional cap on total records collected across pages.
+
+        Returns:
+            List of record dictionaries.
+
+        """
         results = self.sf.query(query)
 
-        records = results.get("records", [])
-        done = results.get("done")
+        records: list[dict[str, Any]] = list(results.get("records") or [])
+        done = bool(results.get("done", True))
 
-        while not done:
-            results = self.sf.query_more(results.get("nextRecordsUrl"), True)
-            records.extend(results.get("records", []))
-            done = results.get("done")
+        while not done and (max_records is None or len(records) < max_records):
+            next_records_url = results.get("nextRecordsUrl")
+            if not next_records_url:
+                break
+            results = self.sf.query_more(next_records_url, True)
+            records.extend(results.get("records") or [])
+            done = bool(results.get("done", True))
+
+        if max_records is not None:
+            records = records[:max_records]
 
         if delete_attributes:
             for record in records:
