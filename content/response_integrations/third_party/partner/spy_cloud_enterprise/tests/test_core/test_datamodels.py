@@ -225,12 +225,17 @@ class TestCaseInsight:
         # Severity is conveyed by a word, legible without color perception.
         assert "HIGH RISK" in high_markup
         assert "REVIEW" in low_markup
-        # The <h2> tag itself sets no color, so the title inherits the theme's
-        # text color and stays readable on dark backgrounds. (The badge span
-        # sets its own color, which is fine — it controls its own background.)
-        h2_tag = high_markup.split(">", 1)[0]
-        assert h2_tag.startswith("<h2")
-        assert "color:" not in h2_tag
+        # The insight title already names the table, so the content repeats no heading.
+        assert "<h2" not in high_markup
+
+    def test_build_case_insight_html_hides_empty_columns(self) -> None:
+        row = {"Severity Label": "high", "Email": "jane@acme.com", "Username": "", "Malware Family": ""}
+
+        markup = datamodels.build_case_insight_html([row])
+
+        assert ">Email</th>" in markup
+        assert ">Username</th>" not in markup
+        assert ">Malware Family</th>" not in markup
 
     def test_build_case_insight_html_caps_rows(self) -> None:
         rows = [datamodels.event_row("Alert", _event_props()) for _ in range(30)]

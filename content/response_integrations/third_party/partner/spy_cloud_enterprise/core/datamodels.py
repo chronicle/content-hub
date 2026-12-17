@@ -644,16 +644,20 @@ def build_case_insight_html(rows: list[dict[str, Any]]) -> str:
             "vertical-align:middle;'>REVIEW</span>"
         )
 
+    shown = rows[:INSIGHT_MAX_ROWS]
+    # Leave out columns that are empty on every shown row so the rest have room.
+    columns = [column for column in _INSIGHT_COLUMNS if any(_clean_str(row.get(column)) for row in shown)]
+
     header = "".join(
         f"<th style='padding:4px 8px;text-align:left;border-bottom:1px solid #ccc;'>{html.escape(column)}</th>"
-        for column in _INSIGHT_COLUMNS
+        for column in columns
     )
 
     body_rows: list[str] = []
-    for row in rows[:INSIGHT_MAX_ROWS]:
+    for row in shown:
         cells = "".join(
             f"<td style='padding:2px 8px;border-bottom:1px solid #eee;'>{html.escape(_clean_str(row.get(column)))}</td>"
-            for column in _INSIGHT_COLUMNS
+            for column in columns
         )
         body_rows.append(f"<tr>{cells}</tr>")
 
@@ -667,8 +671,7 @@ def build_case_insight_html(rows: list[dict[str, Any]]) -> str:
         )
 
     return (
-        f"<h2 style='margin:0 0 4px;'>SpyCloud Watchlist Exposures &nbsp;{badge}</h2>"
-        f"<p style='margin:0 0 8px;'>{total} exposure(s) on this case &mdash; "
+        f"<p style='margin:0 0 8px;'>{badge} &nbsp;{total} exposure(s) on this case &mdash; "
         f"{high_risk} high risk, {with_password} with a plaintext password.</p>"
         f"<table style='border-collapse:collapse;width:100%;'>"
         f"<thead><tr>{header}</tr></thead>"

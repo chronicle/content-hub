@@ -36,7 +36,7 @@ from TIPCommon.transformation import construct_csv
 from ..core import datamodels
 from ..core.Constants import (
     GET_WATCHLIST_EXPOSURES_SCRIPT_NAME,
-    INTEGRATION_NAME,
+    INTEGRATION_IDENTIFIER,
 )
 
 SCRIPT_NAME = GET_WATCHLIST_EXPOSURES_SCRIPT_NAME
@@ -78,7 +78,7 @@ def main() -> None:
             # see the exposures at a glance, then keep the full detail in the
             # case-wall data table and JSON result.
             siemplify.create_case_insight(
-                triggered_by=INTEGRATION_NAME,
+                triggered_by=INTEGRATION_IDENTIFIER,
                 title=EXPOSURES_TABLE_NAME,
                 content=datamodels.build_case_insight_html(rows),
                 entity_identifier="",

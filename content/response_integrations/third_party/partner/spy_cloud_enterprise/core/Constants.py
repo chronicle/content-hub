@@ -5,6 +5,9 @@ from __future__ import annotations
 # rather than the Marketplace display name.
 INTEGRATION_NAME = "SpyCloud Enterprise"
 INTEGRATION_DISPLAY_NAME = "SpyCloud Enterprise Threat Protection"
+# The exact identifier, for places that match it literally (insights show the
+# integration logo only when "triggered by" is the identifier).
+INTEGRATION_IDENTIFIER = "SpyCloudEnterprise"
 
 # Actions
 PING_SCRIPT_NAME = f"{INTEGRATION_DISPLAY_NAME} - Ping"
