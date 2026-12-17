@@ -381,3 +381,53 @@ def get_splunk_queries(query: str) -> list[str]:
             ) from error
 
     return [query]
+
+
+def escape_spl_string(value: object) -> str:
+    """Escape a value for safe interpolation inside a double-quoted Splunk SPL string.
+
+    Escapes backslashes before double quotes and neutralizes CR/LF/NUL control
+    characters so untrusted input cannot break out of a quoted SPL literal.
+
+    Args:
+        value: Untrusted value to embed inside double quotes in an SPL query.
+
+    Returns:
+        SPL-escaped string without surrounding double quotes, or an empty string if
+        ``value`` is ``None``.
+    """
+    if value is None:
+        return ""
+
+    text = str(value)
+    return (
+        text.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\r", "\\r")
+        .replace("\n", "\\n")
+        .replace("\x00", "")
+    )
+
+
+def is_position_in_double_quotes(text: str, position: int) -> bool:
+    """Return True if ``position`` lies inside an open double-quoted literal in ``text``.
+
+    Args:
+        text: The SPL template string.
+        position: Zero-based character offset to check.
+
+    Returns:
+        True if ``position`` is inside an unclosed double-quoted string, else False.
+    """
+    in_quotes = False
+    index = 0
+    end = min(position, len(text))
+    while index < end:
+        char = text[index]
+        if char == "\\" and in_quotes:
+            index += 2
+            continue
+        if char == '"':
+            in_quotes = not in_quotes
+        index += 1
+    return in_quotes
