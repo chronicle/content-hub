@@ -48,7 +48,7 @@ The Git Sync integration provides bidirectional synchronization between SecOps a
 |--------------------------------|---------------------------------------------------|----------|---------|
 | **Repo URL**                   | Git repository URL (HTTPS or SSH)                 | ✅ | - |
 | **Branch**                     | Git branch to sync with                           | ✅ | `main` |
-| **Git Server Fingerprint**     | Git Server Fingerprint (`SHA256:...` or `MD:...`) | ❌ | `None` |
+| **Git Server Fingerprint**     | SHA256 or MD5 SSH host key fingerprint (`SHA256:...` or `MD5:...`). Required for SSH `Repo URL` (`git@` / `ssh://`) unless configured in system `known_hosts`; optional for HTTPS | ❌ (Required for SSH) | `None` |
 | **Git Username**               | Username for Git authentication                   | ❌ | `None` |
 | **Git Password/Token/SSH Key** | Authentication credential                         | ✅ | - |
 | **Commit Author**              | Author information for commits                    | ❌ | `GitSync <gitsync@siemplify.co>` |
