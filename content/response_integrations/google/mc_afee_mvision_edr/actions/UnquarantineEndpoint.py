@@ -93,10 +93,7 @@ def main():
         for entity in suitable_entities:
             siemplify.LOGGER.info(f"Started processing entity: {entity.identifier}")
             for host in hosts:
-                if (
-                    entity.identifier.lower() == host.hostname.lower()
-                    or entity.identifier in [item.ip for item in host.net_interfaces]
-                ):
+                if host.matches_identifier(entity.identifier):
                     if entity not in successful_entities:
                         mvision_edr_manager.quarantine_unquarantine_endpoint(
                             host.ma_guid, quarantine=False
