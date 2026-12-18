@@ -7,7 +7,7 @@ import logging
 import re
 import urllib.parse
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any
 
 from .constants import (
     DEFAULT_FLARE_APP_URL,
@@ -95,7 +95,7 @@ def parse_tenant_ids(value: Any) -> list:
     return tenant_ids
 
 
-def extract_flare_error_message(response) -> Optional[str]:
+def extract_flare_error_message(response) -> str | None:
     """Parse Flare API error JSON into a short operator-facing message.
 
     Prefers ``error.message`` and ``error.code`` (as in the Flare API playground),
@@ -227,7 +227,7 @@ def utc_now_iso() -> str:
     return utc_now().strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def parse_iso_timestamp(value: Optional[str]) -> Optional[datetime]:
+def parse_iso_timestamp(value: str | None) -> datetime | None:
     if not value or not isinstance(value, str):
         return None
     raw = value.strip()
@@ -244,7 +244,7 @@ def parse_iso_timestamp(value: Optional[str]) -> Optional[datetime]:
     return parsed.astimezone(timezone.utc)
 
 
-def format_flare_timestamp(value: Optional[str]) -> Optional[str]:
+def format_flare_timestamp(value: str | None) -> str | None:
     """Normalize UI/checkpoint timestamps to Flare-friendly ISO-8601 UTC.
 
     Fractional seconds are kept. The ingestion watermark is a Flare
@@ -294,7 +294,7 @@ def default_backfill_start(backfill_days: Any) -> str:
     return start_ist.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def parse_csv_list(raw: Optional[str]) -> list:
+def parse_csv_list(raw: str | None) -> list:
     """Parse comma/semicolon/pipe-separated values (or a JSON list) into a list."""
     if raw is None:
         return []
@@ -353,7 +353,7 @@ def _normalize_filter_token(value: Any) -> str:
     return text
 
 
-def _option_key_and_labels(item: Any, extra_label_map: Optional[dict] = None) -> Optional[dict]:
+def _option_key_and_labels(item: Any, extra_label_map: dict | None = None) -> dict | None:
     """
     Normalize one Flare filter catalog entry to
     {"key": <api value>, "label": <display>, "labels": set()}.
@@ -412,7 +412,7 @@ def _option_key_and_labels(item: Any, extra_label_map: Optional[dict] = None) ->
 
 def _extract_categorized_filter_options(
     categories: list,
-    extra_label_map: Optional[dict] = None,
+    extra_label_map: dict | None = None,
 ) -> list:
     """
     Build options from Flare /events/filters/types categories payload.
@@ -456,7 +456,7 @@ def _extract_categorized_filter_options(
 
 def extract_filter_options(
     raw: Any,
-    extra_label_map: Optional[dict] = None,
+    extra_label_map: dict | None = None,
 ) -> list:
     """
     Flatten Flare severity/type filter payloads into option dicts.
@@ -636,9 +636,9 @@ def extract_event_timestamp(event: dict) -> str:
     return ""
 
 
-def max_event_timestamp(events: list) -> Optional[str]:
-    best_ts: Optional[str] = None
-    best_dt: Optional[datetime] = None
+def max_event_timestamp(events: list) -> str | None:
+    best_ts: str | None = None
+    best_dt: datetime | None = None
     for event in events:
         if not isinstance(event, dict):
             continue
@@ -705,7 +705,7 @@ def parse_max_records(
     return number
 
 
-def parse_optional_iso_date(value: Any, name: str) -> Optional[str]:
+def parse_optional_iso_date(value: Any, name: str) -> str | None:
     """Validate an ISO 8601 date/time input; return it normalised to UTC (or None)."""
     text = str(value if value is not None else "").strip()
     if not text:

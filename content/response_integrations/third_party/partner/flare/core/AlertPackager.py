@@ -9,6 +9,7 @@ import uuid
 from typing import Any
 from urllib.parse import urlparse
 
+from soar_sdk.SiemplifyConnectorsDataModel import AlertInfo
 from soar_sdk.SiemplifyUtils import unix_now
 
 from .constants import (
@@ -749,9 +750,6 @@ def create_alerts(
     Case grouping is left to the connector's Alert Grouping rule in Google
     SecOps, which runs after return_package(). rule_generator is Flare-{title}.
     """
-    # Import here so managers stay importable outside the SecOps runtime.
-    from soar_sdk.SiemplifyConnectorsDataModel import AlertInfo
-
     if not events:
         return []
 

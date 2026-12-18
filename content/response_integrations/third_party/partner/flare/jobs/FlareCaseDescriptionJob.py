@@ -12,6 +12,7 @@ from urllib.parse import quote
 
 from requests.exceptions import HTTPError, JSONDecodeError
 from TIPCommon.base.job.job_case import JobCase
+from TIPCommon.data_models import CaseDataStatus
 from TIPCommon.rest.soar_api import get_case_overview_details
 from TIPCommon.rest.soar_platform_clients.api_client_factory import get_soar_client
 from TIPCommon.rest.soar_platform_clients.one_platform_soar_api import OnePlatformSoarApi
@@ -126,8 +127,6 @@ def _list_row_is_closed(row: dict[str, Any]) -> bool | None:
     if isinstance(status, (int, float)):
         # CaseDataStatus.CLOSED == 2; OPENED/NEW/etc. are open-ish for sync.
         try:
-            from TIPCommon.data_models import CaseDataStatus
-
             return int(status) == int(CaseDataStatus.CLOSED)
         except Exception:
             return int(status) == 2

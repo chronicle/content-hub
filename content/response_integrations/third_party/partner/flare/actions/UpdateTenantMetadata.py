@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from TIPCommon.extraction import extract_action_param
+
 from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
 from soar_sdk.SiemplifyAction import SiemplifyAction
 from soar_sdk.SiemplifyUtils import output_handler
@@ -20,11 +22,11 @@ def main() -> None:
     event_uid = ""
 
     try:
-        event_uid = siemplify.extract_action_param("Event UID", is_mandatory=True, print_value=True)
-        severity = siemplify.extract_action_param("Severity", print_value=True)
-        tags = siemplify.extract_action_param("Tags", print_value=True)
-        notes = siemplify.extract_action_param("Notes", print_value=True)
-        tenant_override = siemplify.extract_action_param("Tenant ID", print_value=True)
+        event_uid = extract_action_param(siemplify, param_name="Event UID", is_mandatory=True, print_value=True)
+        severity = extract_action_param(siemplify, param_name="Severity", print_value=True)
+        tags = extract_action_param(siemplify, param_name="Tags", print_value=True)
+        notes = extract_action_param(siemplify, param_name="Notes", print_value=True)
+        tenant_override = extract_action_param(siemplify, param_name="Tenant ID", print_value=True)
         event_uid = require_non_empty(event_uid, "Event UID")
 
         manager = build_manager(siemplify, tenant_override)
@@ -47,8 +49,7 @@ def main() -> None:
         output_message = (
             f"Error executing action {UPDATE_TENANT_METADATA_SCRIPT_NAME}. Reason: {format_user_facing_error(exc)}"
         )
-        siemplify.LOGGER.error(output_message)
-        siemplify.LOGGER.exception(exc)
+        siemplify.LOGGER.exception(output_message)
 
     siemplify.LOGGER.info("----------------- Main - Finished -----------------")
     siemplify.LOGGER.info(f"Status: {status}, Result: {result_value}")

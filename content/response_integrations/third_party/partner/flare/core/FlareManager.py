@@ -10,6 +10,8 @@ HTTP 401.
 
 from __future__ import annotations
 
+from typing import Any
+
 import hashlib
 import logging
 import os
@@ -17,7 +19,6 @@ import tempfile
 import threading
 import time
 import urllib.parse
-from typing import Optional
 
 import requests
 from flareio import FlareApiClient
@@ -162,7 +163,7 @@ class _RequestPace:
 
 def _wait_for_rate_limit(reason: str = "HTTP 429") -> None:
     wait = float(FLARE_RATE_LIMIT_RETRY_WAIT_SECONDS)
-    logger.warning(
+    logger.warn(
         "Flare rate limit reached (%s). Waiting %.0f seconds before retry.",
         reason,
         wait,
@@ -186,7 +187,7 @@ class _FlareRetry(Retry):
                     parsed = None
                 if parsed is not None:
                     wait = max(wait, float(parsed))
-            logger.warning(
+            logger.warn(
                 "Flare rate limit reached (HTTP 429). Waiting %.0f seconds before retry.",
                 wait,
             )
@@ -229,8 +230,8 @@ class _TimeoutHTTPAdapter(HTTPAdapter):
         self,
         *args,
         timeout=DEFAULT_HTTP_TIMEOUT,
-        basic_pace: Optional[_RequestPace] = None,
-        search_pace: Optional[_RequestPace] = None,
+        basic_pace: _RequestPace | None = None,
+        search_pace: _RequestPace | None = None,
         **kwargs,
     ):
         self._default_timeout = timeout
@@ -286,6 +287,7 @@ class FlareManager:
         tenant_id: int,
         api_url: str = DEFAULT_FLARE_API_URL,
         logger_instance=None,
+        ssl_verify: bool = True,
     ) -> None:
         if not api_key:
             raise FlareException("Flare API Key is required.")
@@ -293,7 +295,7 @@ class FlareManager:
         self.tenant_id = int(tenant_id or 0)
         self.api_url = (api_url or DEFAULT_FLARE_API_URL).rstrip("/")
         self.logger = logger_instance or logger
-        self._session = _build_session(self.api_key, ssl_verify=True)
+        self._session = _build_session(self.api_key, ssl_verify=ssl_verify)
         # tenant_id scopes Firework API calls to the selected Flare tenant.
         self.client = FlareApiClient(
             api_key=self.api_key,
@@ -484,13 +486,13 @@ class FlareManager:
     @staticmethod
     def _feed_search_body(
         *,
-        from_token: Optional[str] = None,
+        from_token: str | None = None,
         size: int = 10,
-        severities: Optional[list] = None,
-        source_types: Optional[list] = None,
-        start_date: Optional[str] = None,
+        severities: list[str] | None = None,
+        source_types: list[str] | None = None,
+        start_date: str | None = None,
         start_date_op: str = "gt",
-    ) -> dict:
+    ) -> dict[str, Any]:
         page_size = cap_page_size(size, MAX_FLARE_PAGE_SIZE)
         search_body: dict = {"size": page_size, "order": "asc"}
         if from_token:
@@ -510,11 +512,11 @@ class FlareManager:
 
     def fetch_events_page(
         self,
-        from_token: Optional[str] = None,
+        from_token: str | None = None,
         size: int = 10,
-        severities: Optional[list] = None,
-        source_types: Optional[list] = None,
-        start_date: Optional[str] = None,
+        severities: list | None = None,
+        source_types: list | None = None,
+        start_date: str | None = None,
         start_date_op: str = "gt",
     ) -> dict:
         search_body = self._feed_search_body(
@@ -532,11 +534,11 @@ class FlareManager:
     def fetch_identifier_events_page(
         self,
         identifier_id,
-        from_token: Optional[str] = None,
+        from_token: str | None = None,
         size: int = 10,
-        severities: Optional[list] = None,
-        source_types: Optional[list] = None,
-        start_date: Optional[str] = None,
+        severities: list | None = None,
+        source_types: list | None = None,
+        start_date: str | None = None,
         start_date_op: str = "gt",
     ) -> dict:
         """POST /firework/v4/events/identifiers/{identifier_id}/_search."""
@@ -556,7 +558,7 @@ class FlareManager:
     def list_alert_rules(self) -> list:
         """GET /firework/v4/alerts/ with the response ``next`` cursor sent back as ``from``."""
         items: list = []
-        cursor: Optional[str] = None
+        cursor: str | None = None
         while len(items) < HARD_MAX_RECORDS:
             params: dict = {"size": MAX_FLARE_PAGE_SIZE, "order_type": "asc"}
             if cursor:
@@ -696,8 +698,8 @@ class FlareManager:
         method: str,
         path: str,
         *,
-        params: Optional[dict] = None,
-        json: Optional[dict] = None,
+        params: dict | None = None,
+        json: dict | None = None,
         context: str = "Flare API request",
     ):
         """
@@ -743,7 +745,7 @@ class FlareManager:
     ) -> list:
         """Cursor pagination: the response ``next`` token is sent back as ``from``."""
         items: list = []
-        cursor: Optional[str] = None
+        cursor: str | None = None
         while len(items) < max_records:
             payload = dict(body)
             payload["size"] = min(page_size, max_records - len(items))
@@ -761,7 +763,7 @@ class FlareManager:
         self,
         path: str,
         *,
-        params: Optional[dict],
+        params: dict | None,
         max_records: int,
         page_size: int = OFFSET_PAGE_SIZE,
         context: str = "Flare API request",
@@ -900,9 +902,9 @@ class FlareManager:
     def update_tenant_metadata(
         self,
         uid: str,
-        severity: Optional[str] = None,
-        tags: Optional[list] = None,
-        notes: Optional[str] = None,
+        severity: str | None = None,
+        tags: list | None = None,
+        notes: str | None = None,
     ) -> dict:
         """PATCH /firework/v4/events/tenant/metadata for one event."""
         body: dict = {}
@@ -931,10 +933,10 @@ class FlareManager:
 
     def search_global(
         self,
-        query: Optional[str] = None,
-        categories: Optional[list] = None,
-        from_date: Optional[str] = None,
-        to_date: Optional[str] = None,
+        query: str | None = None,
+        categories: list | None = None,
+        from_date: str | None = None,
+        to_date: str | None = None,
         max_records: int = 50,
     ) -> list:
         """POST /firework/v4/events/global/_search. Query is optional."""
@@ -971,8 +973,8 @@ class FlareManager:
 
     def list_identifiers(
         self,
-        identifier_types: Optional[list] = None,
-        is_disabled: Optional[bool] = None,
+        identifier_types: list | None = None,
+        is_disabled: bool | None = None,
         max_records: int = 50,
     ) -> list:
         """GET /firework/v4/identifiers/ with size/from cursor paging.
@@ -988,7 +990,7 @@ class FlareManager:
             if str(item).strip()
         ]
         items: list = []
-        cursor: Optional[str] = None
+        cursor: str | None = None
         while len(items) < max_records:
             size = min(page_size_cap, max_records - len(items))
             params: dict = {"size": size, "order_by": "id"}
@@ -1047,7 +1049,7 @@ class FlareManager:
         path = ENDPOINT_ASSET_ALERTS.format(asset_id=self._quote(identifier_id))
         return self._call("get", path, context="Get alert details")
 
-    def list_alert_channels(self, channel_type: Optional[str] = None) -> list:
+    def list_alert_channels(self, channel_type: str | None = None) -> list:
         params = {"type": channel_type} if channel_type else None
         data = self._call("get", ENDPOINT_ALERT_CHANNELS, params=params, context="List alert channels")
         return self._extract_items(data)
@@ -1056,8 +1058,8 @@ class FlareManager:
 
     def list_entities(
         self,
-        entity_type: Optional[str] = None,
-        query: Optional[str] = None,
+        entity_type: str | None = None,
+        query: str | None = None,
         max_records: int = 50,
     ) -> list:
         """POST /firework/v4/entities/global/_search with cursor paging."""
@@ -1090,7 +1092,7 @@ class FlareManager:
     def list_entity_relations(
         self,
         entity_id: str,
-        relation_types: Optional[list] = None,
+        relation_types: list | None = None,
         max_records: int = 50,
     ) -> list:
         """POST /firework/v4/entities/{id}/relations with filters.types and cursor paging."""

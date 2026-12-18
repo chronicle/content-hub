@@ -16,6 +16,7 @@ import time
 
 from soar_sdk.SiemplifyConnectors import SiemplifyConnectorExecution
 from soar_sdk.SiemplifyUtils import output_handler
+from TIPCommon.extraction import extract_connector_param
 
 from ..core.AlertPackager import create_alerts
 from ..core.constants import (
@@ -170,26 +171,26 @@ def main(is_test_run: bool):
     siemplify.script_name = THREAT_FINDINGS_CONNECTOR_NAME
     alerts = []
 
-    flare_api_key = siemplify.extract_connector_param(param_name="Flare API Key")
-    flare_tenant_id = siemplify.extract_connector_param(param_name="Flare Tenant ID")
+    flare_api_key = extract_connector_param(siemplify, param_name="Flare API Key")
+    flare_tenant_id = extract_connector_param(siemplify, param_name="Flare Tenant ID")
     # Empty = fetch all values from Flare filter APIs (case-insensitive resolve).
-    severity_filter = siemplify.extract_connector_param(
-        param_name="Severity Filter", default_value=""
+    severity_filter = extract_connector_param(
+        siemplify, param_name="Severity Filter", default_value=""
     )
-    source_types_filter = siemplify.extract_connector_param(
-        param_name="Source Types Filter", default_value=""
+    source_types_filter = extract_connector_param(
+        siemplify, param_name="Source Types Filter", default_value=""
     )
-    fetch_via_alerts = siemplify.extract_connector_param(
-        param_name="Fetch Via Alerts", default_value="false"
+    fetch_via_alerts = extract_connector_param(
+        siemplify, param_name="Fetch Via Alerts", default_value="false"
     )
-    ingest_full = siemplify.extract_connector_param(
-        param_name="Ingest Full Event", default_value="true"
+    ingest_full = extract_connector_param(
+        siemplify, param_name="Ingest Full Event", default_value="true"
     )
-    backfill_range_days = siemplify.extract_connector_param(
-        param_name="Backfill Range (Days)"
+    backfill_range_days = extract_connector_param(
+        siemplify, param_name="Backfill Range (Days)"
     )
-    auto_remediate = siemplify.extract_connector_param(
-        param_name="Auto Remediate", default_value="true"
+    auto_remediate = extract_connector_param(
+        siemplify, param_name="Auto Remediate", default_value="true"
     )
 
     try:
@@ -236,8 +237,10 @@ def main(is_test_run: bool):
             )
             deadline = None
             if not is_test_run:
-                timeout_raw = siemplify.extract_connector_param(
-                    param_name="PythonProcessTimeout", default_value="930"
+                timeout_raw = extract_connector_param(
+                    siemplify,
+                    param_name="PythonProcessTimeout",
+                    default_value="930",
                 )
                 try:
                     timeout_seconds = int(str(timeout_raw).strip())

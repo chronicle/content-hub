@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from SiemplifyUtils import unix_now
+from soar_sdk.SiemplifyUtils import unix_now
 from TIPCommon.base.job.base_sync_job import BaseSyncJob
 from TIPCommon.base.job.job_case import JobCase
 from TIPCommon.rest.custom_types import HttpMethod

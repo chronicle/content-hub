@@ -230,6 +230,7 @@ def test_grouping_uses_identifier_name_not_victim_domain(monkeypatch) -> None:
             self.case_tags = []
 
     monkeypatch.setattr(connectors_dm, "AlertInfo", FakeAlertInfo)
+    monkeypatch.setattr(packager_mod, "AlertInfo", FakeAlertInfo)
     siemplify = SimpleNamespace(
         context=SimpleNamespace(
             connector_info=SimpleNamespace(environment="Default Environment")
@@ -280,6 +281,7 @@ def test_severity_uses_metadata_not_tenant_override(monkeypatch) -> None:
             self.case_tags = []
 
     monkeypatch.setattr(connectors_dm, "AlertInfo", FakeAlertInfo)
+    monkeypatch.setattr(packager_mod, "AlertInfo", FakeAlertInfo)
     siemplify = SimpleNamespace(
         context=SimpleNamespace(
             connector_info=SimpleNamespace(environment="Default Environment")
@@ -356,6 +358,7 @@ def test_create_alerts_sets_name_and_description(monkeypatch) -> None:
             self.alert_metadata = {}
 
     monkeypatch.setattr(connectors_dm, "AlertInfo", FakeAlertInfo)
+    monkeypatch.setattr(packager_mod, "AlertInfo", FakeAlertInfo)
 
     siemplify = SimpleNamespace(
         context=SimpleNamespace(
@@ -367,9 +370,7 @@ def test_create_alerts_sets_name_and_description(monkeypatch) -> None:
     assert len(alerts) == 1
     alert = alerts[0]
     assert alert.name == f"Market listing: {event['data']['title']}"
-    assert alert.rule_generator == (
-        f"{VENDOR_NAME}-{event['data']['title']}-1-listing"
-    )
+    assert alert.rule_generator == f"{VENDOR_NAME}-{event['data']['title']}"
     assert alert.source_system_url == event["metadata"]["flare_url"]
     assert alert.source_rule_identifier == event["metadata"]["uid"]
     assert alert.alert_metadata == {}
@@ -398,6 +399,7 @@ def test_create_alerts_copies_alert_rule_into_metadata(monkeypatch) -> None:
             self.alert_metadata = {}
 
     monkeypatch.setattr(connectors_dm, "AlertInfo", FakeAlertInfo)
+    monkeypatch.setattr(packager_mod, "AlertInfo", FakeAlertInfo)
     siemplify = SimpleNamespace(
         context=SimpleNamespace(
             connector_info=SimpleNamespace(environment="Default Environment")

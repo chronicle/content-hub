@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Optional
 
 from .constants import (
     DEFAULT_FLARE_PAGE_SIZE,
@@ -86,7 +85,7 @@ logger = logging.getLogger(__name__)
 def reconcile_checkpoint(
     tenant_state: dict,
     backfill_range_days: str = "0",
-    config_snapshot: Optional[dict] = None,
+    config_snapshot: dict | None = None,
     logger_instance=None,
 ) -> dict:
     """
@@ -152,9 +151,9 @@ class IngestionPipeline:
         source_types_filter: str = "",
         ingest_full_event: bool = True,
         backfill_range_days: str = "0",
-        max_events: Optional[int] = None,
+        max_events: int | None = None,
         fetch_mode: str = FETCH_MODE_EVENTS,
-        deadline_monotonic: Optional[float] = None,
+        deadline_monotonic: float | None = None,
         logger_instance=None,
     ) -> None:
         self.flare = flare_manager
@@ -223,7 +222,7 @@ class IngestionPipeline:
             "ingest_full_event": self.ingest_full_event,
         }
 
-    def _prepare_events(self, items: list, seen: Optional[set] = None) -> tuple:
+    def _prepare_events(self, items: list, seen: set | None = None) -> tuple:
         """Enrich new events. UIDs already collected in this run are not enriched."""
         prepared = []
         skipped = 0
@@ -245,10 +244,10 @@ class IngestionPipeline:
         state: dict,
         fetch_page,
         *,
-        severities: Optional[list],
-        source_types: Optional[list],
-        remaining: Optional[int],
-        seen: Optional[set] = None,
+        severities: list | None,
+        source_types: list | None,
+        remaining: int | None,
+        seen: set | None = None,
     ) -> tuple:
         """Page one feed until it ends or ``remaining`` new events are collected."""
         from_token = state.get("last_next_token") or None
@@ -421,7 +420,7 @@ class IngestionPipeline:
             )
         return selected, skipped_groups
 
-    def _run_events(self, checkpoint: Optional[dict]) -> dict:
+    def _run_events(self, checkpoint: dict | None) -> dict:
         self._resolve_filters()
         state = reconcile_checkpoint(
             dict(checkpoint or {}),
@@ -446,7 +445,7 @@ class IngestionPipeline:
             "message": f"Fetched {total_fetched} Flare event(s) ({ingest_mode}).",
         }
 
-    def _run_alerts(self, checkpoint: Optional[dict]) -> dict:
+    def _run_alerts(self, checkpoint: dict | None) -> dict:
         """List tenant alert rules, then search each identifier's event feed."""
         state = dict(checkpoint or {})
         feeds = state.get("alert_feeds")
@@ -622,7 +621,7 @@ class IngestionPipeline:
             "message": message,
         }
 
-    def run(self, checkpoint: Optional[dict] = None) -> dict:
+    def run(self, checkpoint: dict | None = None) -> dict:
         """Fetch pages until exhausted or max_events; return findings + checkpoint."""
         if self.fetch_mode == FETCH_MODE_ALERTS:
             return self._run_alerts(checkpoint)

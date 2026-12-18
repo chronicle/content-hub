@@ -12,9 +12,10 @@ import json
 import logging
 import re
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Any
 from urllib.parse import quote, unquote
 
+from TIPCommon.data_models import CaseDataStatus
 from TIPCommon.rest.custom_types import HttpMethod
 from TIPCommon.rest.soar_api import validate_response
 from TIPCommon.rest.soar_platform_clients.api_client_factory import get_soar_client
@@ -83,7 +84,7 @@ _EVENT_NEST_KEYS = (
 )
 
 
-def _normalize_uid(value: Any) -> Optional[str]:
+def _normalize_uid(value: Any) -> str | None:
     """Return a non-empty uid string, or None."""
     if value is None:
         return None
@@ -117,7 +118,7 @@ def _uid_from_flare_url(url: Any, found: set) -> None:
             found.add(uid)
 
 
-def _as_mapping(value: Any) -> Optional[dict]:
+def _as_mapping(value: Any) -> dict | None:
     if isinstance(value, dict):
         return value
     if isinstance(value, str):
@@ -332,7 +333,7 @@ def _add_extension_flare_uid(alert: Any, found: set) -> None:
             _add_uid_string(extensions.get(key), found)
 
 
-def extract_flare_uids_from_obj(obj: Any, found: Optional[set] = None) -> set:
+def extract_flare_uids_from_obj(obj: Any, found: set | None = None) -> set:
     """
     Extract Flare UIDs from every alert/event on the fetched case.
 
@@ -463,8 +464,6 @@ def _list_row_is_closed(row: dict[str, Any]) -> bool:
         return status
     if isinstance(status, (int, float)):
         try:
-            from TIPCommon.data_models import CaseDataStatus
-
             return int(status) == int(CaseDataStatus.CLOSED)
         except Exception:
             return int(status) == 2
@@ -536,7 +535,7 @@ class SoarRemediator:
         flare_manager,
         siemplify,
         rule_generator: str = VENDOR_NAME,
-        state: Optional[dict] = None,
+        state: dict | None = None,
         logger_instance=None,
     ) -> None:
         self.flare = flare_manager
@@ -553,7 +552,7 @@ class SoarRemediator:
     def _log(self, level: str, msg: str, *args) -> None:
         safe_log(self.logger, level, msg, *args)
 
-    def get_query_start_time(self) -> Optional[datetime]:
+    def get_query_start_time(self) -> datetime | None:
         """
         Return the last successful remediation timestamp.
 
@@ -562,7 +561,7 @@ class SoarRemediator:
         """
         return parse_iso_timestamp(self.state.get("last_successful_check_timestamp"))
 
-    def _query_start_ms(self, start_time: Optional[datetime]) -> int:
+    def _query_start_ms(self, start_time: datetime | None) -> int:
         """Closed-case search lower bound, with a short lookback overlap.
 
         Checkpoint still advances to the current run time. The lookback only
@@ -579,7 +578,7 @@ class SoarRemediator:
     # Case discovery helpers (ListCases / GetCase via connector session)
     # ------------------------------------------------------------------
 
-    def _one_platform_client(self) -> Optional[OnePlatformSoarApi]:
+    def _one_platform_client(self) -> OnePlatformSoarApi | None:
         """Return the One Platform SOAR client for this connector, or None."""
         try:
             client = get_soar_client(self.siemplify)
@@ -810,7 +809,7 @@ class SoarRemediator:
         events = self._fetch_involved_events(client, case_id)
         return self._normalize_one_platform_case(overview, events)
 
-    def _remember_tickets(self, tickets: Optional[list]) -> None:
+    def _remember_tickets(self, tickets: list | None) -> None:
         """Keep ticket ids this connector packaged so later closes can be matched."""
         tracked = [
             str(item).strip()
@@ -838,7 +837,7 @@ class SoarRemediator:
             return False
         return bool(self._ticket_ids_in(case_obj) & tracked)
 
-    def _search_closed_cases(self, start_time: Optional[datetime]) -> list:
+    def _search_closed_cases(self, start_time: datetime | None) -> list:
         """Closed Flare cases since the baseline via One Platform ListCases."""
         since_ms = self._query_start_ms(start_time)
         client = self._one_platform_client()
@@ -862,7 +861,7 @@ class SoarRemediator:
                 break
         return cases
 
-    def fetch_closed_flare_cases(self, start_time: Optional[datetime]) -> list:
+    def fetch_closed_flare_cases(self, start_time: datetime | None) -> list:
         """Return tracked closed cases. Untracked closes are ignored."""
         tracked = [
             str(item).strip()
@@ -953,13 +952,13 @@ class SoarRemediator:
         message: str,
         *,
         applied: int = 0,
-        applied_uids: Optional[list] = None,
+        applied_uids: list | None = None,
         checked: int = 0,
         skipped: int = 0,
         pending_count: int = 0,
         checkpoint_used: str = "",
-        new_checkpoint: Optional[str] = None,
-        errors: Optional[list] = None,
+        new_checkpoint: str | None = None,
+        errors: list | None = None,
     ) -> dict:
         return {
             "message": message,
@@ -974,7 +973,7 @@ class SoarRemediator:
             "state": self.state,
         }
 
-    def run_once(self, ingest_tickets: Optional[list] = None) -> dict:
+    def run_once(self, ingest_tickets: list | None = None) -> dict:
         self._remember_tickets(ingest_tickets)
         start_time = self.get_query_start_time()
         current_run = utc_now_iso()
