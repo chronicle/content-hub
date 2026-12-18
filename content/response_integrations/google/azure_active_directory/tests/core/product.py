@@ -38,6 +38,11 @@ class AzureADProduct(abc.ABC):
     revoke_session_results: dict[str, dict[str, Any]] = field(default_factory=dict)
     # simulate global API failure
     _fail_all_requests: bool = field(default=False)
+    # users that should return 404 on membership lookups
+    not_found_users: set[str] = field(default_factory=set)
+
+    def mark_user_not_found(self, user_principal_name: str) -> None:
+        self.not_found_users.add(user_principal_name.lower())
 
     def add_user(self, user_principal_name: str, data: dict[str, Any]) -> None:
         self.users[user_principal_name.lower()] = data
