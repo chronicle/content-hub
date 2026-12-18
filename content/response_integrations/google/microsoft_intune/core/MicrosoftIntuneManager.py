@@ -155,7 +155,7 @@ class MicrosoftIntuneManager:
             response = self.session.get(url, params=params)
             self.validate_response(response)
             json_result = response.json()
-            results.extend(json_result.get("value", []))
+            results.extend(json_result.get("value") or [])
             url = json_result.get("@odata.nextLink")
             params = None
 
@@ -408,7 +408,11 @@ class MicrosoftIntuneManager:
                 ) from error
 
             try:
-                if response.json().get("message") == error_msg:
+                response_json = response.json()
+                if (
+                    isinstance(response_json, dict)
+                    and response_json.get("message") == error_msg
+                ):
                     return
             except ValueError:
                 pass
