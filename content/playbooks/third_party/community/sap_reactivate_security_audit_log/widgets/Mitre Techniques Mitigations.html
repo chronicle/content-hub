@@ -9,7 +9,6 @@
   <link
       href='https://fonts.googleapis.com/css?family=Source Sans Pro'
       rel='stylesheet'>
-  <script src="https://code.jquery.com/jquery-3.5.1.min.js"></script>
   <title>Query Widget</title>
   <style>
       :root {
@@ -324,207 +323,243 @@
     </div>
   </div>
 </div>
+<textarea id="action-list-data-json" style="display:none !important;">[{stepInstanceName}.JsonResult]</textarea>
 <script>
-    $(document).ready(() => {
-        if ($("body").css("background-color") === "rgb(255, 255, 255)") {
-            $(".logo svg path").attr("fill", "black");
-        } else {
-            $(".logo svg path").attr("fill", "white");
+    document.addEventListener("DOMContentLoaded", () => {
+        const bgColor = getComputedStyle(document.body).backgroundColor;
+        const logoPaths = document.querySelectorAll(".logo path");
+        const fillColor = bgColor === "rgb(255, 255, 255)" ? "black" : "white";
+        logoPaths.forEach(path => path.setAttribute("fill", fillColor));
+
+        let actionListData = [];
+        try {
+            const rawData = document.getElementById("action-list-data-json")?.value.trim() || "";
+            if (rawData) {
+                const parsed = JSON.parse(rawData);
+                if (Array.isArray(parsed)) {
+                    actionListData = parsed;
+                }
+            }
+        } catch (error) {
+            console.error("Error parsing widget data:", error);
         }
 
-        const actionListData = [{stepInstanceName}.JsonResult];
         if (!actionListData.length) {
             return;
         }
 
-        entityDisplayed(actionListData[0]);
-
-        createLeftMenu();
-
-        $(".left-side").click(event => {
-            const arrayLeftSide = $(".left-menu-item");
-            const id = event.target.id;
-
-            $.each(arrayLeftSide, (key, value) => {
-                if (value.id === id) {
-                    $(`#${value.id}`).addClass("active");
-                } else {
-                    $(`#${value.id}`).removeClass("active");
-                }
-            });
-
-            const object = actionListData.find(el => {
-                if (el.Entity) {
-                    return removeSpecialSymbols(el.Entity) === id.split("--__split__--")[0];
-                }
-            });
-
-            entityDisplayed(object);
-
-            $("#right-menu").scrollTop(0);
-        });
-
-        function entityDisplayed(el) {
-            const dataCount = el.EntityResult.mitigations.length;
-            if (dataCount === 1) {
-                $("#counter-title").html("MITIGATION");
-            } else {
-                $("#counter-title").html("MITIGATIONS");
+        function sanitizeUrl(url) {
+            if (!url || typeof url !== "string") {
+                return "";
             }
-
-            $("#counter").html(dataCount);
-            $("#title-display-value").html(el.Entity)
-
-            const iterListData = el.EntityResult.mitigations;
-            let mhtml = "";
-            $.each(iterListData, (key, el) => {
-                mhtml += "<tr>";
-
-                mhtml += "<td>" + createTitleId(el) + "</td>";
-
-                mhtml += "<td>" +
-                    fieldExists(el.name)
-                    + "</td>";
-
-                mhtml += "<td>" +
-                    getCollapsableEscapedHTML(
-                        fieldExists(el.description)
-                    )
-                    + "</td>";
-
-                mhtml += "</tr>";
-            });
-
-            $("#main-table-body").html(mhtml);
-
-            /* Toggle off a column if all the values in it are "N/A" */
-            $("th").each(function (idx, _) {
-                const check = Boolean(
-                    $("tbody tr").find("td:eq(" + idx + ")").filter(function () {
-                        return ["N/A", ""].includes($.trim($(this).text())) ? 0 : 1;
-                    }).length
-                );
-
-                $("tr").find("td:eq(" + idx + "), th:eq(" + idx + ")").toggle(check);
-            });
-
-            function fieldExists(field, toFormatData = true) {
-                if (toFormatData) {
-                    field = formatData(field);
-                }
-                return [undefined, ""].includes(field) ? "N/A" : field;
+            try {
+                const parsed = new URL(url, window.location.origin);
+                return (parsed.protocol === "https:" || parsed.protocol === "http:") ? parsed.href : "";
+            } catch {
+                return "";
             }
-
-            function formatData(data) {
-                const isObject = obj => obj && obj.constructor === ({}).constructor;
-                const formatIfObject = item => isObject(item) ? JSON.stringify(item, null, 4) : item;
-
-                if (Array.isArray(data)) {
-                    return data.map(
-                        item => Array.isArray(item) ? formatData(item) : formatIfObject(item)
-                    ).join(",\n");
-                }
-
-                return formatIfObject(data);
-            }
-
-            addLongTextClickLogic();
-
-            function getCollapsableEscapedHTML(text, maxCharsLimit = 250) {
-                if (!text) {
-                    return text;
-                }
-
-                if (text.length < maxCharsLimit) {
-                    return `<p class="long-text">${escapeHTML(text)}</p>`;
-                }
-
-                text = escapeHTML(text);
-                let firstPart = text.slice(0, maxCharsLimit);
-                let secondPart = text.slice(maxCharsLimit);
-
-                const lastSpaceIndex = firstPart.lastIndexOf(" ");
-                const spaceSearchPercentage = 0.6;
-                const newMaxWithSpace = maxCharsLimit * spaceSearchPercentage;
-                if (lastSpaceIndex >= newMaxWithSpace) {
-                    firstPart = text.slice(0, lastSpaceIndex);
-                    secondPart = text.slice(lastSpaceIndex);
-                }
-
-                return `<p class="long-text">` +
-                    `${firstPart}<span>... </span>` +
-                    `<br><a href="#" class="more link">Show more</a>` +
-                    `<span class="hidden-content">` +
-                    `${secondPart}` +
-                    `<br><a href="#" class="less link">Show less</a>` +
-                    `</span>` +
-                    `</p>`;
-            }
-
-            function addLongTextClickLogic() {
-                $(".more").click(function (event) {
-                    event.preventDefault();
-                    $(this).hide()
-                        .prev().hide()
-                        .prev().hide();
-
-                    $(this).next().toggleClass("hidden-content");
-                });
-
-                $(".less").click(function (event) {
-                    event.preventDefault();
-                    $(this).parent().toggleClass("hidden-content")
-                        .prev().show()
-                        .prev().show()
-                        .prev().show();
-                });
-            }
-
-            function escapeHTML(unsafe) {
-                return unsafe
-                    .replace(/&/g, "&amp;")
-                    .replace(/</g, "&lt;")
-                    .replace(/>/g, "&gt;")
-                    .replace(/"/g, "&quot;")
-                    .replace(/'/g, "&#039;");
-            }
-
-        }
-
-        function createLeftMenu() {
-            if (actionListData.length == 1) {
-                $("#left-menu").hide();
-            }
-            let string = "";
-            actionListData.forEach((el, index) => {
-                const displayValue = el.Entity;
-                const cleanDisplayValue = removeSpecialSymbols(displayValue) +
-                    "--__split__--" +
-                    Math.floor(Math.random() * 1_000_000_000_000_000);
-
-                index ?
-                    string += `<div class="left-menu-item" id="${cleanDisplayValue}">${displayValue}</div>` :
-                    string += `<div class="left-menu-item active" id="${cleanDisplayValue}">${displayValue}</div>`;
-            });
-
-            $("#left-menu").html(string);
         }
 
         function removeSpecialSymbols(el) {
-            return el.replaceAll(/[\s ;:.,/%!&?-]/g, "").replaceAll("\\", "");
+            return String(el ?? "").replaceAll(/[\s ;:.,/%!&?-]/g, "").replaceAll("\\", "");
         }
 
-        function createTitleId(entity) {
-            const external_references = entity.external_references;
-            if (!external_references || external_references.length === 0) return "N/A";
+        function formatData(data) {
+            const isObject = obj => Boolean(obj) && obj.constructor === ({}).constructor;
+            const formatIfObject = item => isObject(item) ? JSON.stringify(item, null, 4) : item;
 
-            return external_references.map(ref => {
-                const externalId = ref.external_id || "N/A";
-                const url = ref.url ? `<a href="${ref.url}" target="_blank" class="link">${externalId}</a>` : externalId;
-                return url;
-            }).join(', ');
+            if (Array.isArray(data)) {
+                return data
+                    .map(item => Array.isArray(item) ? formatData(item) : formatIfObject(item))
+                    .join(",\n");
+            }
+            return formatIfObject(data);
         }
 
+        function fieldExists(field, toFormatData = true) {
+            if (toFormatData) {
+                field = formatData(field);
+            }
+            return (field === undefined || field === null || field === "") ? "N/A" : String(field);
+        }
+
+        function createTitleIdNode(entity) {
+            const container = document.createDocumentFragment();
+            const externalRefs = entity?.external_references;
+            if (!Array.isArray(externalRefs) || externalRefs.length === 0) {
+                container.appendChild(document.createTextNode("N/A"));
+                return container;
+            }
+
+            externalRefs.forEach((ref, idx) => {
+                if (idx > 0) {
+                    container.appendChild(document.createTextNode(", "));
+                }
+                const externalId = ref?.external_id || "N/A";
+                const safeUrl = sanitizeUrl(ref?.url);
+                if (safeUrl) {
+                    const a = document.createElement("a");
+                    a.href = safeUrl;
+                    a.target = "_blank";
+                    a.rel = "noopener noreferrer";
+                    a.className = "link";
+                    a.textContent = externalId;
+                    container.appendChild(a);
+                } else {
+                    container.appendChild(document.createTextNode(externalId));
+                }
+            });
+            return container;
+        }
+
+        function createCollapsableNode(text, maxCharsLimit = 250) {
+            const p = document.createElement("p");
+            p.className = "long-text";
+            if (!text) {
+                return p;
+            }
+
+            const str = String(text);
+            if (str.length < maxCharsLimit) {
+                p.textContent = str;
+                return p;
+            }
+
+            let firstPart = str.slice(0, maxCharsLimit);
+            let secondPart = str.slice(maxCharsLimit);
+
+            const lastSpaceIndex = firstPart.lastIndexOf(" ");
+            const spaceSearchPercentage = 0.6;
+            const newMaxWithSpace = maxCharsLimit * spaceSearchPercentage;
+            if (lastSpaceIndex >= newMaxWithSpace) {
+                firstPart = str.slice(0, lastSpaceIndex);
+                secondPart = str.slice(lastSpaceIndex);
+            }
+
+            p.appendChild(document.createTextNode(firstPart));
+
+            const ellipsisSpan = document.createElement("span");
+            ellipsisSpan.textContent = "... ";
+            p.appendChild(ellipsisSpan);
+
+            const brBeforeMore = document.createElement("br");
+            p.appendChild(brBeforeMore);
+
+            const moreLink = document.createElement("a");
+            moreLink.href = "#";
+            moreLink.className = "more link";
+            moreLink.textContent = "Show more";
+            p.appendChild(moreLink);
+
+            const hiddenSpan = document.createElement("span");
+            hiddenSpan.className = "hidden-content";
+            hiddenSpan.appendChild(document.createTextNode(secondPart));
+            hiddenSpan.appendChild(document.createElement("br"));
+
+            const lessLink = document.createElement("a");
+            lessLink.href = "#";
+            lessLink.className = "less link";
+            lessLink.textContent = "Show less";
+            hiddenSpan.appendChild(lessLink);
+            p.appendChild(hiddenSpan);
+
+            moreLink.addEventListener("click", event => {
+                event.preventDefault();
+                moreLink.style.display = "none";
+                brBeforeMore.style.display = "none";
+                ellipsisSpan.style.display = "none";
+                hiddenSpan.classList.remove("hidden-content");
+            });
+
+            lessLink.addEventListener("click", event => {
+                event.preventDefault();
+                hiddenSpan.classList.add("hidden-content");
+                moreLink.style.display = "";
+                brBeforeMore.style.display = "";
+                ellipsisSpan.style.display = "";
+            });
+
+            return p;
+        }
+
+        function entityDisplayed(el) {
+            if (!el || !el.EntityResult) {
+                return;
+            }
+            const iterListData = Array.isArray(el.EntityResult.mitigations) ? el.EntityResult.mitigations : [];
+            const dataCount = iterListData.length;
+
+            document.getElementById("counter-title").textContent = dataCount === 1 ? "MITIGATION" : "MITIGATIONS";
+            document.getElementById("counter").textContent = String(dataCount);
+            document.getElementById("title-display-value").textContent = el.Entity ?? "";
+
+            const tbody = document.getElementById("main-table-body");
+            tbody.textContent = "";
+
+            iterListData.forEach(item => {
+                const tr = document.createElement("tr");
+
+                const idTd = document.createElement("td");
+                idTd.appendChild(createTitleIdNode(item));
+                tr.appendChild(idTd);
+
+                const nameTd = document.createElement("td");
+                nameTd.textContent = fieldExists(item.name);
+                tr.appendChild(nameTd);
+
+                const descTd = document.createElement("td");
+                descTd.appendChild(createCollapsableNode(fieldExists(item.description)));
+                tr.appendChild(descTd);
+
+                tbody.appendChild(tr);
+            });
+
+            const table = document.getElementById("main-table");
+            const headers = table.querySelectorAll("thead th");
+            const bodyRows = Array.from(tbody.querySelectorAll("tr"));
+
+            headers.forEach((th, idx) => {
+                const hasContent = bodyRows.some(row => {
+                    const cell = row.children[idx];
+                    const txt = (cell?.textContent || "").trim();
+                    return txt !== "N/A" && txt !== "";
+                });
+                const displayVal = hasContent ? "" : "none";
+                th.style.display = displayVal;
+                bodyRows.forEach(row => {
+                    if (row.children[idx]) {
+                        row.children[idx].style.display = displayVal;
+                    }
+                });
+            });
+        }
+
+        function createLeftMenu() {
+            const leftMenu = document.getElementById("left-menu");
+            leftMenu.textContent = "";
+            if (actionListData.length === 1) {
+                leftMenu.style.display = "none";
+            }
+
+            actionListData.forEach((el, index) => {
+                const displayValue = el.Entity ?? "";
+                const item = document.createElement("div");
+                item.className = index === 0 ? "left-menu-item active" : "left-menu-item";
+                item.dataset.entityKey = removeSpecialSymbols(displayValue);
+                item.textContent = displayValue;
+                item.addEventListener("click", () => {
+                    leftMenu.querySelectorAll(".left-menu-item").forEach(menuEl => {
+                        menuEl.classList.toggle("active", menuEl === item);
+                    });
+                    entityDisplayed(el);
+                    document.getElementById("right-menu").scrollTop = 0;
+                });
+                leftMenu.appendChild(item);
+            });
+        }
+
+        entityDisplayed(actionListData[0]);
+        createLeftMenu();
     });
 </script>
 </body>

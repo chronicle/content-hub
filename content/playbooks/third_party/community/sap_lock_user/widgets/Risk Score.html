@@ -4,7 +4,6 @@
 <head>
     <meta charset="UTF-8">
     <link href="https://fonts.googleapis.com/css?family=Open+Sans:400,400i,700,700i" rel="stylesheet">
-    <script src="https://code.jquery.com/jquery-3.5.1.min.js"></script>
     <style>
         @import url("https://fonts.googleapis.com/css?family=Open+Sans:300,400,600");
 
@@ -13,7 +12,6 @@
             --text-color: hsl(237, 12%, 35%);
             --background-color-2: hsl(0, 0%, 85%);
         }
-       
 
         html[data-theme="dark"] {
             --background-color: hsl(240, 16%, 16%);
@@ -84,8 +82,6 @@
             color: hsl(4, 90%, 58%)
         }
 
-
-
         .description {
             vertical-align: middle;
             height: fit-content;
@@ -127,6 +123,7 @@
             padding-top: 25px;
             padding-bottom: 15px;
             font-style: italic;
+            cursor: pointer;
         }
 
         input{
@@ -135,10 +132,12 @@
             padding-left: 30px;
             height: 16px;
         }
-        
     </style>
-    <script
-        type="text/javascript"> dataTheme = "dark-gray"; document.documentElement.setAttribute("data-theme", dataTheme); document.documentElement.classList.add("smp-theme-" + dataTheme); </script>
+    <script type="text/javascript">
+        const dataTheme = "dark-gray";
+        document.documentElement.setAttribute("data-theme", dataTheme);
+        document.documentElement.classList.add("smp-theme-" + dataTheme);
+    </script>
 </head>
 
 <body>
@@ -148,28 +147,33 @@
             <div class="description" id="description"></div>
         </div>
         <div class="scoreDetails" id="score-details">
-            <div id="toggle-table"> Hide Details</div>
-            <div  id="table-container">
-                <div class="dataTable" id="data-table">
-
-                </div>
+            <div id="toggle-table">Hide Details</div>
+            <div id="table-container">
+                <div class="dataTable" id="data-table"></div>
             </div>
-
-
-
         </div>
     </div>
-    <script> $(document).ready(function () {
-            const alertScore = '[Alert.ALERT_SEVERITY]';
-            const scoreInfo = [Alert.ALERT_SCORE_INFO];
-            let descriptionData = new Map([
-                ["Info", '[Alert.SUMMARY]'],
-                ["Low", '[Alert.SUMMARY]'],
-                ["Medium", '[Alert.SUMMARY]'],
-                ["High", '[Alert.SUMMARY]'],
-                ["Critical", '[Alert.SUMMARY]']
-            ]);
-            let scoreClassMapping = new Map([
+    <textarea id="alert-severity-data" style="display:none !important;">[Alert.ALERT_SEVERITY]</textarea>
+    <textarea id="alert-score-info-json" style="display:none !important;">[Alert.ALERT_SCORE_INFO]</textarea>
+    <textarea id="alert-summary-data" style="display:none !important;">[Alert.SUMMARY]</textarea>
+    <script>
+        document.addEventListener("DOMContentLoaded", () => {
+            const alertScore = document.getElementById("alert-severity-data")?.value.trim() || "";
+            const alertSummary = document.getElementById("alert-summary-data")?.value.trim() || "";
+            let scoreInfo = [];
+            try {
+                const rawScoreInfo = document.getElementById("alert-score-info-json")?.value.trim() || "";
+                if (rawScoreInfo) {
+                    const parsed = JSON.parse(rawScoreInfo);
+                    if (Array.isArray(parsed)) {
+                        scoreInfo = parsed;
+                    }
+                }
+            } catch (error) {
+                console.error("Error parsing score info widget data:", error);
+            }
+
+            const scoreClassMapping = new Map([
                 ["Info", "scoreInfo"],
                 ["Low", "scoreLow"],
                 ["Medium", "scoreMedium"],
@@ -177,71 +181,86 @@
                 ["Critical", "scoreCritical"]
             ]);
 
-            function renderWidget() {
+            function createScoreTable() {
+                const tableContainer = document.getElementById("data-table");
+                tableContainer.textContent = "";
 
-                function createScoreTable() {
-                    let content = `<table>
-                        <thead>
-                            <tr class="headerRow">
-                                <th> Category </th>
-                                <th> Name </th>
-                                <th> Value </th>
-                                <th> Severity </th>
-                                <th> Description </th>
-                            </tr>
-                        </thead>`;
-                    scoreInfo.forEach(entry => {
+                const table = document.createElement("table");
+                const thead = document.createElement("thead");
+                const headerRow = document.createElement("tr");
+                headerRow.className = "headerRow";
 
-                        content += `<tr class="dataRow">
-                            <td rowspan="${entry.score_data.length}"> ${entry.category} </td>`;
-                        let isFirst = true;
-                        entry.score_data.forEach(el => {
-                            if (isFirst) {
-                                content += `<td> ${el.source} </td>
-                                <td> ${el.score_name} </td>
-                                <td class="${scoreClassMapping.get(el.severity)}"> ${el.severity} </td>
-                                <td> ${el.description} </td>`;
-                                isFirst = false;
-                            }
-                            else {
-                                content += `</tr>
-                                <tr class="dataRow">
-                                    <td> ${el.source} </td>
-                                    <td> ${el.score_name} </td>
-                                    <td class="${scoreClassMapping.get(el.severity)}"> ${el.severity} </td>
-                                    <td> ${el.description} </td>`;
-                            };
+                ["Category", "Name", "Value", "Severity", "Description"].forEach(label => {
+                    const th = document.createElement("th");
+                    th.textContent = label;
+                    headerRow.appendChild(th);
+                });
+                thead.appendChild(headerRow);
+                table.appendChild(thead);
 
+                const tbody = document.createElement("tbody");
+                scoreInfo.forEach(entry => {
+                    const scoreRows = Array.isArray(entry.score_data) ? entry.score_data : [];
+                    if (!scoreRows.length) {
+                        return;
+                    }
 
-                        });
+                    scoreRows.forEach((el, idx) => {
+                        const tr = document.createElement("tr");
+                        tr.className = "dataRow";
 
+                        if (idx === 0) {
+                            const categoryTd = document.createElement("td");
+                            categoryTd.rowSpan = scoreRows.length;
+                            categoryTd.textContent = entry.category ?? "";
+                            tr.appendChild(categoryTd);
+                        }
+
+                        const sourceTd = document.createElement("td");
+                        sourceTd.textContent = el.source ?? "";
+                        tr.appendChild(sourceTd);
+
+                        const nameTd = document.createElement("td");
+                        nameTd.textContent = el.score_name ?? "";
+                        tr.appendChild(nameTd);
+
+                        const severityTd = document.createElement("td");
+                        const sevClass = scoreClassMapping.get(el.severity);
+                        if (sevClass) {
+                            severityTd.className = sevClass;
+                        }
+                        severityTd.textContent = el.severity ?? "";
+                        tr.appendChild(severityTd);
+
+                        const descTd = document.createElement("td");
+                        descTd.textContent = el.description ?? "";
+                        tr.appendChild(descTd);
+
+                        tbody.appendChild(tr);
                     });
+                });
 
-                    content += `</tr>
-                    </table>`;
-                    $('#data-table').html(content);
-
-                }
-
-                $('#alert-score').html(alertScore.toUpperCase());
-                $('#alert-score').addClass(scoreClassMapping.get(alertScore));
-                $('#description').html(descriptionData.get(alertScore));
-
-                createScoreTable();
-
+                table.appendChild(tbody);
+                tableContainer.appendChild(table);
             }
 
-            renderWidget();
+            const alertScoreEl = document.getElementById("alert-score");
+            alertScoreEl.textContent = alertScore.toUpperCase();
+            const scoreClass = scoreClassMapping.get(alertScore);
+            if (scoreClass) {
+                alertScoreEl.classList.add(scoreClass);
+            }
 
-            $('#toggle-table').click(function (event) {
-                if ($('#table-container').hasClass('hidden')) {
-                    $('#table-container').removeClass('hidden');
-                    $('#toggle-table').html("Hide Details");
-                }
-                else {
-                    $('#table-container').addClass('hidden');
-                    $('#toggle-table').html("Show Details");
-                };
+            const descriptionEl = document.getElementById("description");
+            descriptionEl.textContent = scoreClassMapping.has(alertScore) ? alertSummary : "";
+
+            createScoreTable();
+
+            const toggleBtn = document.getElementById("toggle-table");
+            const tableContainer = document.getElementById("table-container");
+            toggleBtn.addEventListener("click", () => {
+                const isHidden = tableContainer.classList.toggle("hidden");
+                toggleBtn.textContent = isHidden ? "Show Details" : "Hide Details";
             });
         });
     </script>

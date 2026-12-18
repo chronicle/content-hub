@@ -59,22 +59,29 @@
 </head>
 <body>
     <div id="summary-container"></div>
-</body>
+    <textarea id="summary-data-json" style="display:none !important;">[Alert.SUMMARY_DATA]</textarea>
     <script>
-        let data = {};
-        try{
-            data = [Alert.SUMMARY_DATA];
-
-        } catch (error) {
-           data = {
+        let data = {
             delimiter: '<DELIMITER>',
-            summary: "No Containment Actions Performed"
+            summary: 'No Containment Actions Performed'
+        };
+        try {
+            const rawData = document.getElementById('summary-data-json')?.value.trim() || '';
+            if (rawData) {
+                const parsed = JSON.parse(rawData);
+                if (parsed && typeof parsed.summary === 'string') {
+                    data = parsed;
+                }
+            }
+        } catch (error) {
+            console.error('Error parsing widget data:', error);
         }
-    }
-     
 
         const summaryContainer = document.getElementById('summary-container');
-        const summaryParts = data.summary.split(data.delimiter).filter(part => part.trim() !== '-1');
+        const delimiter = typeof data.delimiter === 'string' && data.delimiter ? data.delimiter : '<DELIMITER>';
+        const summaryParts = data.summary
+            .split(delimiter)
+            .filter(part => part.trim() !== '-1' && part.trim() !== '');
 
         summaryParts.forEach(part => {
             const div = document.createElement('div');
@@ -83,5 +90,5 @@
             summaryContainer.appendChild(div);
         });
     </script>
-
+</body>
 </html>
