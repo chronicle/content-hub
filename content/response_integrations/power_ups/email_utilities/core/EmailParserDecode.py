@@ -39,6 +39,24 @@ except ImportError:
 logger = logging.getLogger(__name__)
 
 
+def as_bytes_without_refolding(msg: email.message.Message) -> bytes:
+    """Serialize an e-mail message without refolding its source header lines.
+
+    Args:
+        msg: An e-mail message object.
+
+    Returns:
+        The serialized e-mail message.
+    """
+    policy = msg.policy
+    if isinstance(policy, email.policy.EmailPolicy):
+        policy = policy.clone(refold_source="none")
+    else:
+        policy = policy.clone(max_line_length=None)
+
+    return msg.as_bytes(policy=policy)
+
+
 def decode_field(field: str) -> str:
     """Try to get the specified field using the Header module.
 

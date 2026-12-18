@@ -63,11 +63,18 @@ class WizApiClient(Apiable):
         response: requests.Response = self.session.post(url=url, json=graphql_query)
         api_utils.validate_response(response=response)
 
-    def get_issue_details(self, issue_id: str) -> datamodels.Issue:
+    def get_issue_details(
+        self,
+        issue_id: str,
+        *,
+        include_comments: bool = True,
+    ) -> datamodels.Issue:
         """Get details of a specific issue by its ID using graphql_query lib.
 
         Args:
             issue_id (str): The ID of the issue to retrieve details for.
+            include_comments (bool): Whether to fetch comments via the Wiz
+                Comments API. Defaults to True.
 
         Returns:
             datamodels.Issue: An Issue object containing the details of the issue.
@@ -85,22 +92,109 @@ class WizApiClient(Apiable):
         )
         api_utils.validate_response(response=response)
 
-        return data_parser.build_issue_object(response.json())
+        issue = data_parser.build_issue_object(response.json())
+        if include_comments:
+            comments = self._get_issue_comments_or_skip(issue_id) or []
+            issue.comments = comments
+            issue.raw_data["comments"] = [c.raw_comment for c in comments]
+        return issue
+
+    def get_issue_comments(
+        self,
+        issue_id: str,
+    ) -> list[datamodels.WizIncidentComment]:
+        """Fetch paginated comments for a Wiz issue via the Wiz Comments API.
+
+        Args:
+            issue_id (str): The ID of the issue to retrieve comments for.
+
+        Returns:
+            list[datamodels.WizIncidentComment]: List of comments on the issue.
+
+        """
+        url: str = api_utils.get_full_url(
+            api_root=self.api_root,
+            url_id="graphql",
+        )
+        comments: list[datamodels.WizIncidentComment] = []
+        after: str | None = None
+        seen_cursors: set[str] = set()
+        has_next_page: bool = False
+
+        for _ in range(constants.MAX_COMMENT_PAGES):
+            comments_query = query_builder.IssueCommentsQueryBuilder(
+                issue_id=issue_id,
+                after=after,
+            )
+            response: requests.Response = self.session.post(
+                url=url,
+                json=comments_query.build_query(),
+            )
+            api_utils.validate_response(response=response)
+
+            page_comments, end_cursor, has_next_page = data_parser.build_issue_comments_page(
+                response.json()
+            )
+            comments.extend(page_comments)
+            if not has_next_page or not end_cursor:
+                has_next_page = False
+                break
+            if end_cursor in seen_cursors:
+                self.logger.warn(
+                    f"Detected repeated comment pagination cursor for Wiz issue "
+                    f"{issue_id}; stopping pagination."
+                )
+                has_next_page = False
+                break
+            seen_cursors.add(end_cursor)
+            after = end_cursor
+
+        if has_next_page:
+            self.logger.warn(
+                f"Reached maximum comment pagination limit ({constants.MAX_COMMENT_PAGES} pages) "
+                f"for Wiz issue {issue_id}."
+            )
+
+        return comments
+
+    def _get_issue_comments_or_skip(
+        self,
+        issue_id: str,
+    ) -> list[datamodels.WizIncidentComment] | None:
+        """Fetch issue comments, skipping gracefully if comments permission is missing.
+
+        Args:
+            issue_id (str): The ID of the issue to fetch comments for.
+
+        Returns:
+            list[datamodels.WizIncidentComment] | None: Comments list, or None if
+            the service account lacks the required comments permission.
+
+        """
+        try:
+            return self.get_issue_comments(issue_id)
+
+        except exceptions.WizPermissionError as err:
+            self.logger.warn(
+                f"Skipping comments for Wiz issue {issue_id}: missing "
+                f"'{constants.READ_COMMENTS_SCOPE}' permission. Error: {err}"
+            )
+            return None
 
     def add_comment_to_issue(
         self,
         issue_id: str,
         comment: str,
     ) -> datamodels.IssueComment:
-        """Add a comment to an issue.
+        """Add a comment to an issue via the Wiz Comments API.
 
         Args:
             issue_id (str): The ID of the issue to add a comment to.
             comment (str): The comment to add to the issue.
 
         Returns:
-            datamodels.IssueComment: An issue object containing details of the commented
-            issue.
+            datamodels.IssueComment: An issue comment object containing the
+            comment thread ID.
 
         """
         mutation_query: query_builder.AddCommentThreadMutationBuilder = query_builder.AddCommentThreadMutationBuilder(
@@ -200,12 +294,13 @@ class WizApiClient(Apiable):
             issue.
 
         """
+        clean_note: str | None = note if note and note.strip() else None
         mutation_query: query_builder.UpdateIssueMutationBuilder = query_builder.UpdateIssueMutationBuilder(
             issue_id=issue_id,
             patch=query_builder.UpdateIssuePatch(
                 status=constants.STATUS_REJECTED,
                 resolution_reason=constants.IGNORE_ISSUE_RESOLUTION_REASONS[resolution_reason],
-                note=note,
+                resolution_note=clean_note,
             ),
         )
         url: str = api_utils.get_full_url(
@@ -238,14 +333,18 @@ class WizApiClient(Apiable):
             issue.
 
         """
+        clean_note: str | None = (
+            resolution_note
+            if resolution_note and resolution_note.strip()
+            else None
+        )
         mutation_query: query_builder.UpdateIssueMutationBuilder = query_builder.UpdateIssueMutationBuilder(
             issue_id=issue_id,
             patch=query_builder.UpdateIssuePatch(
                 status=constants.STATUS_RESOLVED,
                 resolution_reason=constants.RESOLVE_ISSUE_RESOLUTION_REASONS[resolution_reason],
-                resolution_note=resolution_note,
+                resolution_note=clean_note,
             ),
-            return_note_field=True,
         )
         url: str = api_utils.get_full_url(
             api_root=self.api_root,
@@ -259,7 +358,7 @@ class WizApiClient(Apiable):
 
         return data_parser.build_update_issue_object(response.json())
 
-    def get_resource_vulnerability_findings(  # ruff:ignore[too-many-arguments]
+    def get_resource_vulnerability_findings(  # ruff:ignore[too-many-parameters]
         self,
         resource_name: str,
         *,
