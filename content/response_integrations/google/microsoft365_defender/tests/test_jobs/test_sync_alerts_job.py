@@ -788,3 +788,135 @@ def test_chunk_comments_empty_and_exact_boundary() -> None:
     assert job._chunk_comments([]) == []
     assert job._chunk_comments([""]) == []
     assert job._chunk_comments([exact]) == [exact]
+
+
+def _build_closure_sync_inputs(
+    *,
+    is_case_closed: bool,
+    closure_comment: str,
+    case_id: str = "3",
+    alert_id: str = "sn-alert-3",
+) -> tuple[SyncAlerts, MagicMock, MagicMock]:
+    """Create a SyncAlerts instance and closure payload inputs for status-sync tests."""
+    job = _build_comment_sync_job()
+    job._params = MagicMock()
+    job._params.closed_reason_mapping = constants.DEFAULT_CLOSED_REASON_MAPPING_JSON
+    job.soar_job.get_case_closure_details.return_value = [{"reason": constants.REASON_NOT_MALICIOUS, "root_cause": ""}]
+    job.get_secops_closure_comment = MagicMock(return_value=closure_comment)
+    job._remove_synced_entries = MagicMock()
+
+    job_case = MagicMock()
+    job_case.case_detail.id_ = case_id
+    res = MagicMock()
+    res.incidents_to_close_in_product = [
+        {
+            "is_case_closed": is_case_closed,
+            "reason": constants.REASON_NOT_MALICIOUS,
+            "root_cause": "",
+            "meta": MagicMock(incident_number=alert_id),
+        }
+    ]
+    return job, job_case, res
+
+
+@pytest.mark.parametrize("is_case_closed", [True, False])
+def test_sync_case_status_to_product_splits_oversized_closure_comment(is_case_closed: bool) -> None:
+    """Split oversized case and alert closure comments within MAX_CHARS while preserving the prefix."""
+    case_id = "3"
+    alert_id = "sn-alert-3"
+    prefix = f"{constants.SECOPS_COMMENT_PREFIX}{case_id}: "
+    closure_body = "z" * (constants.MAX_CHARS + 600)
+    job, job_case, res = _build_closure_sync_inputs(
+        is_case_closed=is_case_closed,
+        closure_comment=closure_body,
+        case_id=case_id,
+        alert_id=alert_id,
+    )
+
+    job._sync_case_status_to_product(res, job_case)
+
+    job.manager.update_alert.assert_called_once_with(
+        alert_id,
+        constants.M365_STATUS_RESOLVED,
+        constants.CLASSIFICATION_FALSE_POSITIVE,
+        "notMalicious",
+    )
+    posted_chunks = [call.args[1] for call in job.manager.add_comment_to_alert.call_args_list]
+    assert len(posted_chunks) == 2
+    assert all(call.args[0] == alert_id for call in job.manager.add_comment_to_alert.call_args_list)
+    assert all(len(chunk) <= constants.MAX_CHARS for chunk in posted_chunks)
+    assert all(chunk.startswith(prefix) for chunk in posted_chunks)
+    assert "".join(chunk.removeprefix(prefix) for chunk in posted_chunks) == closure_body
+    job.logger.warn.assert_not_called()
+    job.logger.error.assert_not_called()
+    job._remove_synced_entries.assert_called_once_with(synced_list=[(case_id, alert_id)])
+
+    alert = MagicMock()
+    alert.alert_id = alert_id
+    alert.raw_data = {
+        "comments": [{"comment": chunk, "createdDateTime": "2026-12-18T08:00:00Z"} for chunk in posted_chunks]
+    }
+    assert job._get_new_m365_comments(alert) == []
+
+
+def test_sync_case_status_to_product_does_not_fallback_when_comment_fails() -> None:
+    """Keep mapped classification and do not retry update_alert when posting the closure comment fails."""
+    job, job_case, res = _build_closure_sync_inputs(is_case_closed=True, closure_comment="Closing note")
+    job.manager.add_comment_to_alert.side_effect = RuntimeError("400 Bad Request")
+
+    job._sync_case_status_to_product(res, job_case)
+
+    job.manager.update_alert.assert_called_once_with(
+        "sn-alert-3",
+        constants.M365_STATUS_RESOLVED,
+        constants.CLASSIFICATION_FALSE_POSITIVE,
+        "notMalicious",
+    )
+    job.manager.add_comment_to_alert.assert_called_once()
+    job.logger.warn.assert_not_called()
+    job.logger.error.assert_called_once()
+    assert "closure comment" in job.logger.error.call_args.args[0]
+    job._remove_synced_entries.assert_called_once_with(synced_list=[("3", "sn-alert-3")])
+
+
+def test_sync_case_status_to_product_stops_closure_chunks_on_404() -> None:
+    """Stop posting remaining closure comment chunks when Defender returns NotFoundItemException."""
+    closure_body = "z" * (constants.MAX_CHARS + 600)
+    job, job_case, res = _build_closure_sync_inputs(is_case_closed=True, closure_comment=closure_body)
+    job.manager.add_comment_to_alert.side_effect = NotFoundItemException("Alert not found")
+
+    job._sync_case_status_to_product(res, job_case)
+
+    job.manager.update_alert.assert_called_once()
+    job.manager.add_comment_to_alert.assert_called_once()
+    job.logger.warn.assert_called_once()
+    job.logger.error.assert_not_called()
+
+
+def test_sync_case_status_to_product_splits_comment_after_fallback_update_succeeds() -> None:
+    """Post split closure comment chunks once when primary update_alert fails and Fallback succeeds."""
+    closure_body = "z" * (constants.MAX_CHARS + 600)
+    job, job_case, res = _build_closure_sync_inputs(is_case_closed=True, closure_comment=closure_body)
+    job.manager.update_alert.side_effect = [RuntimeError("Invalid classification"), None]
+
+    job._sync_case_status_to_product(res, job_case)
+
+    assert job.manager.update_alert.call_count == 2
+    posted_chunks = [call.args[1] for call in job.manager.add_comment_to_alert.call_args_list]
+    assert len(posted_chunks) == 2
+    assert all(len(chunk) <= constants.MAX_CHARS for chunk in posted_chunks)
+    job.logger.warn.assert_called_once()
+    job.logger.error.assert_not_called()
+
+
+def test_sync_case_status_to_product_skips_comment_when_fallback_update_fails() -> None:
+    """Do not post closure comments when both primary and Fallback update_alert calls fail."""
+    job, job_case, res = _build_closure_sync_inputs(is_case_closed=True, closure_comment="Closing note")
+    job.manager.update_alert.side_effect = [RuntimeError("Primary failed"), RuntimeError("Fallback failed")]
+
+    job._sync_case_status_to_product(res, job_case)
+
+    assert job.manager.update_alert.call_count == 2
+    job.manager.add_comment_to_alert.assert_not_called()
+    job.logger.warn.assert_called_once()
+    job.logger.error.assert_called_once()

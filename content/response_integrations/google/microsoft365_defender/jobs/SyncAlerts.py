@@ -87,6 +87,39 @@ def _split_comment_to_max_chars(comment: str, max_chars: int) -> list[str]:
     return [f"{prefix}{body[start : start + body_limit]}" for start in range(0, len(body), body_limit)]
 
 
+def _push_closure_comment(
+    manager: Microsoft365DefenderManager,
+    logger: Any,
+    alert_id: str,
+    comment: str,
+) -> None:
+    """Split and post a closure comment to a Microsoft Defender alert.
+
+    Args:
+        manager: Microsoft 365 Defender API manager instance.
+        logger: Job logger for warning and error reporting.
+        alert_id: Defender alert identifier.
+        comment: Prefixed closure comment text to send.
+    """
+    for chunk in _split_comment_to_max_chars(comment, constants.MAX_CHARS):
+        try:
+            manager.add_comment_to_alert(alert_id, chunk)
+        except Exception as err:
+            is_not_found = (
+                isinstance(err, NotFoundItemException)
+                or err.__class__.__name__ == "NotFoundItemException"
+            )
+            if is_not_found:
+                logger.warn(
+                    f"Alert {alert_id} wasn't found in Microsoft 365 Defender "
+                    f"when adding closure comment: {err}"
+                )
+                break
+            logger.error(
+                f"Failed to add closure comment to Defender alert {alert_id}: {err}"
+            )
+
+
 class SyncAlerts(BaseSyncJob[Microsoft365DefenderManager]):
     def __init__(self) -> None:
         super().__init__(
@@ -1045,6 +1078,7 @@ class SyncAlerts(BaseSyncJob[Microsoft365DefenderManager]):
                 f"{comment}"
             )
             alert_id = req["meta"].incident_number
+            status_updated = False
             try:
                 self.manager.update_alert(
                     alert_id,
@@ -1052,7 +1086,7 @@ class SyncAlerts(BaseSyncJob[Microsoft365DefenderManager]):
                     classification,
                     determination,
                 )
-                self.manager.add_comment_to_alert(alert_id, comment)
+                status_updated = True
                 self.logger.info(
                     "Successfully updated alert status "
                     f"'{constants.M365_STATUS_RESOLVED}' for alert "
@@ -1082,7 +1116,7 @@ class SyncAlerts(BaseSyncJob[Microsoft365DefenderManager]):
                             fb_class,
                             fb_det,
                         )
-                        self.manager.add_comment_to_alert(alert_id, comment)
+                        status_updated = True
                         self.logger.info(
                             "Successfully updated alert status "
                             f"'{constants.M365_STATUS_RESOLVED}' for alert "
@@ -1094,6 +1128,8 @@ class SyncAlerts(BaseSyncJob[Microsoft365DefenderManager]):
                             f"Failed to update alert {alert_id} status using "
                             f"Fallback mapping: {fb_err}"
                         )
+            if status_updated:
+                _push_closure_comment(self.manager, self.logger, alert_id, comment)
             self._remove_synced_entries(
                 synced_list=[(job_case.case_detail.id_, f"{alert_id}")],
             )
