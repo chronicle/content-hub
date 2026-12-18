@@ -20,9 +20,14 @@ import requests
 
 from soar_sdk.SiemplifyLogger import SiemplifyLogger
 
-from .exceptions import MicrosoftIntuneBadRequestError, MicrosoftIntuneManagerError
+from .exceptions import (
+    MicrosoftIntuneBadRequestError,
+    MicrosoftIntuneManagerError,
+    MicrosoftIntuneNotFoundError,
+)
 from .constants import (
     API_BAD_REQUEST,
+    API_NOT_FOUND,
     API_SERVER_ERROR,
     API_UNAUTHORIZED_ERROR,
     ENDPOINTS,
@@ -32,7 +37,7 @@ from .constants import (
     FILTER_LOGIC_DEFAULT_VALUE,
     FILTER_VALUE_DEFAULT_VALUE,
 )
-from .datamodels import GetManageDeviceData, ListManagedDevices
+from .datamodels import Device, GetManageDeviceData, ListManagedDevices
 from . import MicrosoftIntuneParser as parser
 from .UtilsManager import filter_list_data
 
@@ -127,6 +132,34 @@ class MicrosoftIntuneManager:
         response = self.session.get(url)
         self.validate_response(response)
         return parser.build_get_managed_device_obj(response.json())
+
+    def get_managed_devices_by_name(self, host_name: str) -> list[Device]:
+        """Get managed devices matching a hostname via server-side OData filter.
+
+        Args:
+            host_name: Host name to query in MS Intune (case-insensitive).
+
+        Returns:
+            List of matching Device objects.
+        """
+        escaped_name = host_name.strip().replace("'", "''")
+        url = self._get_full_url(
+            "get_managed_devices_by_name",
+            base_url=self.microsoft_graph_endpoint,
+        )
+        params: dict[str, str] | None = {
+            "$filter": f"deviceName eq '{escaped_name}'"
+        }
+        results = []
+        while url:
+            response = self.session.get(url, params=params)
+            self.validate_response(response)
+            json_result = response.json()
+            results.extend(json_result.get("value", []))
+            url = json_result.get("@odata.nextLink")
+            params = None
+
+        return [parser.build_list_device_object(item) for item in results]
 
     def list_managed_devices(
         self,
@@ -369,8 +402,16 @@ class MicrosoftIntuneManager:
             if response.status_code == API_UNAUTHORIZED_ERROR:
                 raise MicrosoftIntuneManagerError(error)
 
-            if response.json()["message"] == error_msg:
-                return
+            if response.status_code == API_NOT_FOUND:
+                raise MicrosoftIntuneNotFoundError(
+                    self.get_api_error_message(error)
+                ) from error
+
+            try:
+                if response.json().get("message") == error_msg:
+                    return
+            except ValueError:
+                pass
 
             raise MicrosoftIntuneManagerError(
                 self.get_api_error_message(error)

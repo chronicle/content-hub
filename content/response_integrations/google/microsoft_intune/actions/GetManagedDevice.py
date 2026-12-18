@@ -30,7 +30,10 @@ from ..core.constants import (
     INTEGRATION_NAME,
     MICROSOFT_GRAPH_ENDPOINT_DEFAULT_VALUE,
 )
-from ..core.exceptions import MissingHostNameIDEntitiesError
+from ..core.exceptions import (
+    MicrosoftIntuneNotFoundError,
+    MissingHostNameIDEntitiesError,
+)
 from ..core.MicrosoftIntuneManager import MicrosoftIntuneManager
 from ..core.UtilsManager import (
     check_multiple_host_id_exists,
@@ -142,27 +145,22 @@ def main() -> None:
             logger=siemplify.LOGGER,
         )
 
-        siemplify.LOGGER.info("Fetching all devices")
-        action_result = manager.list_all_managed_devices(
-            host_ids=host_ids, host_names=host_names
-        )
-        devices = action_result.devices
-
         if host_ids:
             siemplify.LOGGER.info(f"Found {len(host_ids)} host IDs")
             for host_id in host_ids:
-                if not is_valid_host(devices, host_id, is_host_id=True):
+                siemplify.LOGGER.info(
+                    f'Getting managed device info for host ID "{host_id}"'
+                )
+                try:
+                    response = manager.get_managed_device(host_id)
+                except MicrosoftIntuneNotFoundError:
                     siemplify.LOGGER.info(
-                        f"Host ID '{host_id}' doesn't belong to any of the "
-                        "fetched devices. Skipping..."
+                        f"Host ID '{host_id}' was not found in Microsoft "
+                        "Intune. Skipping..."
                     )
                     failed_hosts.append(host_id)
                     continue
 
-                siemplify.LOGGER.info(
-                    f'Getting managed device info for host ID "{host_id}"'
-                )
-                response = manager.get_managed_device(host_id)
                 get_devices.append(response.to_json())
                 successful_hosts.append(host_id)
 
@@ -190,6 +188,10 @@ def main() -> None:
 
             multiple_intune_agents = []
             for host_name in host_names:
+                siemplify.LOGGER.info(
+                    f'Querying managed devices for host name "{host_name}"'
+                )
+                devices = manager.get_managed_devices_by_name(host_name)
                 if not is_valid_host(devices, host_name, is_host_id=False):
                     siemplify.LOGGER.info(
                         f"Host name '{host_name}' doesn't belong to any of the "
