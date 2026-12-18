@@ -20,20 +20,19 @@ from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, patch
 
 import pytest
+from TIPCommon.base.job.job_case import JobCase
 
+from microsoft365_defender.core import constants
 from microsoft365_defender.core.Microsoft365DefenderExceptions import (
     Microsoft365DefenderException,
     NotFoundItemException,
 )
+from microsoft365_defender.core.Microsoft365DefenderManager import Microsoft365DefenderManager
 from microsoft365_defender.core.UtilsManager import (
     get_alert_id_from_display_id,
     get_m365_alert_id_from_soar_alert,
 )
-
 from microsoft365_defender.jobs.SyncAlerts import SyncAlerts
-from microsoft365_defender.core.Microsoft365DefenderManager import (
-    Microsoft365DefenderManager,
-)
 
 if TYPE_CHECKING:
     from pytest_mock import MockerFixture
@@ -658,3 +657,266 @@ def test_get_secops_closure_comment_preserves_multiline_comments() -> None:
             job_case, {"is_case_closed": True}
         )
         assert result == multi_line_text
+
+
+def _build_comment_sync_job() -> SyncAlerts:
+    """Create a SyncAlerts instance with comment-sync helpers ready for unit tests."""
+    job = SyncAlerts.__new__(SyncAlerts)
+    job._logger = MagicMock()
+    job.manager = MagicMock()
+    job._soar_job = MagicMock()
+    job.last_run_time = 0
+    return job
+
+
+def _build_job_case_with_comments(case_comments: list[object] | None, case_id: str = "11487") -> MagicMock:
+    """Create a mock JobCase reusing TIPCommon's comment validation and hashing."""
+    job_case = MagicMock()
+    job_case.case_detail.id_ = case_id
+    job_case.case_comments = case_comments
+    job_case._is_valid_secops_comment = types.MethodType(JobCase._is_valid_secops_comment, job_case)
+    job_case._generate_string_hash = types.MethodType(JobCase._generate_string_hash, job_case)
+    return job_case
+
+
+def test_get_case_comments_to_sync_skips_none_empty_and_invalid_entries() -> None:
+    """Skip null, empty, whitespace, missing-key, and product-prefixed case comments without crashing."""
+    job = _build_comment_sync_job()
+    job_case = _build_job_case_with_comments(
+        [
+            {"comment": None},
+            {"comment": ""},
+            {"comment": "   \n\t  "},
+            {},
+            None,
+            {"comment": f"{constants.M365_COMMENT_PREFIX}alert-1: synced from Defender"},
+            {"comment": "Valid analyst note"},
+        ]
+    )
+
+    result = job._get_case_comments_to_sync(
+        job_case,
+        constants.SECOPS_COMMENT_PREFIX,
+        constants.M365_COMMENT_PREFIX,
+        set(),
+    )
+
+    assert result == [f"{constants.SECOPS_COMMENT_PREFIX}11487: Valid analyst note"]
+
+
+def test_get_case_comments_to_sync_handles_none_comments_list() -> None:
+    """Return an empty list when case_comments is None."""
+    job = _build_comment_sync_job()
+    job_case = _build_job_case_with_comments(None)
+
+    result = job._get_case_comments_to_sync(
+        job_case,
+        constants.SECOPS_COMMENT_PREFIX,
+        constants.M365_COMMENT_PREFIX,
+        set(),
+    )
+
+    assert result == []
+
+
+def test_chunk_comments_splits_oversized_comment_without_empty_block() -> None:
+    """Split a single oversized comment into non-empty chunks within MAX_CHARS."""
+    job = _build_comment_sync_job()
+    oversized = "a" * (constants.MAX_CHARS * 2 + 25)
+
+    blocks = job._chunk_comments([oversized])
+
+    assert len(blocks) == 3
+    assert all(blocks)
+    assert all(len(block) <= constants.MAX_CHARS for block in blocks)
+    assert "".join(blocks) == oversized
+
+
+def test_chunk_comments_preserves_secops_prefix_and_avoids_echo_loop() -> None:
+    """Keep the SecOps header on every split chunk so Defender comments are not echoed back."""
+    job = _build_comment_sync_job()
+    prefix = f"{constants.SECOPS_COMMENT_PREFIX}11487: "
+    body = "x" * (constants.MAX_CHARS * 2)
+
+    blocks = job._chunk_comments([f"{prefix}{body}"])
+
+    assert len(blocks) == 3
+    assert all(len(block) <= constants.MAX_CHARS for block in blocks)
+    assert all(block.startswith(prefix) for block in blocks)
+    assert "".join(block.removeprefix(prefix) for block in blocks) == body
+
+    alert = MagicMock()
+    alert.alert_id = "sn-alert-1"
+    alert.raw_data = {
+        "comments": [{"comment": block, "createdDateTime": "2026-12-16T08:00:00Z"} for block in blocks]
+    }
+    assert job._get_new_m365_comments(alert) == []
+
+
+def test_chunk_comments_falls_back_to_base_prefix_when_separator_exceeds_limit() -> None:
+    """Fall back to SECOPS_COMMENT_PREFIX when the first ': ' appears at or past MAX_CHARS."""
+    job = _build_comment_sync_job()
+    body = "y" * constants.MAX_CHARS + ": trailing"
+    comment = f"{constants.SECOPS_COMMENT_PREFIX}{body}"
+
+    blocks = job._chunk_comments([comment])
+
+    assert len(blocks) == 2
+    assert all(len(block) <= constants.MAX_CHARS for block in blocks)
+    assert all(block.startswith(constants.SECOPS_COMMENT_PREFIX) for block in blocks)
+    assert "".join(block.removeprefix(constants.SECOPS_COMMENT_PREFIX) for block in blocks) == body
+
+
+def test_chunk_comments_handles_mixed_short_oversized_and_empty_comments() -> None:
+    """Flush buffered short comments before oversized parts and skip empty entries."""
+    job = _build_comment_sync_job()
+    oversized = "b" * (constants.MAX_CHARS + 50)
+
+    blocks = job._chunk_comments(["", "first", oversized, "last"])
+
+    assert blocks[0] == "first"
+    assert blocks[1] == "b" * constants.MAX_CHARS
+    assert blocks[2] == f"{'b' * 50}\nlast"
+    assert all(0 < len(block) <= constants.MAX_CHARS for block in blocks)
+
+
+def test_chunk_comments_empty_and_exact_boundary() -> None:
+    """Return no blocks for empty input and a single block for exact MAX_CHARS length."""
+    job = _build_comment_sync_job()
+    exact = "c" * constants.MAX_CHARS
+
+    assert job._chunk_comments([]) == []
+    assert job._chunk_comments([""]) == []
+    assert job._chunk_comments([exact]) == [exact]
+
+
+def _build_closure_sync_inputs(
+    *,
+    is_case_closed: bool,
+    closure_comment: str,
+    case_id: str = "3",
+    alert_id: str = "sn-alert-3",
+) -> tuple[SyncAlerts, MagicMock, MagicMock]:
+    """Create a SyncAlerts instance and closure payload inputs for status-sync tests."""
+    job = _build_comment_sync_job()
+    job._params = MagicMock()
+    job._params.closed_reason_mapping = constants.DEFAULT_CLOSED_REASON_MAPPING_JSON
+    job.soar_job.get_case_closure_details.return_value = [{"reason": constants.REASON_NOT_MALICIOUS, "root_cause": ""}]
+    job.get_secops_closure_comment = MagicMock(return_value=closure_comment)
+    job._remove_synced_entries = MagicMock()
+
+    job_case = MagicMock()
+    job_case.case_detail.id_ = case_id
+    res = MagicMock()
+    res.incidents_to_close_in_product = [
+        {
+            "is_case_closed": is_case_closed,
+            "reason": constants.REASON_NOT_MALICIOUS,
+            "root_cause": "",
+            "meta": MagicMock(incident_number=alert_id),
+        }
+    ]
+    return job, job_case, res
+
+
+@pytest.mark.parametrize("is_case_closed", [True, False])
+def test_sync_case_status_to_product_splits_oversized_closure_comment(is_case_closed: bool) -> None:
+    """Split oversized case and alert closure comments within MAX_CHARS while preserving the prefix."""
+    case_id = "3"
+    alert_id = "sn-alert-3"
+    prefix = f"{constants.SECOPS_COMMENT_PREFIX}{case_id}: "
+    closure_body = "z" * (constants.MAX_CHARS + 600)
+    job, job_case, res = _build_closure_sync_inputs(
+        is_case_closed=is_case_closed,
+        closure_comment=closure_body,
+        case_id=case_id,
+        alert_id=alert_id,
+    )
+
+    job._sync_case_status_to_product(res, job_case)
+
+    job.manager.update_alert.assert_called_once_with(
+        alert_id,
+        constants.M365_STATUS_RESOLVED,
+        constants.CLASSIFICATION_FALSE_POSITIVE,
+        "notMalicious",
+    )
+    posted_chunks = [call.args[1] for call in job.manager.add_comment_to_alert.call_args_list]
+    assert len(posted_chunks) == 2
+    assert all(call.args[0] == alert_id for call in job.manager.add_comment_to_alert.call_args_list)
+    assert all(len(chunk) <= constants.MAX_CHARS for chunk in posted_chunks)
+    assert all(chunk.startswith(prefix) for chunk in posted_chunks)
+    assert "".join(chunk.removeprefix(prefix) for chunk in posted_chunks) == closure_body
+    job.logger.warn.assert_not_called()
+    job.logger.error.assert_not_called()
+    job._remove_synced_entries.assert_called_once_with(synced_list=[(case_id, alert_id)])
+
+    alert = MagicMock()
+    alert.alert_id = alert_id
+    alert.raw_data = {
+        "comments": [{"comment": chunk, "createdDateTime": "2026-12-18T08:00:00Z"} for chunk in posted_chunks]
+    }
+    assert job._get_new_m365_comments(alert) == []
+
+
+def test_sync_case_status_to_product_does_not_fallback_when_comment_fails() -> None:
+    """Keep mapped classification and do not retry update_alert when posting the closure comment fails."""
+    job, job_case, res = _build_closure_sync_inputs(is_case_closed=True, closure_comment="Closing note")
+    job.manager.add_comment_to_alert.side_effect = RuntimeError("400 Bad Request")
+
+    job._sync_case_status_to_product(res, job_case)
+
+    job.manager.update_alert.assert_called_once_with(
+        "sn-alert-3",
+        constants.M365_STATUS_RESOLVED,
+        constants.CLASSIFICATION_FALSE_POSITIVE,
+        "notMalicious",
+    )
+    job.manager.add_comment_to_alert.assert_called_once()
+    job.logger.warn.assert_not_called()
+    job.logger.error.assert_called_once()
+    assert "closure comment" in job.logger.error.call_args.args[0]
+    job._remove_synced_entries.assert_called_once_with(synced_list=[("3", "sn-alert-3")])
+
+
+def test_sync_case_status_to_product_stops_closure_chunks_on_404() -> None:
+    """Stop posting remaining closure comment chunks when Defender returns NotFoundItemException."""
+    closure_body = "z" * (constants.MAX_CHARS + 600)
+    job, job_case, res = _build_closure_sync_inputs(is_case_closed=True, closure_comment=closure_body)
+    job.manager.add_comment_to_alert.side_effect = NotFoundItemException("Alert not found")
+
+    job._sync_case_status_to_product(res, job_case)
+
+    job.manager.update_alert.assert_called_once()
+    job.manager.add_comment_to_alert.assert_called_once()
+    job.logger.warn.assert_called_once()
+    job.logger.error.assert_not_called()
+
+
+def test_sync_case_status_to_product_splits_comment_after_fallback_update_succeeds() -> None:
+    """Post split closure comment chunks once when primary update_alert fails and Fallback succeeds."""
+    closure_body = "z" * (constants.MAX_CHARS + 600)
+    job, job_case, res = _build_closure_sync_inputs(is_case_closed=True, closure_comment=closure_body)
+    job.manager.update_alert.side_effect = [RuntimeError("Invalid classification"), None]
+
+    job._sync_case_status_to_product(res, job_case)
+
+    assert job.manager.update_alert.call_count == 2
+    posted_chunks = [call.args[1] for call in job.manager.add_comment_to_alert.call_args_list]
+    assert len(posted_chunks) == 2
+    assert all(len(chunk) <= constants.MAX_CHARS for chunk in posted_chunks)
+    job.logger.warn.assert_called_once()
+    job.logger.error.assert_not_called()
+
+
+def test_sync_case_status_to_product_skips_comment_when_fallback_update_fails() -> None:
+    """Do not post closure comments when both primary and Fallback update_alert calls fail."""
+    job, job_case, res = _build_closure_sync_inputs(is_case_closed=True, closure_comment="Closing note")
+    job.manager.update_alert.side_effect = [RuntimeError("Primary failed"), RuntimeError("Fallback failed")]
+
+    job._sync_case_status_to_product(res, job_case)
+
+    assert job.manager.update_alert.call_count == 2
+    job.manager.add_comment_to_alert.assert_not_called()
+    job.logger.warn.assert_called_once()
+    job.logger.error.assert_called_once()
