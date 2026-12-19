@@ -17,6 +17,10 @@ class MicrosoftIntuneManagerError(Exception):
     pass
 
 
+class MicrosoftIntuneNotFoundError(MicrosoftIntuneManagerError):
+    pass
+
+
 class MissingHostNameIDEntitiesError(Exception):
     pass
 
