@@ -58,7 +58,7 @@ class WizIncidentComment:
             str: The comment text.
 
         """
-        return self.raw_comment.get("text", "")
+        return self.raw_comment.get("body") or self.raw_comment.get("text") or ""
 
 
 @dataclasses.dataclass(slots=True)
@@ -91,6 +91,7 @@ class Issue(BaseModel):
     status: str | None = None
     severity: str | None = None
     updated_at: str | None = None
+    resolution_reason: str | None = None
     comments: list[WizIncidentComment] = dataclasses.field(default_factory=list)
     service_tickets: list[WizServiceTicket] = dataclasses.field(default_factory=list)
 
@@ -102,8 +103,12 @@ class Issue(BaseModel):
             An Issue instance.
 
         """
-        notes = json_data.get("notes") or []
-        comments = [WizIncidentComment(note) for note in notes]
+        raw_comments = json_data.get("comments")
+        if raw_comments is None:
+            raw_comments = json_data.get("notes") or []
+        comments = [
+            WizIncidentComment(comment) for comment in raw_comments if isinstance(comment, dict)
+        ]
         tickets_json = json_data.get("serviceTickets") or []
         service_tickets = [WizServiceTicket.from_json(ticket) for ticket in tickets_json]
         return cls(
@@ -112,6 +117,7 @@ class Issue(BaseModel):
             status=json_data.get("status"),
             severity=json_data.get("severity"),
             updated_at=json_data.get("updatedAt"),
+            resolution_reason=json_data.get("resolutionReason"),
             comments=comments,
             service_tickets=service_tickets,
         )

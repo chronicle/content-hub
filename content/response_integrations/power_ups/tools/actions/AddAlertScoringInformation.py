@@ -87,7 +87,7 @@ def main():
             '"',
         )
         current_scoring = json.loads(current_scoring)
-    except:
+    except Exception:
         current_scoring = []
 
     try:
@@ -179,7 +179,10 @@ def main():
 
     siemplify.result.add_result_json(json.dumps(updated_scores))
 
-    output_message = f"Alert Score with Name: {score_name}, Description: {desc}, category: {category}, score: {severity} has been added to the alert. The alert score is now: {SEV_LIST[alert_score]}."
+    output_message = (
+        f"Alert Score with Name: {score_name}, Description: {desc}, category: {category}, "
+        f"score: {severity} has been added to the alert. The alert score is now: {SEV_LIST[alert_score]}."
+    )
 
     siemplify.end(output_message, SEV_LIST[alert_score])
 
