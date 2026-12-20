@@ -13,23 +13,25 @@
 # limitations under the License.
 
 from __future__ import annotations
-from soar_sdk.SiemplifyUtils import output_handler, convert_dict_to_json_result_dict
-from soar_sdk.SiemplifyDataModel import EntityTypes
-from soar_sdk.SiemplifyAction import SiemplifyAction
-from ..core.SplunkManager import SplunkManager
+
 from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
-from TIPCommon.extraction import extract_configuration_param, extract_action_param
+from soar_sdk.SiemplifyAction import SiemplifyAction
+from soar_sdk.SiemplifyDataModel import EntityTypes
+from soar_sdk.SiemplifyUtils import convert_dict_to_json_result_dict, output_handler
+from TIPCommon.extraction import extract_action_param, extract_configuration_param
 from TIPCommon.transformation import construct_csv
-from ..core.UtilsManager import get_entity_original_identifier
-from ..core.exceptions import SplunkBadRequestException
+
 from ..core.constants import (
-    INTEGRATION_NAME,
-    GET_HOST_EVENTS_SCRIPT_NAME,
     DEFAULT_QUERY_LIMIT,
     FROM_TIME_DEFAULT,
-    TO_TIME_DEFAULT,
+    GET_HOST_EVENTS_SCRIPT_NAME,
     HOST_KEY,
+    INTEGRATION_NAME,
+    TO_TIME_DEFAULT,
 )
+from ..core.exceptions import SplunkBadRequestException
+from ..core.SplunkManager import SplunkManager
+from ..core.UtilsManager import escape_spl_string, get_entity_original_identifier
 
 
 @output_handler
@@ -122,11 +124,15 @@ def main():
 
         for entity in host_entities:
             entity_identifier = get_entity_original_identifier(entity)
+            escaped_entity_identifier = escape_spl_string(entity_identifier)
             try:
                 if index:
-                    query = f'index="{index}" | where {host_key}="{entity_identifier}"'
+                    query = (
+                        f'index="{escape_spl_string(index)}" '
+                        f'| where {host_key}="{escaped_entity_identifier}"'
+                    )
                 else:
-                    query = f'{host_key}="{entity_identifier}"'
+                    query = f'{host_key}="{escaped_entity_identifier}"'
 
                 events = manager.search_host_events(
                     query=query,

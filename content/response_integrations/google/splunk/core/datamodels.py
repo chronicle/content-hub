@@ -37,13 +37,22 @@ from .constants import (
     SPLUNK_EVENT_TYPE,
     TIMESTAMP_THRESHOLD_SECONDS,
 )
-from .UtilsManager import convert_to_single_value_combinations
+from .UtilsManager import (
+    convert_to_single_value_combinations,
+    escape_spl_string,
+    is_position_in_double_quotes,
+)
 
 if TYPE_CHECKING:
     from soar_sdk.SiemplifyLogger import SiemplifyLogger
+    from TIPCommon.types import SingleJson
 
 DETECT_VAR_PATTERN = r"\$(\S[^\$]*?)\|s\$"
 DETECT_RAW_VAR_PATTERN = r"\$(\S[^\$]*?)(?<!\|s)\$"
+DRILLDOWN_TOKEN_PATTERN = re.compile(
+    r"\$(?:(?P<s_var>\S[^\$]*?)\|s|(?P<raw_var>\S[^\$]*?)(?<!\|s))\$"
+)
+SAFE_UNQUOTED_SPL_NUMBER_PATTERN = re.compile(r"^-?\d+(?:\.\d+)?$")
 
 
 class BaseModel:
@@ -271,11 +280,10 @@ class NotableEvent(BaseModel):
             f'Drilldown_search is "{self.drilldown_search}" for alert "{self.event_id}"'
         )
         queries = []
-        matches_variables = re.findall(DETECT_VAR_PATTERN, self.drilldown_search)
-        matches_row_variables = re.findall(
-            DETECT_RAW_VAR_PATTERN, self.drilldown_search
-        )
-        matches = set(matches_variables + matches_row_variables)
+        matches = {
+            match.group("s_var") or match.group("raw_var")
+            for match in DRILLDOWN_TOKEN_PATTERN.finditer(self.drilldown_search)
+        }
         variable_values = {}
         if not matches:
             return [self.drilldown_search]
@@ -289,13 +297,46 @@ class NotableEvent(BaseModel):
 
         logger.info(f"drilldown_search variables are {variable_values}")
         for combination in convert_to_single_value_combinations(variable_values):
-            current_query = self.drilldown_search
-            for variable, value in combination.items():
-                current_query = current_query.replace(f"${variable}|s$", f'"{value}"')
-                current_query = current_query.replace(f"${variable}$", f"{value}")
-            queries.append(current_query)
+            queries.append(self._render_drilldown_query(combination))
 
         return queries
+
+    def _render_drilldown_query(self, combination: SingleJson) -> str:
+        """Substitute a single combination of variable values into ``drilldown_search``.
+
+        Uses a single-pass regex replacement to prevent second-order token expansion.
+        """
+        return DRILLDOWN_TOKEN_PATTERN.sub(
+            lambda match: self._format_drilldown_token(match, combination),
+            self.drilldown_search,
+        )
+
+    def _format_drilldown_token(
+        self,
+        token_match: re.Match[str],
+        combination: SingleJson,
+    ) -> str:
+        """Format and SPL-escape a matched drilldown variable token."""
+        s_var = token_match.group("s_var")
+        if s_var is not None:
+            if s_var not in combination:
+                return token_match.group(0)
+            escaped_value = escape_spl_string(combination[s_var])
+            if is_position_in_double_quotes(self.drilldown_search, token_match.start()):
+                return escaped_value
+            return f'"{escaped_value}"'
+
+        raw_var = token_match.group("raw_var")
+        if raw_var not in combination:
+            return token_match.group(0)
+
+        raw_value = combination[raw_var]
+        escaped_value = escape_spl_string(raw_value)
+        if is_position_in_double_quotes(self.drilldown_search, token_match.start()):
+            return escaped_value
+        if SAFE_UNQUOTED_SPL_NUMBER_PATTERN.fullmatch(str(raw_value)):
+            return str(raw_value)
+        return f'"{escaped_value}"'
 
     def get_metadata_static_with_values(self):
         metadata_static_with_values = {}

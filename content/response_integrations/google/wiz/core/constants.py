@@ -74,6 +74,7 @@ RESOLVE_ISSUE_RESOLUTION_REASONS: Mapping[str, str] = {
 }
 ISSUE_NOT_FOUND_ERRORS: Sequence[str] = ["id must be a valid service issue id"]
 UNAUTHORIZED_STATUS_CODE: int = 401
+FORBIDDEN_STATUS_CODE: int = 403
 
 
 SYNC_JOB_SCRIPT_NAME: str = "Wiz - Wiz and Google SecOps Bi-directional Sync Job"
@@ -229,4 +230,24 @@ ALERT_THREAT_ID_FIELD_GROUP_KEYS: AbstractSet[str] = frozenset(
         *ALERT_THREAT_ID_PROPS_KEYS,
         SOURCE_GROUPING_IDENTIFIER_DISPLAY_NAME,
     }
+)
+
+COMMENT_SUBJECT_TYPE_ISSUE: str = "ISSUE"
+COMMENTS_PAGE_SIZE: int = 500
+MAX_COMMENT_PAGES: int = 20
+READ_COMMENTS_SCOPE: str = "read:comments"
+WRITE_COMMENTS_SCOPE: str = "write:comments"
+PERMISSION_ERROR_CODES: AbstractSet[str] = frozenset(
+    {
+        "FORBIDDEN",
+        "ACCESS_DENIED",
+        "UNAUTHORIZED",
+    }
+)
+PERMISSION_ERROR_INDICATORS: tuple[str, ...] = (
+    "access denied",
+    "insufficient permissions",
+    "missing permission",
+    READ_COMMENTS_SCOPE,
+    WRITE_COMMENTS_SCOPE,
 )
