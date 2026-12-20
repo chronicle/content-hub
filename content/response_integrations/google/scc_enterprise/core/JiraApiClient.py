@@ -697,7 +697,7 @@ class JiraApiClient(JIRA):
         self._raise_for_status(response)
         return response.json()["fields"]
 
-    def enhanced_search_issues(
+    def search_issues_by_jql_v3(
         self,
         jql_str: str,
         max_results: int = 50,
@@ -708,7 +708,9 @@ class JiraApiClient(JIRA):
 
         This method uses the '/rest/api/3/search/jql' endpoint, which is suitable
         for searches that may return a large number of results and require
-        stable pagination.
+        stable pagination. It is intentionally not named `enhanced_search_issues`,
+        so it does not shadow the jira library method of that name, which has a
+        different signature and is called internally by `JIRA.search_issues`.
 
         Args:
             jql_str (str): The JQL query string.
