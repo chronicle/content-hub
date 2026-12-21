@@ -533,6 +533,9 @@ class SubmitSample(Action):
             local_file_path.write_bytes(content.getvalue())
             sample_files.append((str(local_file_path), display_name))
 
+        if not sample_files:
+            # Nothing was downloaded: don't leave the empty temp dir behind.
+            tmp_dir.rmdir()
         return sample_files
 
     # ----------------------------------------------------------------- insights
@@ -611,6 +614,11 @@ class SubmitSample(Action):
         finally:
             try:
                 Path(local_file_path).unlink()
+            except OSError:
+                pass
+            try:
+                # Removes the temp dir once its last file is gone; fails (and is ignored) while others remain.
+                Path(local_file_path).parent.rmdir()
             except OSError:
                 pass
 

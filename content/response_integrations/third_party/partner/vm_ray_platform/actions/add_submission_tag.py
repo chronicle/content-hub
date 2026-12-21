@@ -144,8 +144,6 @@ class AddSubmissionTag(Action):
         try:
             validate_tag(tag)
             response = self.api_client.add_submission_tag(submission_id, tag)
-            self.logger.info("Testing")
-            self.logger.info(response)
 
             self.successful_tags.append(tag)
             self.json_results.append(_tag_result(tag, submission_id, "success", Result=response))

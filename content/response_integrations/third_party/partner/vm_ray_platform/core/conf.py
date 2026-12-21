@@ -17,7 +17,7 @@ SOAR integration.
 
 from __future__ import annotations
 
-INTEGRATION_NAME: str = "VMRayCustomIntegration"
+INTEGRATION_NAME: str = "VMRayPlatform"
 INTEGRATION_DISPLAY_NAME: str = "VMRay"
 
 # Common User-Agent for all VMRay REST API calls
@@ -33,7 +33,6 @@ GET_SAMPLE_IOC_SCRIPT_NAME: str = "%s - Get Sample IOCs" % INTEGRATION_DISPLAY_N
 GET_SAMPLE_VTI_SCRIPT_NAME: str = "%s - Get Sample VTIs" % INTEGRATION_DISPLAY_NAME
 GET_SAMPLE_ATTACK_SCRIPT_NAME: str = "%s - Get Sample MITRE ATT&CK Techniques" % INTEGRATION_DISPLAY_NAME
 GET_SAMPLE_REPORT_SCRIPT_NAME: str = "%s - Get Sample Report" % INTEGRATION_DISPLAY_NAME
-GET_SAMPLE_REPORT_SCRIPT_NAME_1: str = "%s - Get Sample Report_1" % INTEGRATION_DISPLAY_NAME
 GET_ANALYSIS_ARCHIVE_SCRIPT_NAME: str = "%s - Get Analysis Archive" % INTEGRATION_DISPLAY_NAME
 UNLOCK_REPORT_SCRIPT_NAME: str = "%s - Unlock Sample Reports" % INTEGRATION_DISPLAY_NAME
 GET_CHILD_SAMPLES_SCRIPT_NAME: str = "%s - Get Child Samples" % INTEGRATION_DISPLAY_NAME

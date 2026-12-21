@@ -171,6 +171,8 @@ class GetSampleReport(Action):
         finally:
             with contextlib.suppress(OSError):
                 tmp_file_path.unlink()
+            with contextlib.suppress(OSError):
+                tmp_file_path.parent.rmdir()
         return attachment_error
 
     def _create_report_insight(self, warning: str | None) -> str | None:

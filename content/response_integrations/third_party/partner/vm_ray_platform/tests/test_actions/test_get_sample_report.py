@@ -15,6 +15,8 @@
 from __future__ import annotations
 
 import base64
+import tempfile
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
@@ -94,6 +96,33 @@ class TestGetSampleReport:
         assert args[0].endswith(f"sample_{SAMPLE_ID}.pdf")
         assert kwargs == {"description": f"PDF report for sample {SAMPLE_ID}", "is_favorite": True}
         assert siemplify_calls.add_attachment.file_contents == [PDF_BYTES]
+
+    @set_metadata(integration_config_file_path=CONFIG_PATH, parameters={"Sample ID": SAMPLE_ID})
+    def test_temp_directory_is_removed_after_attaching(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        action_output: MockActionOutput,
+        vmray: VMRay,
+        siemplify_calls: types.SimpleNamespace,
+    ) -> None:
+        """The temporary directory used for the PDF is deleted, not just the file."""
+        created: list[str] = []
+        real_mkdtemp = tempfile.mkdtemp
+
+        def recording_mkdtemp(*args: object, **kwargs: object) -> str:
+            path = real_mkdtemp(*args, **kwargs)
+            created.append(path)
+            return path
+
+        monkeypatch.setattr(tempfile, "mkdtemp", recording_mkdtemp)
+        vmray.add_ok("GET", "/rest/system_info", {})
+        vmray.add("GET", REPORT_PATH, raw=PDF_BYTES)
+
+        get_sample_report.main()
+
+        assert action_output.results.execution_state == ExecutionState.COMPLETED
+        assert len(created) == 1
+        assert not Path(created[0]).exists()
 
     @set_metadata(integration_config_file_path=CONFIG_PATH, parameters={"Sample ID": SAMPLE_ID})
     def test_no_insight_created_by_default(

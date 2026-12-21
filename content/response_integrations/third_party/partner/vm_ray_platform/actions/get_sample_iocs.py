@@ -435,17 +435,21 @@ class GetSampleIocs(Action):
         csv_content, txt_content = prepare_ioc_values_for_attachment(flattened_iocs)
         tmp_dir = Path(tempfile.mkdtemp(prefix="vmray_sample_iocs_"))
 
-        for suffix, content in (("csv", csv_content), ("txt", txt_content)):
-            tmp_file_path = tmp_dir / f"sample_{self.sample_id}_iocs.{suffix}"
-            try:
-                self._attach_file(tmp_file_path, suffix, content)
-            except Exception as err:
-                message = f"Failed to attach IOC {suffix.upper()} list to the case. Error: {err}"
-                self.logger.exception(message)
-                self.attachment_errors.append(message)
-            finally:
-                with suppress(OSError):
-                    tmp_file_path.unlink()
+        try:
+            for suffix, content in (("csv", csv_content), ("txt", txt_content)):
+                tmp_file_path = tmp_dir / f"sample_{self.sample_id}_iocs.{suffix}"
+                try:
+                    self._attach_file(tmp_file_path, suffix, content)
+                except Exception as err:
+                    message = f"Failed to attach IOC {suffix.upper()} list to the case. Error: {err}"
+                    self.logger.exception(message)
+                    self.attachment_errors.append(message)
+                finally:
+                    with suppress(OSError):
+                        tmp_file_path.unlink()
+        finally:
+            with suppress(OSError):
+                tmp_dir.rmdir()
 
     def _attach_file(self, file_path: Path, suffix: str, content: str) -> None:
         """Write one IOC list to disk and attach it to the Case Wall.

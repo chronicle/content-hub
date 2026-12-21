@@ -201,7 +201,7 @@ class TestGetSubmissionResult:
         assert action_output.results.execution_state == ExecutionState.COMPLETED
         assert len(insights) == 1
         assert insights[0]["title"] == "VMRay Summary for Submission 1001"
-        assert insights[0]["triggered_by"] == "VMRayCustomIntegration"
+        assert insights[0]["triggered_by"] == "VMRayPlatform"
         assert insights[0]["entity_identifier"] == ""
         assert "invoice.exe" in insights[0]["content"]
         assert "Trojan.Example" in insights[0]["content"]

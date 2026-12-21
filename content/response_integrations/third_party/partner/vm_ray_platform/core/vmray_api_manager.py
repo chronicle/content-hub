@@ -344,9 +344,9 @@ class VMRay:
             response = self.api.call(method, url)
             self.log.info(f"Sample {sample_id} Mitre Att&ck techniques successfully retrieved from VMRay")
             return response
-        except Exception:
+        except Exception as err:
             self.log.error(
-                "Sample {sample_id} Mitre Att&ck techniques couldn't retrieved from VMRay database. Error: {err}"
+                f"Sample {sample_id} Mitre Att&ck techniques couldn't retrieved from VMRay database. Error: {err}"
             )
 
         return None

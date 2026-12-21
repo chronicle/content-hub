@@ -121,3 +121,17 @@ def test_lookup_failure_returns_none() -> None:
     """An unknown parent makes the walk fail and get_child_samples returns None."""
     manager, _ = _manager({})
     assert manager.get_child_samples(99) is None
+
+
+def test_mitre_lookup_failure_logs_the_actual_error() -> None:
+    """A failed MITRE lookup returns None and logs the sample id and the real exception text."""
+    manager, log = _manager({})
+    errors: list[str] = []
+    log.error = errors.append  # type: ignore[method-assign]
+    manager.api = SimpleNamespace(call=lambda *_: (_ for _ in ()).throw(RuntimeError("boom 123")))
+
+    assert manager.get_sample_mitre_techniques(77) is None
+    assert len(errors) == 1
+    assert "77" in errors[0]
+    assert "boom 123" in errors[0]
+    assert "{err}" not in errors[0]
