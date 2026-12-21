@@ -920,3 +920,102 @@ def test_sync_case_status_to_product_skips_comment_when_fallback_update_fails() 
     job.manager.add_comment_to_alert.assert_not_called()
     job.logger.warn.assert_called_once()
     job.logger.error.assert_called_once()
+
+
+def test_chunk_comments_splits_before_word_crossing_limit() -> None:
+    """Split before a word that would cross MAX_CHARS instead of breaking it mid-word."""
+    job = _build_comment_sync_job()
+    prefix = f"{constants.SECOPS_COMMENT_PREFIX}11487: "
+    body_limit = constants.MAX_CHARS - len(prefix)
+    lead = "a" * (body_limit - 3)
+    comment = f"{prefix}{lead} alert continues here"
+
+    blocks = job._chunk_comments([comment])
+
+    assert blocks == [f"{prefix}{lead}", f"{prefix}alert continues here"]
+    assert all(len(block) <= constants.MAX_CHARS for block in blocks)
+
+    alert = MagicMock()
+    alert.alert_id = "sn-alert-1"
+    alert.raw_data = {
+        "comments": [{"comment": block, "createdDateTime": "2026-12-21T08:00:00Z"} for block in blocks]
+    }
+    assert job._get_new_m365_comments(alert) == []
+
+
+def test_chunk_comments_preserves_all_words_across_multiple_chunks() -> None:
+    """Keep every word intact across multi-chunk prose comments without leading/trailing whitespace."""
+    job = _build_comment_sync_job()
+    prefix = f"{constants.SECOPS_COMMENT_PREFIX}11487: "
+    words = [f"alert{idx}" for idx in range(260)]
+    comment = f"{prefix}{' '.join(words)}"
+
+    blocks = job._chunk_comments([comment])
+
+    assert len(blocks) >= 3
+    assert all(len(block) <= constants.MAX_CHARS for block in blocks)
+    assert all(block.startswith(prefix) for block in blocks)
+    bodies = [block.removeprefix(prefix) for block in blocks]
+    assert all(body == body.strip() for body in bodies)
+    assert [word for body in bodies for word in body.split()] == words
+
+
+def test_chunk_comments_handles_exact_word_and_newline_boundaries() -> None:
+    """Preserve internal newlines and split cleanly when whitespace falls on or before MAX_CHARS."""
+    job = _build_comment_sync_job()
+    prefix = f"{constants.SECOPS_COMMENT_PREFIX}11487: "
+    body_limit = constants.MAX_CHARS - len(prefix)
+
+    exact_word_lead = "a" * body_limit
+    exact_blocks = job._chunk_comments([f"{prefix}{exact_word_lead} next"])
+    assert exact_blocks == [f"{prefix}{exact_word_lead}", f"{prefix}next"]
+
+    multiline_lead = f"Paragraph 1.\n\n{'m' * (body_limit - 18)}"
+    multiline_blocks = job._chunk_comments([f"{prefix}{multiline_lead}\nalert details"])
+    assert multiline_blocks == [f"{prefix}{multiline_lead}", f"{prefix}alert details"]
+    assert all(len(block) <= constants.MAX_CHARS for block in multiline_blocks)
+
+
+def test_chunk_comments_handles_oversized_single_token_and_trailing_spaces() -> None:
+    """Split before an oversized token, hard-split only that token, and omit trailing blank chunks."""
+    job = _build_comment_sync_job()
+    prefix = f"{constants.SECOPS_COMMENT_PREFIX}11487: "
+    body_limit = constants.MAX_CHARS - len(prefix)
+
+    long_token = "x" * (constants.MAX_CHARS + 50)
+    token_blocks = job._chunk_comments([f"{prefix}See URL: {long_token} end"])
+    assert token_blocks == [
+        f"{prefix}See URL:",
+        f"{prefix}{long_token[:body_limit]}",
+        f"{prefix}{long_token[body_limit:]} end",
+    ]
+    assert all(len(block) <= constants.MAX_CHARS for block in token_blocks)
+
+    trailing_space_blocks = job._chunk_comments([f"{prefix}{'w' * body_limit}   "])
+    assert trailing_space_blocks == [f"{prefix}{'w' * body_limit}"]
+
+
+@pytest.mark.parametrize("is_case_closed", [True, False])
+def test_sync_case_status_to_product_splits_closure_comment_on_word_boundary(
+    is_case_closed: bool,
+) -> None:
+    """Split oversized case and alert closure comments before a word that would cross MAX_CHARS."""
+    case_id = "3"
+    alert_id = "sn-alert-3"
+    prefix = f"{constants.SECOPS_COMMENT_PREFIX}{case_id}: "
+    body_limit = constants.MAX_CHARS - len(prefix)
+    lead = "c" * (body_limit - 3)
+    closure_body = f"{lead} alert closed in SecOps"
+    job, job_case, res = _build_closure_sync_inputs(
+        is_case_closed=is_case_closed,
+        closure_comment=closure_body,
+        case_id=case_id,
+        alert_id=alert_id,
+    )
+
+    job._sync_case_status_to_product(res, job_case)
+
+    posted_chunks = [call.args[1] for call in job.manager.add_comment_to_alert.call_args_list]
+    assert posted_chunks == [f"{prefix}{lead}", f"{prefix}alert closed in SecOps"]
+    assert all(len(chunk) <= constants.MAX_CHARS for chunk in posted_chunks)
+    job.logger.error.assert_not_called()

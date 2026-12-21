@@ -58,9 +58,11 @@ CaseIdModifiedTimeList: TypeAlias = list[tuple[str, int]]
 def _split_comment_to_max_chars(comment: str, max_chars: int) -> list[str]:
     """Split a single comment into chunks of at most max_chars characters.
 
-    Preserves a leading SecOps comment header (``Google SecOps <id>: ``) on each
-    continuation chunk so bidirectional sync does not echo split chunks back into
-    Google SecOps.
+    Preserves whole words when possible by splitting at the last whitespace
+    boundary before ``max_chars``, falling back to a character-limit split only
+    when a single token exceeds the available chunk length. Preserves a leading
+    SecOps comment header (``Google SecOps <id>: ``) on each continuation chunk
+    so bidirectional sync does not echo split chunks back into Google SecOps.
 
     Args:
         comment: Comment string to split.
@@ -84,7 +86,53 @@ def _split_comment_to_max_chars(comment: str, max_chars: int) -> list[str]:
             body = comment[len(prefix) :]
 
     body_limit = max_chars - len(prefix)
-    return [f"{prefix}{body[start : start + body_limit]}" for start in range(0, len(body), body_limit)]
+    return [f"{prefix}{chunk}" for chunk in _split_body_to_max_chars(body, body_limit)]
+
+
+def _split_body_to_max_chars(body: str, max_chars: int) -> list[str]:
+    """Split comment body text into chunks within max_chars on word boundaries.
+
+    Args:
+        body: Comment body text without the repeated prefix.
+        max_chars: Maximum allowed length for each body chunk.
+
+    Returns:
+        List of non-empty body chunks within ``max_chars``.
+    """
+    chunks: list[str] = []
+    start = 0
+    body_len = len(body)
+
+    while start < body_len:
+        if body_len - start <= max_chars:
+            chunks.append(body[start:])
+            break
+
+        max_end = start + max_chars
+        if body[max_end].isspace():
+            split_end = max_end
+        else:
+            split_end = _find_last_whitespace_index(body, start, max_end)
+
+        chunk = body[start:split_end].rstrip()
+        if chunk:
+            chunks.append(chunk)
+            start = split_end
+            while start < body_len and body[start].isspace():
+                start += 1
+        else:
+            chunks.append(body[start:max_end])
+            start = max_end
+
+    return chunks
+
+
+def _find_last_whitespace_index(text: str, start: int, end: int) -> int:
+    """Return the last whitespace index in ``text[start:end]``, or ``end`` if none."""
+    for idx in range(end - 1, start - 1, -1):
+        if text[idx].isspace():
+            return idx
+    return end
 
 
 def _push_closure_comment(
