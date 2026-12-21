@@ -64,7 +64,7 @@ class UpdateIncident(VegaApiAction):
             # overrides the AI's. Filling in NA would erase the verdict on the incident.
             raise ValueError("Verdict is required when Verdict Reasoning is set.")
         if verdict:
-            payload["verdict"] = {"value": verdict.upper(), "reasoning": reasoning}
+            payload["verdict"] = {"value": to_graphql_enum(verdict).upper(), "reasoning": reasoning}
         if comment:
             payload["comment"] = comment
         if emails:

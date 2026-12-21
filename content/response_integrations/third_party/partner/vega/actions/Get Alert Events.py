@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from TIPCommon.extraction import extract_action_param
 
 from ..core.base_action import VegaApiAction
 from ..core.case_context import current_signal_ids
 from ..core.constants import ALERT_EVENTS_MAX_FETCH, ALERT_EVENTS_PAGE_SIZE, GET_ALERT_EVENTS_SCRIPT_NAME
+
+if TYPE_CHECKING:
+    from TIPCommon.types import SingleJson
 
 
 class GetAlertEvents(VegaApiAction):
@@ -50,7 +55,7 @@ class GetAlertEvents(VegaApiAction):
         # At least a full page a request: a smaller number would turn one signal's events into hundreds of
         # requests, out of the request budget Vega gives the whole organization.
         page_size = min(max(int(self.limit or ALERT_EVENTS_PAGE_SIZE), ALERT_EVENTS_PAGE_SIZE), ALERT_EVENTS_MAX_FETCH)
-        all_events: list = []
+        all_events: list[SingleJson] = []
         used_id = candidates[0]
         last_error: Exception | None = None
         fetched = False

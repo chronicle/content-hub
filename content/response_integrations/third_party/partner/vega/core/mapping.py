@@ -382,7 +382,7 @@ def flatten_event_for_tags(event: Any) -> SingleJson:
 def tags_from_event_fields(event: Any) -> list[str]:
     """Vega label names stored on a SOAR event (JSON labels or comma-separated names)."""
     event = flatten_event_for_tags(event)
-    blobs: list = []
+    blobs: list[Any] = []
     for key in _LABEL_TAG_KEYS:
         value = event.get(key)
         if value in (None, "", [], {}):
@@ -532,7 +532,7 @@ def _flatten_entities(record: SingleJson) -> dict[str, str]:
         "host": "hostname",
         "fqdn": "hostname",
     }
-    blobs: list = []
+    blobs: list[Any] = []
     for key in ("entities", "observables", "assets", "typedObservables", "typedAssets"):
         value = record.get(key)
         if value:
