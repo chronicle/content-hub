@@ -878,7 +878,15 @@ def test_acquire_file_lookup_http_status_error_type(
     assert action_output.results.result_value is False
     assert _entity_results(action_output) == {MACHINE_ID: _failure("Failed to get machine.", "PERMISSION_DENIED")}
     assert common.get_summary_lines(caplog) == [
-        common.expected_summary("FAILURE", "PERMISSION_DENIED", "COMPLETED", targets=1, failed=1),
+        common.expected_summary(
+            "FAILURE",
+            "PERMISSION_DENIED",
+            "COMPLETED",
+            targets=1,
+            failed=1,
+            exc_type="MicrosoftDefenderATPError",
+            http_status="403",
+        ),
     ]
 
 
@@ -1364,3 +1372,542 @@ def test_acquire_file_widget_allowlists_error_fields_and_styles_failure() -> Non
     assert 'lowerCaseValue === "error" || lowerCaseValue === "failure"' in html
     assert 'const label = lowerCaseValue === "failure" ? "Failure" : "Error";' in html
     assert 'spanElement.classList.add("list-item-error-value", "list-item-specific-value");' in html
+
+
+@set_metadata(
+    integration_config=common.CONFIG,
+    parameters={"File Path": WIN_INI, "Machine ID": MACHINE_ID},
+    input_context=_context(),
+)
+@pytest.mark.parametrize(
+    ("stage", "status_code", "expected_type"),
+    [
+        ("dispatch", 429, "RATE_LIMITED"),
+        ("poll", 502, "VENDOR_ERROR"),
+        ("collect", 500, "VENDOR_ERROR"),
+    ],
+)
+def test_acquire_file_endpoint_failure_records_http_status(
+    microsoft_defender_atp: MicrosoftDefenderATP,
+    action_output: MockActionOutput,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    stage: str,
+    status_code: int,
+    expected_type: str,
+) -> None:
+    """Caught endpoint failures in dispatch, poll, and collect populate exc_type and http_status."""
+    manager_cls = "microsoft_defender_atp.core.MicrosoftDefenderATPManager.MicrosoftDefenderATPManager"
+    if stage == "dispatch":
+        monkeypatch.setattr(
+            f"{manager_cls}.run_live_response_command",
+            common.raise_error(MicrosoftDefenderATPError(f"{stage} error", status_code=status_code)),
+        )
+        AcquireFile.main()
+    else:
+        AcquireFile.main()
+        if stage == "poll":
+            monkeypatch.setattr(
+                f"{manager_cls}.get_live_response_status",
+                common.raise_error(MicrosoftDefenderATPError(f"{stage} error", status_code=status_code)),
+            )
+        else:
+            microsoft_defender_atp.set_live_response_final_status("Succeeded")
+            monkeypatch.setattr(
+                f"{manager_cls}.get_live_response_result",
+                common.raise_error(MicrosoftDefenderATPError(f"{stage} error", status_code=status_code)),
+            )
+        _poll(action_output, monkeypatch)
+
+    assert action_output.results.result_value is False
+    assert common.get_summary_lines(caplog) == [
+        common.expected_summary(
+            "FAILURE",
+            expected_type,
+            "COMPLETED",
+            targets=1,
+            failed=1,
+            exc_type="MicrosoftDefenderATPError",
+            http_status=str(status_code),
+        ),
+    ]
+
+
+@set_metadata(
+    integration_config=common.CONFIG,
+    parameters={"File Path": WIN_INI},
+    entities=[HOSTNAME_ENTITY, create_entity("10.0.0.99", type_=EntityTypesEnum.ADDRESS)],
+    input_context=_context(),
+)
+def test_acquire_file_earlier_invocation_failure_stays_none_and_state_unchanged(
+    microsoft_defender_atp: MicrosoftDefenderATP,
+    action_output: MockActionOutput,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An endpoint failure from an earlier poll does not persist in async state and prints NONE/NONE."""
+    second_machine = dict(MACHINE)
+    second_machine["id"] = "b" * 40
+    second_machine["lastIpAddress"] = "10.0.0.99"
+    second_machine["computerDnsName"] = "desktop-second"
+    microsoft_defender_atp.add_machine(second_machine)
+
+    AcquireFile.main()
+    first_state = _state(action_output)
+    assert set(first_state) == {
+        "target_count",
+        "unsupported_count",
+        "file_path",
+        "comment",
+        "failed",
+        "not_found",
+        "targets",
+        AcquireFile.constants.ERROR_TYPES_STATE_KEY,
+    }
+    first_action_id = first_state["targets"][MACHINE_ID]["action_id"]
+
+    def _poll_one_fails(self: object, aid: str) -> SingleJson:
+        if aid == first_action_id:
+            raise MicrosoftDefenderATPError("poll failure", status_code=500)
+        return {"id": aid, "status": "Pending", "commands": []}
+
+    monkeypatch.setattr(
+        "microsoft_defender_atp.core.MicrosoftDefenderATPManager.MicrosoftDefenderATPManager.get_live_response_status",
+        _poll_one_fails,
+    )
+    _poll(action_output, monkeypatch)
+    assert action_output.results.execution_state == ExecutionState.IN_PROGRESS
+
+    monkeypatch.setattr(
+        "microsoft_defender_atp.core.MicrosoftDefenderATPManager.MicrosoftDefenderATPManager.get_live_response_status",
+        lambda self, aid: {"id": aid, "status": "Succeeded", "commands": []},
+    )
+    _poll(action_output, monkeypatch)
+
+    assert action_output.results.execution_state == ExecutionState.COMPLETED
+    assert common.get_summary_lines(caplog) == [
+        common.expected_summary("PARTIAL_SUCCESS", "VENDOR_ERROR", "COMPLETED", targets=2, failed=1),
+    ]
+
+
+@set_metadata(
+    integration_config=common.CONFIG,
+    parameters={"File Path": WIN_INI},
+    entities=[HOSTNAME_ENTITY, copy.deepcopy(HOSTNAME_ENTITY)],
+    input_context=_context(),
+)
+def test_acquire_file_lookup_repeated_key_replaced_500_to_502(
+    _microsoft_defender_atp: MicrosoftDefenderATP,
+    action_output: MockActionOutput,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A repeated lookup key failing 500 then 502 reports the surviving 502."""
+    responses = iter(
+        [
+            MicrosoftDefenderATPError("first fail", status_code=500),
+            MicrosoftDefenderATPError("second fail", status_code=502),
+        ]
+    )
+
+    def _fail_each(self: object, identifier: str, entity_type: str) -> object:
+        raise next(responses)
+
+    monkeypatch.setattr(
+        "microsoft_defender_atp.core.MicrosoftDefenderATPManager.MicrosoftDefenderATPManager.find_machine_for_entity",
+        _fail_each,
+    )
+
+    AcquireFile.main()
+
+    assert action_output.results.execution_state == ExecutionState.COMPLETED
+    assert common.get_summary_lines(caplog) == [
+        common.expected_summary(
+            "FAILURE",
+            "VENDOR_ERROR",
+            "COMPLETED",
+            targets=1,
+            failed=1,
+            exc_type="MicrosoftDefenderATPError",
+            http_status="502",
+        ),
+    ]
+
+
+@set_metadata(
+    integration_config=common.CONFIG,
+    parameters={"File Path": WIN_INI},
+    entities=[HOSTNAME_ENTITY, copy.deepcopy(HOSTNAME_ENTITY)],
+    input_context=_context(),
+)
+def test_acquire_file_lookup_500_repeat_resolves_dispatch_502(
+    microsoft_defender_atp: MicrosoftDefenderATP,
+    action_output: MockActionOutput,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Lookup 500 followed by a resolved repeat and dispatch 502 reports the surviving 502."""
+    microsoft_defender_atp.add_machine(copy.deepcopy(MACHINE))
+    manager_cls = "microsoft_defender_atp.core.MicrosoftDefenderATPManager.MicrosoftDefenderATPManager"
+    real_find = getattr(
+        __import__("microsoft_defender_atp.core.MicrosoftDefenderATPManager", fromlist=["MicrosoftDefenderATPManager"])
+        .MicrosoftDefenderATPManager,
+        "find_machine_for_entity",
+    )
+    calls = 0
+
+    def _fail_once(self: object, identifier: str, entity_type: str) -> object:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise MicrosoftDefenderATPError("lookup fail", status_code=500)
+        return real_find(self, identifier, entity_type)
+
+    monkeypatch.setattr(f"{manager_cls}.find_machine_for_entity", _fail_once)
+    monkeypatch.setattr(
+        f"{manager_cls}.run_live_response_command",
+        common.raise_error(MicrosoftDefenderATPError("dispatch fail", status_code=502)),
+    )
+
+    AcquireFile.main()
+
+    assert action_output.results.execution_state == ExecutionState.COMPLETED
+    assert common.get_summary_lines(caplog) == [
+        common.expected_summary(
+            "FAILURE",
+            "VENDOR_ERROR",
+            "COMPLETED",
+            targets=1,
+            failed=1,
+            exc_type="MicrosoftDefenderATPError",
+            http_status="502",
+        ),
+    ]
+
+
+@set_metadata(
+    integration_config=common.CONFIG,
+    parameters={"File Path": WIN_INI},
+    entities=[HOSTNAME_ENTITY, UNRELATED_IP_ENTITY],
+    input_context=_context(),
+)
+def test_acquire_file_two_keys_reports_first_written(
+    _microsoft_defender_atp: MicrosoftDefenderATP,
+    action_output: MockActionOutput,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """When two distinct lookup keys both remain failed, the first-written failure is reported."""
+    responses = iter(
+        [
+            MicrosoftDefenderATPError("first fail", status_code=500),
+            MicrosoftDefenderATPError("second fail", status_code=502),
+        ]
+    )
+
+    def _fail_each(self: object, identifier: str, entity_type: str) -> object:
+        raise next(responses)
+
+    monkeypatch.setattr(
+        "microsoft_defender_atp.core.MicrosoftDefenderATPManager.MicrosoftDefenderATPManager.find_machine_for_entity",
+        _fail_each,
+    )
+
+    AcquireFile.main()
+
+    assert action_output.results.execution_state == ExecutionState.COMPLETED
+    assert common.get_summary_lines(caplog) == [
+        common.expected_summary(
+            "FAILURE",
+            "VENDOR_ERROR",
+            "COMPLETED",
+            targets=2,
+            failed=2,
+            exc_type="MicrosoftDefenderATPError",
+            http_status="500",
+        ),
+    ]
+
+
+@set_metadata(
+    integration_config=common.CONFIG,
+    parameters={"File Path": WIN_INI},
+    entities=[HOSTNAME_ENTITY, copy.deepcopy(HOSTNAME_ENTITY)],
+    input_context=_context(),
+)
+def test_acquire_file_lookup_500_repeat_resolves_dispatch_terminal_failed(
+    microsoft_defender_atp: MicrosoftDefenderATP,
+    action_output: MockActionOutput,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Lookup 500, repeat resolves, and non-throwing terminal Failed dispatch keeps the lookup 500."""
+    microsoft_defender_atp.add_machine(copy.deepcopy(MACHINE))
+    manager_cls = "microsoft_defender_atp.core.MicrosoftDefenderATPManager.MicrosoftDefenderATPManager"
+    real_find = getattr(
+        __import__("microsoft_defender_atp.core.MicrosoftDefenderATPManager", fromlist=["MicrosoftDefenderATPManager"])
+        .MicrosoftDefenderATPManager,
+        "find_machine_for_entity",
+    )
+    calls = 0
+
+    def _fail_once(self: object, identifier: str, entity_type: str) -> object:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise MicrosoftDefenderATPError("lookup fail", status_code=500)
+        return real_find(self, identifier, entity_type)
+
+    monkeypatch.setattr(f"{manager_cls}.find_machine_for_entity", _fail_once)
+    monkeypatch.setattr(
+        f"{manager_cls}.run_live_response_command",
+        lambda self, **kwargs: {"id": "action-1", "status": "Failed"},
+    )
+
+    AcquireFile.main()
+
+    assert action_output.results.execution_state == ExecutionState.COMPLETED
+    entry = _entity_results(action_output)[HOSTNAME]
+    assert entry["status"] == "failure"
+    assert entry["error_type"] == "VENDOR_ERROR"
+    assert "lookup fail" in entry["error"]
+    assert common.get_summary_lines(caplog) == [
+        common.expected_summary(
+            "FAILURE",
+            "VENDOR_ERROR",
+            "COMPLETED",
+            targets=1,
+            failed=1,
+            exc_type="MicrosoftDefenderATPError",
+            http_status="500",
+        ),
+    ]
+
+
+@set_metadata(
+    integration_config=common.CONFIG,
+    parameters={"File Path": WIN_INI},
+    entities=[HOSTNAME_ENTITY, copy.deepcopy(HOSTNAME_ENTITY)],
+    input_context=_context(),
+)
+def test_acquire_file_lookup_500_repeat_resolves_dispatch_terminal_succeeded(
+    microsoft_defender_atp: MicrosoftDefenderATP,
+    action_output: MockActionOutput,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Lookup 500, repeat resolves, and non-throwing terminal Succeeded dispatch keeps the lookup 500."""
+    microsoft_defender_atp.add_machine(copy.deepcopy(MACHINE))
+    manager_cls = "microsoft_defender_atp.core.MicrosoftDefenderATPManager.MicrosoftDefenderATPManager"
+    real_find = getattr(
+        __import__("microsoft_defender_atp.core.MicrosoftDefenderATPManager", fromlist=["MicrosoftDefenderATPManager"])
+        .MicrosoftDefenderATPManager,
+        "find_machine_for_entity",
+    )
+    calls = 0
+
+    def _fail_once(self: object, identifier: str, entity_type: str) -> object:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise MicrosoftDefenderATPError("lookup fail", status_code=500)
+        return real_find(self, identifier, entity_type)
+
+    monkeypatch.setattr(f"{manager_cls}.find_machine_for_entity", _fail_once)
+    monkeypatch.setattr(
+        f"{manager_cls}.run_live_response_command",
+        lambda self, **kwargs: {"id": "action-1", "status": "Succeeded"},
+    )
+
+    AcquireFile.main()
+
+    assert action_output.results.execution_state == ExecutionState.COMPLETED
+    entry = _entity_results(action_output)[HOSTNAME]
+    assert entry["status"] == "failure"
+    assert entry["error_type"] == "VENDOR_ERROR"
+    assert "lookup fail" in entry["error"]
+    assert common.get_summary_lines(caplog) == [
+        common.expected_summary(
+            "FAILURE",
+            "VENDOR_ERROR",
+            "COMPLETED",
+            targets=1,
+            failed=1,
+            exc_type="MicrosoftDefenderATPError",
+            http_status="500",
+        ),
+    ]
+
+
+@set_metadata(
+    integration_config=common.CONFIG,
+    parameters={"File Path": WIN_INI},
+    entities=[HOSTNAME_ENTITY, copy.deepcopy(HOSTNAME_ENTITY), UNRELATED_IP_ENTITY],
+    input_context=_context(),
+)
+def test_acquire_file_lookup_500_repeat_resolves_dispatch_failed_peer_502(
+    microsoft_defender_atp: MicrosoftDefenderATP,
+    action_output: MockActionOutput,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """With a trailing peer 502 lookup failure, terminal Failed dispatch still reports the first 500."""
+    microsoft_defender_atp.add_machine(copy.deepcopy(MACHINE))
+    manager_cls = "microsoft_defender_atp.core.MicrosoftDefenderATPManager.MicrosoftDefenderATPManager"
+    real_find = getattr(
+        __import__("microsoft_defender_atp.core.MicrosoftDefenderATPManager", fromlist=["MicrosoftDefenderATPManager"])
+        .MicrosoftDefenderATPManager,
+        "find_machine_for_entity",
+    )
+    host_calls = 0
+
+    def _find_with_errors(self: object, identifier: str, entity_type: str) -> object:
+        nonlocal host_calls
+        if identifier == UNRELATED_IP_ENTITY.identifier:
+            raise MicrosoftDefenderATPError("peer lookup fail", status_code=502)
+        host_calls += 1
+        if host_calls == 1:
+            raise MicrosoftDefenderATPError("lookup fail", status_code=500)
+        return real_find(self, identifier, entity_type)
+
+    monkeypatch.setattr(f"{manager_cls}.find_machine_for_entity", _find_with_errors)
+    monkeypatch.setattr(
+        f"{manager_cls}.run_live_response_command",
+        lambda self, **kwargs: {"id": "action-1", "status": "Failed"},
+    )
+
+    AcquireFile.main()
+
+    assert action_output.results.execution_state == ExecutionState.COMPLETED
+    entries = _entity_results(action_output)
+    assert entries[HOSTNAME]["status"] == "failure"
+    assert entries[HOSTNAME]["error_type"] == "VENDOR_ERROR"
+    assert "lookup fail" in entries[HOSTNAME]["error"]
+    assert entries[UNRELATED_IP_ENTITY.identifier]["error_type"] == "VENDOR_ERROR"
+    assert common.get_summary_lines(caplog) == [
+        common.expected_summary(
+            "FAILURE",
+            "VENDOR_ERROR",
+            "COMPLETED",
+            targets=2,
+            failed=2,
+            exc_type="MicrosoftDefenderATPError",
+            http_status="500",
+        ),
+    ]
+
+
+@set_metadata(
+    integration_config=common.CONFIG,
+    parameters={"File Path": WIN_INI},
+    entities=[HOSTNAME_ENTITY, copy.deepcopy(HOSTNAME_ENTITY), UNRELATED_IP_ENTITY],
+    input_context=_context(),
+)
+def test_acquire_file_lookup_500_repeat_resolves_dispatch_succeeded_peer_502(
+    microsoft_defender_atp: MicrosoftDefenderATP,
+    action_output: MockActionOutput,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """With a trailing peer 502 lookup failure, terminal Succeeded dispatch still reports the first 500."""
+    microsoft_defender_atp.add_machine(copy.deepcopy(MACHINE))
+    manager_cls = "microsoft_defender_atp.core.MicrosoftDefenderATPManager.MicrosoftDefenderATPManager"
+    real_find = getattr(
+        __import__("microsoft_defender_atp.core.MicrosoftDefenderATPManager", fromlist=["MicrosoftDefenderATPManager"])
+        .MicrosoftDefenderATPManager,
+        "find_machine_for_entity",
+    )
+    host_calls = 0
+
+    def _find_with_errors(self: object, identifier: str, entity_type: str) -> object:
+        nonlocal host_calls
+        if identifier == UNRELATED_IP_ENTITY.identifier:
+            raise MicrosoftDefenderATPError("peer lookup fail", status_code=502)
+        host_calls += 1
+        if host_calls == 1:
+            raise MicrosoftDefenderATPError("lookup fail", status_code=500)
+        return real_find(self, identifier, entity_type)
+
+    monkeypatch.setattr(f"{manager_cls}.find_machine_for_entity", _find_with_errors)
+    monkeypatch.setattr(
+        f"{manager_cls}.run_live_response_command",
+        lambda self, **kwargs: {"id": "action-1", "status": "Succeeded"},
+    )
+
+    AcquireFile.main()
+
+    assert action_output.results.execution_state == ExecutionState.COMPLETED
+    entries = _entity_results(action_output)
+    assert entries[HOSTNAME]["status"] == "failure"
+    assert entries[HOSTNAME]["error_type"] == "VENDOR_ERROR"
+    assert "lookup fail" in entries[HOSTNAME]["error"]
+    assert entries[UNRELATED_IP_ENTITY.identifier]["error_type"] == "VENDOR_ERROR"
+    assert common.get_summary_lines(caplog) == [
+        common.expected_summary(
+            "FAILURE",
+            "VENDOR_ERROR",
+            "COMPLETED",
+            targets=2,
+            failed=2,
+            exc_type="MicrosoftDefenderATPError",
+            http_status="500",
+        ),
+    ]
+
+
+@set_metadata(
+    integration_config=common.CONFIG,
+    parameters={"File Path": WIN_INI},
+    entities=[HOSTNAME_ENTITY, create_entity(HOSTNAME, type_=EntityTypesEnum.ADDRESS)],
+    input_context=_context(),
+)
+def test_acquire_file_poll_same_identifier_two_machines_failure_beats_success(
+    microsoft_defender_atp: MicrosoftDefenderATP,
+    action_output: MockActionOutput,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    tmp_path: pathlib.Path,
+) -> None:
+    """When one identifier maps to two machines and A fails 500 before B succeeds, the 500 stays reported."""
+    second_machine = copy.deepcopy(MACHINE)
+    second_machine["id"] = "b" * 40
+    second_machine["computerDnsName"] = ""
+    second_machine["lastIpAddress"] = HOSTNAME
+    microsoft_defender_atp.add_machine(copy.deepcopy(MACHINE))
+    microsoft_defender_atp.add_machine(second_machine)
+    monkeypatch.setattr(sys, "argv", ["", "", "True"])
+    monkeypatch.setattr(SiemplifyBase, "run_folder", str(tmp_path))
+
+    AcquireFile.main()
+    first_state = _state(action_output)
+    first_action_id = first_state["targets"][MACHINE_ID]["action_id"]
+    assert first_state["targets"][MACHINE_ID]["entities"] == [HOSTNAME]
+    assert first_state["targets"]["b" * 40]["entities"] == [HOSTNAME]
+
+    def _poll_first_fails(self: object, aid: str) -> SingleJson:
+        if aid == first_action_id:
+            raise MicrosoftDefenderATPError("poll fail", status_code=500)
+        return {"id": aid, "status": "Succeeded", "commands": []}
+
+    monkeypatch.setattr(
+        "microsoft_defender_atp.core.MicrosoftDefenderATPManager.MicrosoftDefenderATPManager.get_live_response_status",
+        _poll_first_fails,
+    )
+    _poll(action_output, monkeypatch)
+
+    assert action_output.results.execution_state == ExecutionState.COMPLETED
+    entry = _entity_results(action_output)[HOSTNAME]
+    assert entry["status"] == "failure"
+    assert entry["error_type"] == "VENDOR_ERROR"
+    assert "poll fail" in entry["error"]
+    assert common.get_summary_lines(caplog) == [
+        common.expected_summary(
+            "FAILURE",
+            "VENDOR_ERROR",
+            "COMPLETED",
+            targets=1,
+            failed=1,
+            exc_type="MicrosoftDefenderATPError",
+            http_status="500",
+        ),
+    ]
