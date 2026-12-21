@@ -1911,3 +1911,72 @@ def test_acquire_file_poll_same_identifier_two_machines_failure_beats_success(
             http_status="500",
         ),
     ]
+
+
+def _poll_with_params(
+    action_output: MockActionOutput,
+    monkeypatch: pytest.MonkeyPatch,
+    extra_params: SingleJson,
+) -> None:
+    """Re-run Acquire File as a polling run with extra action parameters."""
+    context = {
+        "parameters": {"additional_data": action_output.results.result_value, **extra_params},
+        "async_total_duration_deadline": DEADLINE,
+        "async_polling_interval_in_sec": 0,
+    }
+    action_output.flush()
+    monkeypatch.setattr(sys, "argv", ["", "", "False"])
+    with unittest.mock.patch(
+        "soar_sdk.SiemplifyBase.SiemplifyBase.get_script_context",
+        functools.partial(get_mock_input_context, context=context),
+    ):
+        AcquireFile.main()
+
+
+@set_metadata(
+    integration_config=common.CONFIG,
+    parameters={"File Path": WIN_INI, "Machine ID": MACHINE_ID},
+    input_context=_context(),
+)
+@pytest.mark.parametrize(
+    ("raw_value", "expected_attached"),
+    [
+        (True, True),
+        (False, False),
+        ("true", True),
+        ("false", False),
+        ("FALSE", False),
+        ("FaLsE", False),
+        ("", True),
+        ("maybe", True),
+        (None, True),
+    ],
+)
+def test_acquire_file_save_to_case_wall_values(
+    microsoft_defender_atp: MicrosoftDefenderATP,
+    script_session: MicrosoftDefenderATPSession,
+    action_output: MockActionOutput,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    raw_value: object,
+    *,
+    expected_attached: bool,
+) -> None:
+    """Save To Case Wall is off only for boolean False or text 'false' (any case); everything else attaches."""
+    extra_params: SingleJson = {} if raw_value is None else {"Save To Case Wall": raw_value}
+    AcquireFile.main()
+    assert "save_to_case_wall" not in _state(action_output)
+    assert "Save To Case Wall" not in _state(action_output)
+    caplog.clear()
+
+    microsoft_defender_atp.set_live_response_final_status("Succeeded")
+    _poll_with_params(action_output, monkeypatch, extra_params)
+
+    assert action_output.results.execution_state == ExecutionState.COMPLETED
+    assert action_output.results.result_value is True
+    result = _entity_results(action_output)[MACHINE_ID]
+    assert set(result) == ENTITY_RESULT_KEYS
+    assert pathlib.Path(result["download_path"]).is_file()
+    attached = any(record.request.url.path.endswith("/AddAttachment") for record in script_session.request_history)
+    assert attached is expected_attached
+    assert common.logged_levels(caplog, f"Save To Case Wall: {expected_attached}") == ["INFO"]

@@ -103,6 +103,12 @@ class AcquireFileAction(BaseAction):
             param_name="additional_data",
             default_value="{}",
         )
+        raw_save_to_case_wall = self.soar_action.parameters.get("Save To Case Wall")
+        self.params.save_to_case_wall = not (
+            raw_save_to_case_wall is False
+            or (isinstance(raw_save_to_case_wall, str) and raw_save_to_case_wall.lower() == "false")
+        )
+        self.logger.info(f"Save To Case Wall: {self.params.save_to_case_wall}")
 
     def _perform_action(self, _: Never) -> None:
         """Start the acquisition on the first run, poll it on later runs."""
@@ -298,11 +304,12 @@ class AcquireFileAction(BaseAction):
                 self.endpoint_failures.record(entity, error_type, error)
             return
 
-        try:
-            self.soar_action.add_attachment(download_path)
-        except Exception as error:
-            # The SDK raises a bare Exception; the file is still saved locally.
-            self.logger.warn(f"Failed to attach {download_path} to the case: {error}")
+        if self.params.save_to_case_wall:
+            try:
+                self.soar_action.add_attachment(download_path)
+            except Exception as error:
+                # The SDK raises a bare Exception; the file is still saved locally.
+                self.logger.warn(f"Failed to attach {download_path} to the case: {error}")
 
         target["result"] = {
             "action": constants.ACQUIRE_FILE_ACTION_NAME,
