@@ -155,8 +155,8 @@ def main() -> None:
                     response = manager.get_managed_device(host_id)
                 except MicrosoftIntuneNotFoundError:
                     siemplify.LOGGER.info(
-                        f"Host ID '{host_id}' was not found in Microsoft "
-                        "Intune. Skipping..."
+                        f"Host ID '{host_id}' doesn't belong to any of the "
+                        "fetched devices. Skipping..."
                     )
                     failed_hosts.append(host_id)
                     continue
