@@ -21,7 +21,7 @@ import pytest
 from jinja2.exceptions import SecurityError
 from jinja2.sandbox import SandboxedEnvironment
 
-from template_engine.core import JinjaFilters
+from template_engine.core import JinjaFilters, jinja_environment
 from template_engine.core.jinja_environment import (
     CUSTOM_FILTERS_MODULE,
     build_jinja_environment,
@@ -42,10 +42,11 @@ UNSAFE_LEAF_TEMPLATES: tuple[str, ...] = (
 
 
 class FakeLogger:
-    """Logger double that records the info messages."""
+    """Logger double that records the info and exception messages."""
 
     def __init__(self) -> None:
         self.messages: list[object] = []
+        self.exceptions: list[object] = []
 
     def info(self, message: object) -> None:
         """Record an info message.
@@ -54,6 +55,14 @@ class FakeLogger:
             message: The logged message.
         """
         self.messages.append(message)
+
+    def exception(self, message: object) -> None:
+        """Record an exception message.
+
+        Args:
+            message: The logged message.
+        """
+        self.exceptions.append(message)
 
 
 @pytest.fixture(name="logger")
@@ -154,6 +163,30 @@ def test_missing_custom_filters_are_logged(logger: FakeLogger) -> None:
     build_jinja_environment(logger)
 
     assert logger.messages[0] == "Unable to load CustomFilters"
+    assert not logger.exceptions
+
+
+@pytest.mark.parametrize(
+    "error",
+    [ModuleNotFoundError("missing", name="requests"), SyntaxError("bad")],
+)
+def test_broken_custom_filters_are_logged_with_traceback(
+    logger: FakeLogger,
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+) -> None:
+    """Errors inside the custom filters module are logged as exceptions."""
+
+    def raise_error(_name: str) -> None:
+        raise error
+
+    monkeypatch.setattr(jinja_environment.importlib, "import_module", raise_error)
+
+    environment = build_jinja_environment(logger)
+
+    assert logger.exceptions == ["Unable to load CustomFilters"]
+    assert not logger.messages
+    assert "regex_replace" in environment.filters
 
 
 def test_filter_json_keeps_requested_keys() -> None:
@@ -161,6 +194,13 @@ def test_filter_json_keeps_requested_keys() -> None:
     data = {"a": {"b": 1, "c": 2}, "d": 3}
 
     assert JinjaFilters.filter_json(data, "a.b,d") == {"a": {"b": 1}, "d": 3}
+
+
+def test_set_creates_nested_fields() -> None:
+    """Setting a nested key path creates and stores the intermediate fields."""
+    result = JinjaFilters.DotAccessibleDict().set("a.b.c", 1).set("a.d", 2)
+
+    assert result.to_dict() == {"a": {"b": {"c": 1}, "d": 2}}
 
 
 @pytest.mark.parametrize(

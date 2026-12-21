@@ -70,7 +70,7 @@ class DotAccessibleDict:
 
         return fields[name]
 
-    def get(self, index):
+    def get(self, index: str) -> object:
         target = self
         parts = index.split(".")
         for i in parts:
@@ -79,7 +79,7 @@ class DotAccessibleDict:
             target = self._get_field(target, i)
         return target
 
-    def set(self, index, value):
+    def set(self, index: str, value: object) -> DotAccessibleDict:
         if index:
             parts = index.split(".")
             tmp_obj = vars(self).get(parts[0], DotAccessibleDict())

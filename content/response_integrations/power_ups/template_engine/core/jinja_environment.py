@@ -50,6 +50,22 @@ def _get_module_functions(module: ModuleType) -> dict[str, Callable[..., object]
     return dict(getmembers(module, isfunction))
 
 
+def _is_custom_filters_missing(error: Exception) -> bool:
+    """Check whether an import error means the custom filters module is absent.
+
+    Args:
+        error: The error raised while importing the custom filters module.
+
+    Returns:
+        True if the module itself was not found, False for any other error,
+        such as a syntax error or a missing dependency inside the module.
+    """
+    if not isinstance(error, ModuleNotFoundError):
+        return False
+
+    return error.name == CUSTOM_FILTERS_MODULE
+
+
 def _load_custom_filters(
     logger: SiemplifyLogger,
 ) -> dict[str, Callable[..., object]]:
@@ -65,8 +81,11 @@ def _load_custom_filters(
     try:
         module = importlib.import_module(CUSTOM_FILTERS_MODULE)
     except Exception as e:
-        logger.info("Unable to load CustomFilters")
-        logger.info(e)
+        if _is_custom_filters_missing(e):
+            logger.info("Unable to load CustomFilters")
+            logger.info(e)
+        else:
+            logger.exception("Unable to load CustomFilters")
         return {}
 
     return _get_module_functions(module)
