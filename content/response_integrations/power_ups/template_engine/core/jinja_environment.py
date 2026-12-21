@@ -1,0 +1,96 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Factory for the Jinja environment used by the TemplateEngine actions."""
+
+from __future__ import annotations
+
+import importlib
+from inspect import getmembers, isfunction
+from typing import TYPE_CHECKING
+
+from jinja2.sandbox import SandboxedEnvironment
+
+from . import JinjaFilters
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from types import ModuleType
+
+    from soar_sdk.SiemplifyLogger import SiemplifyLogger
+
+
+CUSTOM_FILTERS_MODULE: str = "CustomFilters"
+JINJA_EXTENSIONS: tuple[str, ...] = (
+    "jinja2.ext.do",
+    "jinja2.ext.loopcontrols",
+)
+
+
+def _get_module_functions(module: ModuleType) -> dict[str, Callable[..., object]]:
+    """Collect the functions defined in a module, keyed by name.
+
+    Args:
+        module: The module to collect the functions from.
+
+    Returns:
+        A mapping of function names to function objects.
+    """
+    return dict(getmembers(module, isfunction))
+
+
+def _load_custom_filters(
+    logger: SiemplifyLogger,
+) -> dict[str, Callable[..., object]]:
+    """Load the optional user-defined filters module.
+
+    Args:
+        logger: The logger used to report a missing or broken module.
+
+    Returns:
+        A mapping of custom filter names to functions, or an empty mapping
+        when the module cannot be imported.
+    """
+    try:
+        module = importlib.import_module(CUSTOM_FILTERS_MODULE)
+    except Exception as e:
+        logger.info("Unable to load CustomFilters")
+        logger.info(e)
+        return {}
+
+    return _get_module_functions(module)
+
+
+def build_jinja_environment(logger: SiemplifyLogger) -> SandboxedEnvironment:
+    """Build a sandboxed Jinja environment with the integration filters.
+
+    The sandbox blocks access to private and dunder attributes and to unsafe
+    callables, so templates supplied by users cannot execute arbitrary code.
+
+    Args:
+        logger: The logger used to report custom filter loading issues.
+
+    Returns:
+        A sandboxed environment with the built-in and custom filters.
+    """
+    environment = SandboxedEnvironment(
+        autoescape=True,
+        extensions=list(JINJA_EXTENSIONS),
+        trim_blocks=True,
+        lstrip_blocks=True,
+    )
+    environment.filters.update(_get_module_functions(JinjaFilters))
+    environment.filters.update(_load_custom_filters(logger))
+
+    return environment

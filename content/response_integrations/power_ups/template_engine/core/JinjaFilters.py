@@ -47,23 +47,42 @@ class DotAccessibleDict:
             else:
                 setattr(self, key, val)
 
+    @staticmethod
+    def _get_field(target: object, name: str) -> object:
+        """Return a data field of an object, ignoring methods and attributes.
+
+        Only values stored in the instance dictionary are returned, so key
+        paths cannot reach methods, class attributes or Python internals.
+
+        Args:
+            target: The object to read the field from.
+            name: The name of the field.
+
+        Returns:
+            The value of the field.
+
+        Raises:
+            AttributeError: If the object has no data field with this name.
+        """
+        fields = getattr(target, "__dict__", {})
+        if name not in fields:
+            raise AttributeError(f"Field '{name}' was not found.")
+
+        return fields[name]
+
     def get(self, index):
         target = self
         parts = index.split(".")
         for i in parts:
             if isinstance(target, list):
                 target = target[0]
-            target = getattr(target, i)
+            target = self._get_field(target, i)
         return target
 
     def set(self, index, value):
         if index:
             parts = index.split(".")
-            tmp_obj = (
-                getattr(self, parts[0])
-                if hasattr(self, parts[0])
-                else DotAccessibleDict()
-            )
+            tmp_obj = vars(self).get(parts[0], DotAccessibleDict())
             if len(parts) > 1:
                 tmp_obj.set(".".join(parts[1:]), value)
             else:
