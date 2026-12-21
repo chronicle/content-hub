@@ -63,7 +63,6 @@ VERDICT_COLORS: dict[str, str] = {
     "not_suspicious": COLOR_CLEAN,
 }
 DEFAULT_COLOR: str = COLOR_UNKNOWN
-DANGER_COLOR: str = COLOR_MALICIOUS
 
 # Case insight severity: 0 = info, 1 = warning, 2 = error
 _SEVERITY: dict[str, int] = {"malicious": 2, "blacklisted": 2, "failed": 2, "timed_out": 2, "suspicious": 1}

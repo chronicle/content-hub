@@ -50,9 +50,6 @@ TAG_MAX_LENGTH: int = 255
 # Alphanumeric plus: _ . , ! ? ; : + - – = / $ @ % ^ & ) ( # \
 TAG_ALLOWED_CHARS_PATTERN: str = r"^[\w.,!?;:+\-–=/$@%^&)(#\\]+$"
 
-# Supported hash types that Submit Hash will process (others are skipped)
-SUPPORTED_HASH_TYPES: tuple[str, ...] = ("md5", "sha1", "sha256")
-
 
 # VMRay verdicts enum
 class VERDICT:
