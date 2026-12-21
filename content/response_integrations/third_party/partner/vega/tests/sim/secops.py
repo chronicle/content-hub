@@ -395,7 +395,7 @@ class SecOps:
         start_time: int,
         end_time: int,
         time_range_filter: int,
-        environments: list,
+        environments: list[str],
         case_ids=None,
     ) -> list[dict[str, Any]]:
         self._call("list_cases")
@@ -483,7 +483,7 @@ class SecOps:
             raise SecOpsError("400 errorCode 2000: the case is closed")
         return case
 
-    def add_tags_to_case_in_bulk(self, chronicle_soar: Any, case_ids: list[int], tags: list[str]) -> dict:
+    def add_tags_to_case_in_bulk(self, chronicle_soar: Any, case_ids: list[int], tags: list[str]) -> dict[str, Any]:
         self._call("add_tags")
         for case_id in case_ids:
             case = self._open(case_id)
@@ -567,7 +567,7 @@ class SecOps:
             if name in self.custom_field_definitions
         }
 
-    def create_custom_field(self, soar: Any, name: str, kind: str, options: tuple, description: str) -> int:
+    def create_custom_field(self, soar: Any, name: str, kind: str, options: tuple[str, ...], description: str) -> int:
         self._call("create_custom_field")
         if self.custom_field_definitions is None or not self.settings_api:
             raise SecOpsError("custom fields cannot be created on this platform")

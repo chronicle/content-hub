@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from vega.core.case_content import build_case_description, build_incident_insight, incident_link
@@ -9,7 +11,7 @@ from vega.core.case_content import build_case_description, build_incident_insigh
 LINK = "https://app.vega.io/incidents/list/01a2b3c4-d5e6-7f80-9a1b-2c3d4e5f6a7b"
 
 
-def _incident(link: str) -> dict:
+def _incident(link: str) -> dict[str, Any]:
     return {
         "id": "01a2b3c4-d5e6-7f80-9a1b-2c3d4e5f6a7b",
         "vegaUniqueIncidentId": "INC-CD34E",

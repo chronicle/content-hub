@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
 import pytest
 
@@ -14,7 +15,7 @@ MASK = "***************"
 
 
 class _Answer:
-    def __init__(self, status: int, body: dict | None = None, text: str = "") -> None:
+    def __init__(self, status: int, body: dict[str, Any] | None = None, text: str = "") -> None:
         self.status_code, self._body, self.text = status, body or {}, text or ("{}" if body else "")
 
     def raise_for_status(self) -> None:
