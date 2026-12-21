@@ -288,7 +288,7 @@ def _granted(granted: Any, collection: str) -> bool:
     return collection in names
 
 
-def _trust_404(poller, collection: str, state: dict[str, bool]) -> None:
+def _trust_404(poller: Any, collection: str, state: dict[str, bool]) -> None:
     """A 404 (or 204) is "no such record" only on a proven API URL and grant: the first one of the run is checked with
     one ``user/granted_collections`` probe (its own 404 propagates: the API URL), as Get Report does."""
     if state.get("proven"):
@@ -299,7 +299,7 @@ def _trust_404(poller, collection: str, state: dict[str, bool]) -> None:
     state["proven"] = True
 
 
-def _feed_view_404(poller, collection: str) -> str:
+def _feed_view_404(poller: Any, collection: str) -> str:
     """A 404 on the feed view is told apart with the grant probe ``_trust_404`` uses - the
     probe's own 404 is the API URL, a collection missing from the grant list is not granted, else the collection is not
     available at this API."""
@@ -314,7 +314,9 @@ def _feed_view_404(poller, collection: str) -> str:
     )
 
 
-def _fetch_by_id(poller, collection: str, rid: str, state: dict[str, bool]) -> tuple[dict | None, str | None]:
+def _fetch_by_id(
+    poller: Any, collection: str, rid: str, state: dict[str, bool]
+) -> tuple[dict[str, Any] | None, str | None]:
     """``GET <collection>/<id>``: (record, None), or (None, the note why there is none)."""
     try:
         content = poller.send_request(
@@ -345,10 +347,10 @@ def _fetch_by_id(poller, collection: str, rid: str, state: dict[str, bool]) -> t
     return body, None
 
 
-def _fetch_feed_view(poller, collection: str, rid: str) -> tuple[dict | None, str | None]:
+def _fetch_feed_view(poller: Any, collection: str, rid: str) -> tuple[dict[str, Any] | None, str | None]:
     """One page of ``<collection>/updated?q=id:<id>&limit=1`` with the default hunting rules (never 0); only an item
     whose id equals the request counts."""
-    params: dict = {"q": f"id:{rid}", "limit": 1}
+    params: dict[str, Any] = {"q": f"id:{rid}", "limit": 1}
     if collection in EXPLICITLY_SCOPED:
         params["apply_hunting_rules"] = 1  # a plain q= is not scoped there; never 0
     body = poller.send_request(endpoint=f"{collection}/updated", params=params)
@@ -549,7 +551,7 @@ def _path_values(record: Any, path: str) -> list[Any]:
     return [value for alternative in path.split("|") for value in _field_values(record, alternative)]
 
 
-def _line_part(record: dict, label: str, path: str, how: str) -> str:
+def _line_part(record: dict[str, Any], label: str, path: str, how: str) -> str:
     if how == "words":
         return label
     values = _path_values(record, path)
@@ -586,7 +588,7 @@ def _line_part(record: dict, label: str, path: str, how: str) -> str:
     return f"{label}: {texts[0]}" if label else texts[0]  # text
 
 
-def _evaluation_parts(record: dict) -> list[str]:
+def _evaluation_parts(record: dict[str, Any]) -> list[str]:
     """The record's own TLP and severity, where the feed carries them - never a made-up one."""
     parts = []
     tlp = _distinct(_path_values(record, "evaluation.tlp|evaluation.TLP"))
@@ -599,7 +601,7 @@ def _evaluation_parts(record: dict) -> list[str]:
     return parts
 
 
-def _summary_line(collection: str, raw: dict, hosts: frozenset[str] = INSIGHT_HOSTS) -> str:
+def _summary_line(collection: str, raw: dict[str, Any], hosts: frozenset[str] = INSIGHT_HOSTS) -> str:
     """What the record is, in one line. A case-shaped collection: its title line from the masked projection (cards as
     BIN + last 4 whatever the switch) and its first date. Any other: the fields ``RECORD_LINES`` names for it, its TLP
     and
@@ -656,7 +658,7 @@ def _sdk_size(part: Any) -> int:
     return len(json.dumps(json.dumps(part)))
 
 
-def _guard_size(siemplify, out: dict[str, Any]) -> None:
+def _guard_size(siemplify: Any, out: dict[str, Any]) -> None:
     """The largest records are omitted (row kept, ``record: null`` with a note) until the result fits."""
     cap_mb = getattr(siemplify, "max_json_result_size", 15) or 15
     budget = cap_mb * 1_048_576 * RESULT_SIZE_SHARE
@@ -714,7 +716,7 @@ def run_get_ti_record() -> None:
     siemplify.LOGGER.info("Get TI Record by ID: {}, {} id(s), {}".format(collection, len(ids), route))
     deadline = action_deadline(siemplify)
     state = {"proven": False}
-    raws: dict[int, dict] = {}
+    raws: dict[int, dict[str, Any]] = {}
     failure_message: str | None = None
     attempted = 0
     for position, rid in enumerate(ids, start=1):

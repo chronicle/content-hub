@@ -289,7 +289,7 @@ def _entry_score(endpoint: str, items: dict[str, Any], key: str) -> Score:
     )
 
 
-def score_ips(poller, values: Iterable[str]) -> dict[str, Score]:
+def score_ips(poller: Any, values: Iterable[str]) -> dict[str, Score]:
     """``{value: Score}`` for every value, via ``scoring/ip`` for the public IPv4 ones."""
     scores: dict[str, Score] = {}
     to_send: list[str] = []
@@ -307,7 +307,7 @@ def score_ips(poller, values: Iterable[str]) -> dict[str, Score]:
     return scores
 
 
-def score_domains(poller, values: Iterable[str]) -> dict[str, Score]:
+def score_domains(poller: Any, values: Iterable[str]) -> dict[str, Score]:
     """``{value: Score}`` for every value, via ``scoring/domain``; looked up by the normalised key."""
     wanted: dict[str, str] = {}
     scores: dict[str, Score] = {}

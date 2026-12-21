@@ -37,6 +37,7 @@ import logging
 import re
 import time
 import traceback
+from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
@@ -300,7 +301,7 @@ class GroupIBIMCPoller(CappedTransportMixin, IMCPoller):
         None  # None = ciaops's default retry policy (6 retries); 0 = the breached-route poller (one send)
     )
 
-    def send_request(self, endpoint, *args, **kwargs):
+    def send_request(self, endpoint: str, *args: Any, **kwargs: Any) -> Any:
         body = super().send_request(endpoint, *args, **kwargs)
         if kwargs.get("decode", True) and isinstance(endpoint, str):
             validate_response(endpoint, body)
@@ -560,7 +561,7 @@ def build_event(
     return event
 
 
-def build_alert(siemplify, incident: dict[str, Any], default_priority: int):
+def build_alert(siemplify: Any, incident: dict[str, Any], default_priority: int) -> Any:
     """One ``AlertInfo`` for an incident (masked only when the switch is on): grouped on the incident id, a new display
     id per delivery."""
     iid = incident["id"]
@@ -594,8 +595,8 @@ def build_alert(siemplify, incident: dict[str, Any], default_priority: int):
     return alert
 
 
-def build_alerts(siemplify, incidents: list[dict[str, Any]], default_priority: int) -> list:
-    alerts: list = []
+def build_alerts(siemplify: Any, incidents: list[dict[str, Any]], default_priority: int) -> list[Any]:
+    alerts: list[Any] = []
     for incident in incidents:
         iid = incident.get("id")
         if not isinstance(iid, str) or not iid:
@@ -626,7 +627,7 @@ def _connector_filter(
     )
 
 
-def _validate_filter_parameter(name: str, **field) -> None:
+def _validate_filter_parameter(name: str, **field: Any) -> None:
     """Build a filter with one field so a bad value is named by its parameter (ciaops raises InputException)."""
     try:
         IMCIncidentFilter(**field)
@@ -642,14 +643,14 @@ def _with_imc_tail(error: IntegrationError) -> IntegrationError:
 
 
 def _walk_incidents(
-    poller,
+    poller: Any,
     request_filter: IMCIncidentFilter,
     sync_token: str | None,
     max_incidents: int,
     deadline: float | None,
     *,
     mask: bool,
-) -> tuple[list, str | None]:
+) -> tuple[list[Any], str | None]:
     """One drain of the incident feed: pages masked when the switch is on, the token of the last consumed page. A 404 on
     the feed is the IMC
     route missing; ``DrainInterrupted`` propagates for the caller to decide."""
@@ -672,7 +673,7 @@ def _walk_incidents(
         ) from exc
 
 
-def run_incidents_connector(siemplify) -> tuple[list, Callable[[], None]]:
+def run_incidents_connector(siemplify: Any) -> tuple[list[Any], Callable[[], None]]:
     """Body of ``TI IMC Incidents Connector`` (run through ``core.connector_common.run_connector``): parameters, the
     stored checkpoint (token, position, filter fingerprint, re-sync counter), one bounded drain of
     ``imc/incidents/updated`` masked page by page, alerts upserted on the incident id. Returns the alerts and the
@@ -859,7 +860,7 @@ def run_incidents_connector(siemplify) -> tuple[list, Callable[[], None]]:
     return alerts, commit
 
 
-def _keep_consumed(siemplify, stopped: DrainInterrupted) -> tuple[list, str | None, bool]:
+def _keep_consumed(siemplify: Any, stopped: DrainInterrupted) -> tuple[list[Any], str | None, bool]:
     """The mid-run failure rule: a credentials failure or nothing consumed fails the run; otherwise the pages
     that
     arrived are kept and their token saved. Logged by class and status only - ciaops's text carries the request URL
@@ -885,7 +886,7 @@ def _keep_consumed(siemplify, stopped: DrainInterrupted) -> tuple[list, str | No
 # -- actions: shared ------------------------------------------------------------------------------------------------
 
 
-def action_budget(siemplify) -> float | None:
+def action_budget(siemplify: Any) -> float | None:
     """A ``_clock()`` value after which no further request is started: 60 % of what the platform deadline leaves."""
     deadline_ms = getattr(siemplify, "execution_deadline_unix_time_ms", 0) or 0
     if not isinstance(deadline_ms, (int, float)) or deadline_ms <= 0:
@@ -898,7 +899,7 @@ def _budget_left(deadline: float | None) -> float | None:
     return None if deadline is None else deadline - _clock()
 
 
-def _probe_imc(poller, state: dict[str, bool]) -> None:
+def _probe_imc(poller: Any, state: dict[str, bool]) -> None:
     """A 404 on an IMC route is "no such incident" only once one nothing-matching ``imc/incidents/updated`` request
     answered 200; its own 404 or 403 names IMC."""
     if state.get("proven"):
@@ -915,7 +916,7 @@ def _probe_imc(poller, state: dict[str, bool]) -> None:
     state["proven"] = True
 
 
-def fetch_incident(poller, incident_id: str, state: dict[str, bool]) -> dict[str, Any] | None:
+def fetch_incident(poller: Any, incident_id: str, state: dict[str, bool]) -> dict[str, Any] | None:
     """The incident object (the body **is** the incident), or ``None`` for a trusted 404."""
     try:
         parser = poller.fetch_incident(incident_id)
@@ -1044,7 +1045,7 @@ def targets_of(incident: dict[str, Any], wanted: list[str] | None) -> tuple[list
     return fired, zero
 
 
-def _walk_matches(poller, incident_id: str, collection: str, limit: int):
+def _walk_matches(poller: Any, incident_id: str, collection: str, limit: int) -> Iterator[Any]:
     """Yield the ``matchInfo`` objects of ``collection`` (DESC, deduped) until ``limit`` of them were seen; returns the
     number yielded through the generator's return value is not needed - the caller counts. Raises what the walk raises.
 
@@ -1381,7 +1382,7 @@ def _record_id_matches(record: dict[str, Any], pointer: str) -> bool:
     return isinstance(rid, str) and rid == pointer
 
 
-def _probe_grant(poller, route: str, state: dict[str, Any], limiter: Limiter) -> None:
+def _probe_grant(poller: Any, route: str, state: dict[str, Any], limiter: Limiter) -> None:
     """One `user/granted_collections` request per route after its first 404 or 403. Guarded:
     credentials or a 429 are run-level like any lookup's; a 5xx, a dropped or closed connection - or a spent
     budget - leave the grant unverified and the pointer "gone" with a note saying so, never a traceback."""
@@ -1411,7 +1412,7 @@ def _probe_grant(poller, route: str, state: dict[str, Any], limiter: Limiter) ->
 
 
 def _resolve_one(
-    poller, collection: str, route: str, pointer: str, state: dict[str, Any], limiter: Limiter
+    poller: Any, collection: str, route: str, pointer: str, state: dict[str, Any], limiter: Limiter
 ) -> tuple[str, dict[str, Any] | None, str | None]:
     """``(status, record, note)`` for one pointer. Raises an ``IntegrationError`` for run-level failures (401, 429,
     timeout, TLS, retries exhausted). The lookup is paced by the library on the poller's limiter - the action's one

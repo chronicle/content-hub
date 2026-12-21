@@ -104,7 +104,7 @@ class DrainInterrupted(IntegrationError):
 
     kind = "interrupted"
 
-    def __init__(self, records: list, last_cursor, cause: IntegrationError, *, portions: int = 0):
+    def __init__(self, records: list[Any], last_cursor: Any, cause: IntegrationError, *, portions: int = 0) -> None:
         super().__init__(cause.user_message, status=cause.status, cause=cause, transport=cause.transport)
         self.records = records
         self.last_cursor = last_cursor
@@ -366,7 +366,7 @@ def _without_server_text(text: str) -> str:
     return _SERVER_TEXT.sub("", text).rstrip() or text.split(".")[0]
 
 
-def _check_graph_objects(path: str, where: str, objects: list, inner: str = "parsed") -> list:
+def _check_graph_objects(path: str, where: str, objects: list[Any], inner: str = "parsed") -> list[Any]:
     """``objects`` (a ``whois[]``, ``whois_history[]`` or ``data[]`` list) must hold objects, at least one of them with
     an
     ``inner`` list; returns the inner elements. One irregular object among well-formed ones (``parsed: null`` on one
@@ -387,7 +387,7 @@ def _check_graph_objects(path: str, where: str, objects: list, inner: str = "par
     return [element for o in with_inner for element in o[inner]]
 
 
-def _check_graph_parsed(path: str, where: str, objects: list) -> None:
+def _check_graph_parsed(path: str, where: str, objects: list[Any]) -> None:
     """The documented WHOIS element is ``{field, value[]}`` (``{key, value}`` in an earlier cut of this integration's
     fixtures, still read). A server that parsed nothing (``parsed: []``) is legitimate; objects whose entries
     all have another shape are a renamed element - the change from ``key`` to ``field`` already happened once

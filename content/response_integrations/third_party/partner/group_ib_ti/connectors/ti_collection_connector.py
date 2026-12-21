@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import dataclasses
 import time
+from typing import Any
 
 from soar_sdk.SiemplifyConnectorsDataModel import AlertInfo
 from soar_sdk.SiemplifyUtils import output_handler, unix_now
@@ -122,7 +123,7 @@ def main() -> None:
     run_connector(Config.GC_COLLECTION_CONNECTOR_SCRIPT_NAME, _run)
 
 
-def _run(siemplify):
+def _run(siemplify: Any) -> tuple[list[Any], Any]:
     """One run: the alerts and the call that stores the feed position (``core.connector_common.run_connector``)."""
     started = time.monotonic()
 
@@ -234,7 +235,7 @@ def _run(siemplify):
         extra_params=applied.extra_params,
     )
 
-    def prepare(record):
+    def prepare(record: dict[str, Any]) -> Any:
         # With the switch on, every portion is masked as it arrives: no raw record is buffered for the run. PoC
         # bodies become the fixed placeholder after that, whatever the switch; big records' lists are bounded here.
         record = strip_removed(maybe_mask(record, collection, mask), collection)
@@ -301,9 +302,9 @@ def explain(error: IntegrationError, applied: AppliedFilters, *, filters_sent: b
     return error
 
 
-def build_alerts(siemplify, profile: CollectionProfile, records: list, default_priority: int) -> list:
+def build_alerts(siemplify: Any, profile: CollectionProfile, records: list[Any], default_priority: int) -> list[Any]:
     """One ``AlertInfo`` per distinct record id, in feed order."""
-    alerts: list = []
+    alerts: list[Any] = []
     seen: set[str] = set()
     for raw in records:
         if isinstance(raw, dict) and raw.get("oversize_skipped"):
@@ -326,7 +327,9 @@ def build_alerts(siemplify, profile: CollectionProfile, records: list, default_p
     return alerts
 
 
-def build_alert(siemplify, profile: CollectionProfile, record: dict, rid: str, default_priority: int) -> AlertInfo:
+def build_alert(
+    siemplify: Any, profile: CollectionProfile, record: dict[str, Any], rid: str, default_priority: int
+) -> AlertInfo:
     """``record`` is as the switch left it (the drain's extractor masks it per portion when the switch is on)."""
     now = unix_now()
     event_time = record_time_ms(profile, record, now)
@@ -355,7 +358,9 @@ def build_alert(siemplify, profile: CollectionProfile, record: dict, rid: str, d
     return alert
 
 
-def build_oversize_alert(siemplify, profile: CollectionProfile, stub: dict, default_priority: int) -> AlertInfo:
+def build_oversize_alert(
+    siemplify: Any, profile: CollectionProfile, stub: dict[str, Any], default_priority: int
+) -> AlertInfo:
     """The placeholder for one record larger than the transport's byte cap: the record itself was never
     read, so the alert carries its feed position and the note - never a value."""
     now = unix_now()
@@ -389,7 +394,7 @@ def build_oversize_alert(siemplify, profile: CollectionProfile, stub: dict, defa
     return alert
 
 
-def build_event(profile: CollectionProfile, record: dict, rid: str, event_time: int) -> dict:
+def build_event(profile: CollectionProfile, record: dict[str, Any], rid: str, event_time: int) -> dict[str, Any]:
     """The record, lists bounded, flattened to the ``a_b_1_c`` keys the ontology maps (``flatten_record``: a missing
     value is an empty field, ``false`` and ``0`` stay), strings and size capped. Every field an ontology row reads is
     in the event, empty when the record has no value; a forum post also carries its whole address and host. The
@@ -429,7 +434,7 @@ def build_event(profile: CollectionProfile, record: dict, rid: str, event_time: 
     return event
 
 
-def truncate_lists(node, limit: int):
+def truncate_lists(node: Any, limit: int) -> Any:
     """Copy ``node`` with every list cut to ``limit`` items; the full length lands in ``<key>_count``."""
     if isinstance(node, dict):
         out = {}

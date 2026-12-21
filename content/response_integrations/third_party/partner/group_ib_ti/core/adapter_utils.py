@@ -1,14 +1,14 @@
 from __future__ import annotations
 
 from enum import Enum
+from typing import Any
 
 from ciaops.exception import EmptyCredsError
 from ciaops.utils import Validator as BaseValidator
 
 
 class ConfigParser:
-    def get_creds(self, config, key="creds"):
-        # type: (dict, int | str) -> __get_enum_creds
+    def get_creds(self, config: Any, key: int | str = "creds") -> Any:
         """Collect credentials from the creds dict, filtered by **key**"""
 
         __creds = config.get(key, None)
@@ -17,7 +17,7 @@ class ConfigParser:
         raise EmptyCredsError("Credentials not found")
 
     @staticmethod
-    def __get_enum_creds(**kwargs):
+    def __get_enum_creds(**kwargs: Any) -> Any:
         """
         Receive any kwargs to return Enum class with them.
 
@@ -51,7 +51,7 @@ class ConfigParser:
 
 class Validator(BaseValidator):
     @classmethod
-    def validate_keys(cls, config):
+    def validate_keys(cls, config: Any) -> bool:
         """
         Validates that each collection in the config contains non-empty keys with non-empty values.
 

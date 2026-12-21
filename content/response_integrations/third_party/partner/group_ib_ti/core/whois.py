@@ -132,7 +132,7 @@ def _present(value: Any) -> bool:
     return value not in (None, "", [], {})
 
 
-def _first(body: dict, *keys: str) -> Any:
+def _first(body: dict[str, Any], *keys: str) -> Any:
     """The first present value under ``keys`` (snake_case first, camelCase as the fallback)."""
     for key in keys:
         if _present(body.get(key)):
@@ -182,7 +182,7 @@ def _scalar(value: Any) -> str | list[str] | None:
     return None
 
 
-def _as_list(value: Any) -> list:
+def _as_list(value: Any) -> list[Any]:
     if value in (None, ""):
         return []
     return list(value) if isinstance(value, list) else [value]

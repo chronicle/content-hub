@@ -62,16 +62,16 @@ def _int(value: Any) -> int | None:
     return int(text) if text.isascii() and text.isdigit() else None
 
 
-def read_parts(props: dict) -> dict[str, dict | None]:
+def read_parts(props: dict[str, Any]) -> dict[str, dict[str, Any] | None]:
     """Each action's properties without its prefix, or ``None`` when the action left none."""
-    out: dict[str, dict | None] = {}
+    out: dict[str, dict[str, Any] | None] = {}
     for key, prefix, _ in PARTS:
         part = {str(k)[len(prefix) :]: v for k, v in props.items() if str(k).startswith(prefix)}
         out[key] = part or None
     return out
 
 
-def verdict_of(parts: dict[str, dict | None]) -> str:
+def verdict_of(parts: dict[str, dict[str, Any] | None]) -> str:
     """``suspicious`` when a scored part flagged; ``not_suspicious`` when a part holds a score > 0 and none flagged;
     else ``no_verdict``. Only a part holding an integer score > 0 counts - an unavailable
     score (an error), a value never looked up and a score of 0 ("no data") are not negatives."""
@@ -94,7 +94,7 @@ def internal_reason(kind: str, value: str) -> str | None:
     return skip_words(reason, in_message=False)
 
 
-def _not_looked_up(key: str, part: dict | None, internal: str | None) -> bool:
+def _not_looked_up(key: str, part: dict[str, Any] | None, internal: str | None) -> bool:
     """Did the action skip the value? The scored actions say so themselves; Get WHOIS skips an internal value only."""
     if not part:
         return False
@@ -103,7 +103,7 @@ def _not_looked_up(key: str, part: dict | None, internal: str | None) -> bool:
     return str(part.get("looked_up", "")).strip().lower() == "false"
 
 
-def _scored_line(key: str, part: dict, kind: str = "", value: str = "") -> str:
+def _scored_line(key: str, part: dict[str, Any], kind: str = "", value: str = "") -> str:
     name = NAMES[key]
     score = _int(part.get("score"))
     if str(part.get("looked_up", "")).strip().lower() == "false":
@@ -126,7 +126,7 @@ def _scored_line(key: str, part: dict, kind: str = "", value: str = "") -> str:
     return f"{name}: no risk score"
 
 
-def _whois_line(part: dict) -> str:
+def _whois_line(part: dict[str, Any]) -> str:
     details: list[str] = []
     ident = ", ".join(str(part[k]) for k in ("asn", "country", "netname") if part.get(k))
     if part.get("provider"):
@@ -157,7 +157,7 @@ def _whois_line(part: dict) -> str:
     return "WHOIS: " + ", ".join(details)
 
 
-def summary_text(kind: str, value: str, parts: dict[str, dict | None]) -> tuple[str, str, list[str]]:
+def summary_text(kind: str, value: str, parts: dict[str, dict[str, Any] | None]) -> tuple[str, str, list[str]]:
     """``(insight text, verdict, not run)`` for one entity whose parts are read."""
     expected = EXPECTED[kind]
     verdict = verdict_of(parts)
@@ -207,9 +207,9 @@ def summary_text(kind: str, value: str, parts: dict[str, dict | None]) -> tuple[
     return "\n".join(lines), verdict, not_run
 
 
-def summarize(siemplify, provider_name: str) -> tuple[str, bool, dict]:
+def summarize(siemplify: Any, provider_name: str) -> tuple[str, bool, dict[str, Any]]:
     """Write one insight per IoC entity with Group-IB properties; return ``(output message, result value, JSON)``."""
-    rows: list[dict] = []
+    rows: list[dict[str, Any]] = []
     skipped = 0
     bare = 0
     total = 0

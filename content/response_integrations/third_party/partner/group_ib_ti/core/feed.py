@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Iterator
 from typing import Any, Callable
 
 from ciaops import TIPoller, TIRequestParams
@@ -107,7 +108,7 @@ def create_update_walk(
     limit: int | str | None = None,
     date_from: str | None = None,
     apply_hunting_rules: bool = False,
-):
+) -> Any:
     """Return a ciaops feed walk (``TIPoller.create_update_walk``, 3.4.0) for ``collection`` with the integration's
     request rules; iterate it for pages.
 
@@ -130,7 +131,7 @@ def create_update_walk(
     return poller.create_update_walk(collection_name=collection, request_params=request_params, sequpdate=sequpdate)
 
 
-def walk_stalled(walk) -> bool:
+def walk_stalled(walk: Any) -> bool:
     """Whether a finished library walk ended before the feed's end. The walks built here set no limit of their own, so
     any ``stop_reason`` is the library's: a page whose cursor cannot move the next request past it (repeated, missing,
     ``0`` without a cursor sent, or one an earlier request sent), or a page that counts records and carries none. Such
@@ -154,23 +155,23 @@ def risk_score_params(min_score: int | None) -> dict[str, Any] | None:
     return TIRequestParams(risk_score=min_score).query_params() if min_score is not None else None
 
 
-def raw_items(portion) -> list:
+def raw_items(portion: Any) -> list[Any]:
     """Extractor: the untouched ``items`` of a portion."""
     return portion.raw_dict.get("items") or []
 
 
-def _sequpdate(portion) -> int | str | None:
+def _sequpdate(portion: Any) -> int | str | None:
     return portion.sequpdate
 
 
 def drain(
-    generator,
+    generator: Any,
     extract: Extractor = raw_items,
     *,
     max_records: int | None = None,
     deadline: float | None = None,
     cursor_of: Callable[[Any], Any] = _sequpdate,
-) -> tuple[list, int | str | None]:
+) -> tuple[list[Any], int | str | None]:
     """Consume ``generator`` until the feed is empty or a bound is reached.
 
     Returns ``(records, last_cursor)``: every record ``extract`` produced across the consumed
@@ -185,7 +186,7 @@ def drain(
     - ``deadline``: a ``time.monotonic()`` value; stop before fetching the next portion once it
       has passed (a connector must finish inside ``PythonProcessTimeout`` or it saves nothing).
     """
-    records: list = []
+    records: list[Any] = []
     last_cursor: int | str | None = None
     portions = 0
     try:
@@ -231,12 +232,12 @@ CURSOR_RULES: dict[str, str] = {
 _log = logging.getLogger(__name__)
 
 
-def _say(log, level: str, message: str) -> None:
+def _say(log: Any, level: str, message: str) -> None:
     method = getattr(log, level, None) or getattr(log, "warning" if level == "warn" else level)
     method(message)
 
 
-def _default_id(record) -> str | None:
+def _default_id(record: dict[str, Any]) -> str | None:
     if not isinstance(record, dict):
         return None
     value = record.get("id")
@@ -274,7 +275,7 @@ class FeedWalk:
 
     def __init__(
         self,
-        poller,
+        poller: Any,
         collection: str,
         cursor: int | str,
         *,
@@ -283,7 +284,7 @@ class FeedWalk:
         apply_hunting_rules: bool = False,
         boundary_ids: list[str] | None = None,
         id_of: Callable[[Any], str | None] = _default_id,
-        log=None,
+        log: Any = None,
         extra_params: dict[str, str | int] | None = None,
     ) -> None:
         overlap = sorted(set(extra_params or {}) & self.OWN_PARAMS)
@@ -322,7 +323,7 @@ class FeedWalk:
         params.update(self.extra_params)  # on every request, the oversize re-read included
         return params
 
-    def _get(self, after: int, limit: int) -> dict:
+    def _get(self, after: int, limit: int) -> dict[str, Any]:
         self._limiter.wait()  # every request but the first waits its turn - retries included
         return self.poller.send_request(
             endpoint="{}/updated".format(self.collection), params=self._params(after, limit)
@@ -333,7 +334,7 @@ class FeedWalk:
 
     # -- the walk ------------------------------------------------------------------------------------------------
 
-    def __iter__(self):
+    def __iter__(self) -> Iterator[Any]:
         seen: set[str] = set(self.boundary_ids)
         after = self.top - 1 if self.top is not None else self.cursor
         step: int | None = None  # new records per request after an oversized answer (None: the base page size)
@@ -459,7 +460,7 @@ class FeedWalk:
             doubled_at = None if doubled_at != top else doubled_at
             yield Parser({**chunk, "items": fresh, "seqUpdate": top}, keys, iocs_keys)
 
-    def _top_of(self, chunk, items: list) -> int | None:
+    def _top_of(self, chunk: Any, items: list[Any]) -> int | None:
         """The position this page ends at, per ``CURSOR_RULES``; ``None`` when the page carries none."""
         if CURSOR_RULES.get(self.collection) == "max_item":
             seqs = [s for s in (_seq(r) for r in items) if s is not None]
@@ -471,7 +472,7 @@ class FeedWalk:
         except (TypeError, ValueError):
             return None
 
-    def _is_fresh(self, record, seen: set[str]) -> bool:
+    def _is_fresh(self, record: dict[str, Any], seen: set[str]) -> bool:
         """Not yet delivered: a record is re-delivered only when its id was seen *at the current top* and it still sits
         there (a boundary record updated between runs comes back at a higher seqUpdate and is new). Without a
         seqUpdate on the record (``compromised/breacheddb``) the id alone decides."""
@@ -481,7 +482,7 @@ class FeedWalk:
         seq = _seq(record)
         return seq is not None and seq != self.top
 
-    def _skip_oversized(self, too_large: ResponseTooLarge, seen: set[str]) -> tuple[int, dict] | None:
+    def _skip_oversized(self, too_large: ResponseTooLarge, seen: set[str]) -> tuple[int, dict[str, Any]] | None:
         """One record alone is over the cap. With its position read from the response prefix, look once for tie-mates
         (from position - 1, ten records - the oversized record comes back too, so this succeeds only if it no longer
         is), then hand back one placeholder record at that position; ``None`` when the position is unknown (the walk
@@ -547,7 +548,7 @@ class FeedWalk:
         return position, {"count": 1, "seqUpdate": position, "items": [stub]}
 
 
-def _seq(record) -> int | None:
+def _seq(record: dict[str, Any]) -> int | None:
     try:
         return int(record.get("seqUpdate")) if isinstance(record, dict) else None
     except (TypeError, ValueError):

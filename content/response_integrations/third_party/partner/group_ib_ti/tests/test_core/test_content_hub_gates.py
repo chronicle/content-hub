@@ -242,3 +242,49 @@ def test_a_test_states_the_encoding_of_every_file_it_reads() -> None:
         if re.search(r"\.read_text\(\s*\)|\.write_text\([^)]*\)$", line) and "encoding" not in line
     ]
     assert offenders == []
+
+
+def _shipped_trees():
+    import ast
+
+    for folder in ("actions", "connectors", "core"):
+        for path in sorted((INTEGRATION_PATH / folder).glob("*.py")):
+            yield path, ast.parse(path.read_text(encoding="utf-8"))
+
+
+def test_every_shipped_function_states_the_type_of_each_parameter_and_of_its_result() -> None:
+    import ast
+
+    missing = []
+    for path, tree in _shipped_trees():
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                args = node.args
+                every = args.posonlyargs + args.args + args.kwonlyargs + [a for a in (args.vararg, args.kwarg) if a]
+                bare = [a.arg for a in every if a.arg not in ("self", "cls") and a.annotation is None]
+                if bare or node.returns is None:
+                    missing.append("{}:{} {}".format(path.name, node.lineno, node.name))
+    assert missing == []
+
+
+def test_no_shipped_annotation_is_a_bare_container() -> None:
+    import ast
+
+    containers = {"dict", "list", "set", "tuple", "frozenset"}
+    found = []
+    for path, tree in _shipped_trees():
+        annotations = []
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                args = node.args
+                every = args.posonlyargs + args.args + args.kwonlyargs + [a for a in (args.vararg, args.kwarg) if a]
+                annotations += [a.annotation for a in every if a.annotation is not None]
+                annotations += [node.returns] if node.returns is not None else []
+            elif isinstance(node, ast.AnnAssign):
+                annotations.append(node.annotation)
+        for annotation in annotations:
+            subscripted = {id(n.value) for n in ast.walk(annotation) if isinstance(n, ast.Subscript)}
+            for name in ast.walk(annotation):
+                if isinstance(name, ast.Name) and name.id in containers and id(name) not in subscripted:
+                    found.append("{}:{} {}".format(path.name, name.lineno, name.id))
+    assert found == []

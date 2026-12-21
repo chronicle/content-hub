@@ -229,7 +229,7 @@ def strip_removed(record: Any, collection: str) -> Any:
     return out
 
 
-def _remove(node: dict, segments: list[str]) -> None:
+def _remove(node: dict[str, Any], segments: list[str]) -> None:
     head, rest = segments[0], segments[1:]
     iterate = head.endswith("[]")
     key = head[:-2] if iterate else head
@@ -286,7 +286,7 @@ def mask_record(record: Any, collection: str) -> Any:
     return safe
 
 
-def _mask_card_like_spd_value(record: dict, collection: str) -> None:
+def _mask_card_like_spd_value(record: dict[str, Any], collection: str) -> None:
     """On ``compromised/spd`` a card-like ``value.value``
     (``looks_like_card``: 13-19 digits, a card-network first digit, Luhn-valid) is masked whatever the record's ``type``
     -
@@ -373,7 +373,7 @@ def maybe_mask(record: Any, collection: str, mask: bool) -> Any:
 _SPD_CARD_RULES = (("value.value", PAN), ("value.bankCard.number", PAN))
 
 
-def _typed_rules(record: dict, collection: str) -> tuple:
+def _typed_rules(record: dict[str, Any], collection: str) -> tuple[Any, ...]:
     if collection == "compromised/spd" and str(record.get("type") or "").strip().lower() == "bank card":
         return _SPD_CARD_RULES
     return ()

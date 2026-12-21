@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 from .adapter import PlaybookAdapter
 from .config import Config
 from .errors import ParameterError
@@ -7,11 +9,11 @@ from .mapping import mapping_config
 
 
 class GIBConnector:
-    def __init__(self, siemplify) -> None:
+    def __init__(self, siemplify: Any) -> None:
         self.siemplify = siemplify
         self.api_url = ""  # the configured API URL, once `credentials()` has read it
 
-    def credentials(self, creds=None, verify_ssl=None) -> tuple[str, str, str, bool]:
+    def credentials(self, creds: Any = None, verify_ssl: bool | None = None) -> tuple[str, str, str, bool]:
         """``(login, key, url, verify_ssl)`` - read, stripped and checked, from the integration configuration (actions)
         or
         from the connector-level parameters passed in (connectors). Shared by the TI poller below and the IMC poller
@@ -55,7 +57,7 @@ class GIBConnector:
         )
         return username, api_key, api_url, bool(verify_ssl)
 
-    def init_action_poller(self, creds=None, verify_ssl=None):
+    def init_action_poller(self, creds: Any = None, verify_ssl: bool | None = None) -> Any:
         """Build the TI poller.
 
         Actions read the credentials and `Verify SSL` from the integration configuration.

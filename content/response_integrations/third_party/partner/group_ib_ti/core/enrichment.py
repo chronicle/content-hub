@@ -86,6 +86,7 @@ import re
 import time
 import traceback
 import unicodedata
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable
@@ -441,12 +442,12 @@ _HEX = re.compile(r"^[0-9a-f]{32}$|^[0-9a-f]{40}$|^[0-9a-f]{64}$", re.IGNORECASE
 DROP_NOTE = "{} record(s) omitted, largest first: the result would exceed the platform's JSON size limit"
 
 
-def _plan_drops(ranked: list, total: float, budget: float, note_cost: int) -> list[int]:
+def _plan_drops(ranked: list[Any], total: float, budget: float, note_cost: int) -> list[int]:
     """Indexes of ``ranked`` (``(size, owner, ...)``, largest first) to drop until the total, plus one note of
     ``note_cost`` bytes per owner dropped from, fits ``budget`` (the notes are appended after the
     drops, so a plan that ignored them could end just over the budget and trip the drop-everything fallback)."""
     plan: list[int] = []
-    owners: set = set()
+    owners: set[Any] = set()
     reserve = 0
     for index, row in enumerate(ranked):
         if total + reserve <= budget:
@@ -495,7 +496,7 @@ def detect(kind: str, identifier: str) -> str | None:
     raise ValueError(f"unknown enrichment kind {kind!r}")
 
 
-def original_identifier(entity) -> str:
+def original_identifier(entity: Any) -> str:
     """The identifier as the analyst entered it: the platform uppercases ``identifier`` and keeps
     the original in ``additional_properties.OriginalIdentifier`` - which matters for URL paths."""
     props = entity.additional_properties or {}
@@ -595,7 +596,7 @@ class Enrichment:
     found: bool = False
     score: Score = field(default_factory=lambda: NO_SCORE)
     collections: dict[str, int] = field(default_factory=dict)  # collection -> records returned
-    records: dict[str, list] = field(
+    records: dict[str, list[Any]] = field(
         default_factory=dict
     )  # collection -> bounded records (masked when the switch is on)
     context: dict[str, Any] = field(default_factory=dict)
@@ -962,7 +963,7 @@ WHOIS_TOO_LARGE_START = "WHOIS record too large"
 # -- time budget -----------------------------------------------------------------------------
 
 
-def action_deadline(siemplify) -> float | None:
+def action_deadline(siemplify: Any) -> float | None:
     """A ``time.monotonic()`` value after which no further entity is started; ``None`` without a
     platform deadline (local runs). ``TIME_BUDGET_FRACTION`` of what is left is spent on lookups,
     the rest on write-back and the result."""
@@ -991,7 +992,7 @@ def _slice(deadline: float | None, entities_left: int) -> float | None:
 
 @dataclass(slots=True)
 class Pull:
-    records: list
+    records: list[Any]
     truncated: (
         bool  # the paging stopped (deadline, or a refused page) before the feed was exhausted or the bound reached
     )
@@ -1015,7 +1016,7 @@ def _record_key(record: Any) -> str | None:
 
 
 def _pull(
-    poller,
+    poller: Any,
     collection: str,
     query: str,
     max_records: int,
@@ -1024,7 +1025,7 @@ def _pull(
     keep: Callable[[Any], bool] | None = None,
     deadline: float | None = None,
     tolerate: Callable[[DrainInterrupted], str | None] | None = None,
-    observe: Callable[[list, Any], None] | None = None,
+    observe: Callable[[list[Any], Any], None] | None = None,
 ) -> Pull:
     """Bounded records for ``query`` on ``collection``, masked when ``mask`` (the switch) is on.
 
@@ -1066,7 +1067,7 @@ def _pull(
             return False
         return count < min(page_size, sent)
 
-    def extract(portion) -> list:
+    def extract(portion: Any) -> list[Any]:
         items = raw_items(portion)
         state["pages"] += 1
         state["last_whole"] = False
@@ -1096,7 +1097,7 @@ def _pull(
             cap_record(bound_lists(mask_record(r, collection) if mask else r, LIST_BOUND), collection) for r in fresh
         ]
 
-    def tracked(pages):
+    def tracked(pages: Any) -> Iterator[Any]:
         for portion in pages:
             yield portion
             if collection in PAGE_AT_MAX_RECORDS and state["whole"]:
@@ -1164,7 +1165,7 @@ def _token_matcher(value: str) -> Callable[[Any], bool]:
     return contains
 
 
-def _names(record: dict, key: str) -> list[str]:
+def _names(record: dict[str, Any], key: str) -> list[str]:
     return [str(x.get("name")) for x in (record.get(key) or []) if isinstance(x, dict) and x.get("name")]
 
 
@@ -1176,7 +1177,7 @@ def _latest(*values: Any) -> str | None:
     return max((v for v in values if isinstance(v, str) and v), default=None)
 
 
-def _ioc_context(records: list) -> dict[str, Any]:
+def _ioc_context(records: list[Any]) -> dict[str, Any]:
     malware, threats, actors, tags = [], [], [], []
     first, last, tlp = None, None, None
     for record in records:
@@ -1204,7 +1205,7 @@ def _ioc_context(records: list) -> dict[str, Any]:
     }
 
 
-def _element_score(records: list, key: str, value: str) -> int | None:
+def _element_score(records: list[Any], key: str, value: str) -> int | None:
     """Highest ``riskScore`` of the ``key[]`` elements equal to ``value`` (case-insensitive)."""
     best = None
     for record in records:
@@ -1216,7 +1217,7 @@ def _element_score(records: list, key: str, value: str) -> int | None:
     return best
 
 
-def _hash_score(records: list, value: str) -> int | None:
+def _hash_score(records: list[Any], value: str) -> int | None:
     best = None
     for record in records:
         hashes = record.get("hash") if isinstance(record, dict) and isinstance(record.get("hash"), dict) else {}
@@ -1227,14 +1228,14 @@ def _hash_score(records: list, value: str) -> int | None:
     return best
 
 
-def _portal_link(records: list) -> str | None:
+def _portal_link(records: list[Any]) -> str | None:
     for record in records:
         if isinstance(record, dict) and isinstance(record.get("portalLink"), str) and record["portalLink"]:
             return record["portalLink"]
     return None
 
 
-def _enrich_iocs(poller, items: list[Enrichment], max_records: int, deadline: float | None) -> None:
+def _enrich_iocs(poller: Any, items: list[Enrichment], max_records: int, deadline: float | None) -> None:
     """``Enrich IoC``: one ``ioc/primary`` lookup per entity, the feed's riskScore as the score."""
     for index, item in enumerate(items):
         if _time_is_up(deadline, index):
@@ -1282,7 +1283,7 @@ class ApiScores:
 
 
 def _api_scores(
-    siemplify, scorer, poller, values: list[str], route: str, unsupported: Callable[[str], str | None]
+    siemplify: Any, scorer: Any, poller: Any, values: list[str], route: str, unsupported: Callable[[str], str | None]
 ) -> ApiScores:
     """``scorer`` over ``values``, one batch of ``SCORING_BATCH_SIZE`` at a time so a bad batch costs
     only its own answers. A per-route 403/404 (permanent: the remaining batches are not sent) or a
@@ -1342,7 +1343,7 @@ def _api_scores(
     return result
 
 
-def _score_entities(siemplify, poller, items: list[Enrichment]) -> None:
+def _score_entities(siemplify: Any, poller: Any, items: list[Enrichment]) -> None:
     """``Get Risk Score``: ``scoring/ip`` for the IPs, ``scoring/domain`` for the domains and the URL
     hosts; one POST per 50 values. A value the API cannot score keeps its reason and is written; an
     entity whose batch the server rejected (400) stays pending - its answer is unknown."""
@@ -1438,7 +1439,7 @@ def _score_entities(siemplify, poller, items: list[Enrichment]) -> None:
 # -- the search actions: /search, then one tolerant pull per collection ------------------------
 
 
-def _is_cold_query_failure(failure) -> bool:
+def _is_cold_query_failure(failure: Any) -> bool:
     """A first-page HTTP 400 - what a cold Group-IB query answers before the gateway caches it (often
     with an empty body), or a value the feed cannot parse - is retried (once; on breacheddb up to
     ``BREACHED_ATTEMPTS`` attempts in all). Nothing else is: a timeout or a dropped
@@ -1495,16 +1496,16 @@ def _per_collection_refusal(exc: DrainInterrupted) -> str | None:
 
 
 def _pull_tolerant(
-    siemplify,
-    poller,
+    siemplify: Any,
+    poller: Any,
     slug: str,
     query: str,
     max_records: int,
     *,
     mask: bool,
-    keep,
+    keep: Any,
     deadline: float | None,
-    observe: Callable[[list, Any], None] | None = None,
+    observe: Callable[[list[Any], Any], None] | None = None,
 ) -> Pull | NotRead:
     """One collection's pull for a search action: per-collection refusals end the paging with the
     pages read kept (``Pull.refused``), a 404 and a repeated first-page 400 become the note explaining
@@ -1610,8 +1611,8 @@ def _query_form(slug: str, kind: str, value: str, search_tag: str | None) -> str
 
 
 def _search_hits(
-    siemplify, poller, item: Enrichment, query: str, *, position: tuple[int, int]
-) -> tuple[list, float] | None:
+    siemplify: Any, poller: Any, item: Enrichment, query: str, *, position: tuple[int, int]
+) -> tuple[list[Any], float] | None:
     """``/search`` for ``query`` (the entity's value, or one of its forms): ``(hits, seconds)`` - the hit list (``[]``
     for the documented ``null``) and how long the answer took (the caller reads an answer at or after
     ``SEARCH_DEADLINE_SUSPECT`` as the server's ~50 s cut) - or ``None`` when the server rejected the query (400) or the
@@ -1648,7 +1649,7 @@ def _search_hits(
     return hits, seconds
 
 
-def _set_deadline(poller, deadline: float | None) -> None:
+def _set_deadline(poller: Any, deadline: float | None) -> None:
     """The deadline every request's time budget and the capped read honour (core/transport.py) - the end of the entity's
     slice while its lookups run, the run's lookup deadline after the entity loop."""
     setter = getattr(poller, "set_deadline", None)
@@ -1656,12 +1657,12 @@ def _set_deadline(poller, deadline: float | None) -> None:
         setter(deadline)
 
 
-def _log_budget(siemplify, slice_end: float | None) -> None:
+def _log_budget(siemplify: Any, slice_end: float | None) -> None:
     if slice_end is not None:
         siemplify.LOGGER.info("time budget: {:.0f} s left for this entity".format(max(0.0, slice_end - _clock())))
 
 
-def _named_hits(hits: list) -> dict[str, int]:
+def _named_hits(hits: list[Any]) -> dict[str, int]:
     """The collections ``/search`` named (legacy slugs translated), in ``/search`` order, with the sum of
     their ``count`` (two legacy indexes of one collection merge into one entry)."""
     named: dict[str, int] = {}
@@ -1799,7 +1800,7 @@ def _days(values: Iterable[Any]) -> list[str]:
     return sorted(v[:10] for v in values if isinstance(v, str) and _ISO_DAY.match(v))
 
 
-def _display_fields(slug: str, records: list) -> list[str]:
+def _display_fields(slug: str, records: list[Any]) -> list[str]:
     """The display fields of one collection's segment, from the records kept."""
     shown = []
     for label, path, how in INSIGHT_FIELDS.get(slug, ()):
@@ -1836,7 +1837,7 @@ def _report_entry(slug: str, record: Any) -> dict[str, Any]:
     return entry
 
 
-def _observe_ioc(item: Enrichment, records: list, count: Any) -> None:
+def _observe_ioc(item: Enrichment, records: list[Any], count: Any) -> None:
     """Fold what every matching ioc/primary record says into ``item.seen`` - before the Max records bound."""
     seen = item.seen.setdefault(
         IOC_COLLECTION,
@@ -2139,7 +2140,7 @@ class Sweep:
     )  # their notes, so the pending reason names the class, not a guess
 
 
-def _hide_scoped_refusal(siemplify, why: str, item: Enrichment | None = None, slug: str | None = None) -> None:
+def _hide_scoped_refusal(siemplify: Any, why: str, item: Enrichment | None = None, slug: str | None = None) -> None:
     """A hunting-scoped collection whose pull was refused before keeping a record stays unnamed everywhere (its
     presence came from the unscoped /search); the log says only that one was not searched, with the reason class.
     When it is on the entity's own list (Search TI asked it directly), the class is kept for its JSON row."""
@@ -2153,20 +2154,20 @@ SCOPED_TIMEOUT_WHY = "did not answer (timeout)"
 
 
 def _pull_collections(
-    siemplify,
-    poller,
+    siemplify: Any,
+    poller: Any,
     item: Enrichment,
     plan: list[tuple[str, str, bool]],
     max_records: int,
     *,
-    keep,
+    keep: Any,
     deadline: float | None,
     kept_wording: str,
-    on_records: Callable[[str, list], None] | None = None,
+    on_records: Callable[[str, list[Any]], None] | None = None,
     keep_by_slug: dict[str, Callable[[Any], bool]] | None = None,
     counted: dict[str, int] | None = None,
     first_free: bool = True,
-    observe: Callable[[str, list, Any], None] | None = None,
+    observe: Callable[[str, list[Any], Any], None] | None = None,
 ) -> Sweep:
     """The shared per-collection loop of the search actions: ``plan`` is ``(slug, query, mask)`` in pull
     order. Before every pull after the first the entity's slice of the budget is checked; a spent slice
@@ -2400,7 +2401,7 @@ def _incomplete_over_earlier(item: Enrichment) -> bool:
     return item.earlier_verdict and (late or transient)
 
 
-def _note_named(siemplify, item: Enrichment, named: dict[str, int], collections: set[str] | None) -> None:
+def _note_named(siemplify: Any, item: Enrichment, named: dict[str, int], collections: set[str] | None) -> None:
     """The log lines and notes about collections /search named that this run does not pull (not case-shaped, or not in
     Collections) - names only, never a value."""
     for slug in named:
@@ -2431,8 +2432,8 @@ def _what_was_incomplete(item: Enrichment) -> str:
 
 
 def _enrich_emails(
-    siemplify,
-    poller,
+    siemplify: Any,
+    poller: Any,
     items: list[Enrichment],
     max_records: int,
     *,
@@ -2473,7 +2474,7 @@ def _enrich_emails(
                 )
             severities: list[Any] = []
 
-            def on_records(slug: str, records: list) -> None:
+            def on_records(slug: str, records: list[Any]) -> None:
                 severities.extend(get_path(r, "evaluation.severity") for r in records if isinstance(r, dict))
                 refs = item.record_refs.setdefault(slug, [])
                 for record in records:
@@ -2591,7 +2592,7 @@ class SearchRun:
     grant_failed: bool = False  # the read was made and the list is unreadable
 
 
-def _read_grants_first(siemplify, poller, run: SearchRun) -> None:
+def _read_grants_first(siemplify: Any, poller: Any, run: SearchRun) -> None:
     """``user/granted_collections`` is read once, before the first lookup - without ``/search`` nothing else proves the
     key
     and the API URL before the per-collection tolerance starts. A 401 / 403 (the credentials, or a temporary
@@ -2709,7 +2710,7 @@ def _settle_search(item: Enrichment, sweep: Sweep, granted: set[str] | None) -> 
 
 
 def _ask_global_search(
-    siemplify, poller, item: Enrichment, *, position: tuple[int, int], slice_end: float | None
+    siemplify: Any, poller: Any, item: Enrichment, *, position: tuple[int, int], slice_end: float | None
 ) -> dict[str, int] | None:
     """The optional ``/search`` step: the collections it named with their counts, or ``None`` when it was not
     asked or did not answer. Whatever happens here is a note on the entity - never a pending entity: a slice with less
@@ -2762,8 +2763,8 @@ def _ask_global_search(
 
 
 def _search_entities(
-    siemplify,
-    poller,
+    siemplify: Any,
+    poller: Any,
     items: list[Enrichment],
     max_records: int,
     *,
@@ -2822,7 +2823,7 @@ def _search_entities(
             if host:
                 keep_by_slug[PHISHING_GROUP] = _token_matcher(host)
 
-            def on_records(slug: str, records: list, _item: Enrichment = item) -> None:
+            def on_records(slug: str, records: list[Any], _item: Enrichment = item) -> None:
                 # What the insight and reports[] show is captured now - the result-size trim may drop records later.
                 if slug in REPORT_TITLE_FIELD:
                     _item.reports.extend(_report_entry(slug, record) for record in records)
@@ -2830,7 +2831,7 @@ def _search_entities(
                 if fields:
                     _item.display[slug] = fields
 
-            def observe(slug: str, records: list, count: Any, _item: Enrichment = item) -> None:
+            def observe(slug: str, records: list[Any], count: Any, _item: Enrichment = item) -> None:
                 if slug == IOC_COLLECTION:
                     _observe_ioc(_item, records, count)
 
@@ -2839,8 +2840,8 @@ def _search_entities(
                 *,
                 first_free: bool = True,
                 _item: Enrichment = item,
-                _keep=keep_by_slug,
-                _end=slice_end,
+                _keep: Any = keep_by_slug,
+                _end: Any = slice_end,
             ) -> Sweep:
                 plan = [(slug, _query_form(slug, _item.kind, _item.value, search_tag), mask) for slug in slugs]
                 return _pull_collections(
@@ -2996,7 +2997,7 @@ def _zone(body: Any) -> str | None:
     return _idna(zone) if isinstance(zone, str) else None
 
 
-def _graph_domain(poller, value: str, state: dict[str, bool]) -> Any:
+def _graph_domain(poller: Any, value: str, state: dict[str, bool]) -> Any:
     """One ``utils/graph/domain`` GET: the body, or ``None`` for a 404 that may be trusted. A 404 is "no record"
     only on a proven API URL: once some request in the run answered (``state["proven"]``), or after one probe of
     ``user/granted_collections`` - whose own 404 propagates as the lookup-404 failure (API URL) and whose list
@@ -3017,7 +3018,7 @@ def _graph_domain(poller, value: str, state: dict[str, bool]) -> Any:
 
 
 def _registrable_domain(
-    poller, value: str, state: dict[str, bool], slice_end: float | None
+    poller: Any, value: str, state: dict[str, bool], slice_end: float | None
 ) -> tuple[Any, str | None, str | None]:
     """``(body, whois_domain, note)`` for a domain entity: the record of its registrable domain, or no record.
 
@@ -3086,7 +3087,7 @@ WHOIS_INSIDE_TOO_LARGE = "not asked: inside a range whose WHOIS record is too la
 
 
 def _whois_too_large(
-    siemplify, item: Enrichment, kind: str, exc: ResponseTooLarge, index: int, *, inherited: bool = False
+    siemplify: Any, item: Enrichment, kind: str, exc: ResponseTooLarge, index: int, *, inherited: bool = False
 ) -> None:
     """The entity is done with what arrived before the cap (``exc.head``: an IP's range and provider, a
     domain's whole current record), ``too_large`` and the note. ``found`` is proven only by a received current record
@@ -3114,7 +3115,7 @@ def _too_large_of(exc: BaseException) -> ResponseTooLarge | None:
     return None
 
 
-def _whois_entities(siemplify, poller, items: list[Enrichment], deadline: float | None) -> None:
+def _whois_entities(siemplify: Any, poller: Any, items: list[Enrichment], deadline: float | None) -> None:
     """``Get WHOIS``: ``utils/graph/<kind>`` per entity, trimmed by core/whois.py. A domain entity is reduced to
     its registrable domain (``_registrable_domain``; the 404-trust rule lives in ``_graph_domain``). An IP never
     answers 404 - an unknown or invalid IP is a 200 with every value empty - so a 404 on
@@ -3220,7 +3221,7 @@ def _cve_rank(record: Any, value: str) -> int:
     return 0
 
 
-def _enrich_cves(poller, items: list[Enrichment], max_records: int, deadline: float | None, *, mask: bool) -> None:
+def _enrich_cves(poller: Any, items: list[Enrichment], max_records: int, deadline: float | None, *, mask: bool) -> None:
     for index, item in enumerate(items):
         if _time_is_up(deadline, index):
             break
@@ -3282,8 +3283,8 @@ def _enrich_cves(poller, items: list[Enrichment], max_records: int, deadline: fl
 
 
 def enrich(
-    siemplify,
-    poller,
+    siemplify: Any,
+    poller: Any,
     action: str,
     items: list[Enrichment],
     *,
@@ -3352,7 +3353,7 @@ def skip_words(reason: str, *, in_message: bool) -> str:
     return f"{what} ({NOT_SENT})" if in_message else f"{what}, {NOT_SENT}"
 
 
-def already_told(entity, reason: str) -> bool:
+def already_told(entity: Any, reason: str) -> bool:
     """Has a Group-IB action already left this reason on the entity? Enrich IoC, Get Risk Score and Get WHOIS write it
     into their notes, so the first of them to reach the entity explains it and the others - and a re-run - stay quiet.
     (Search TI writes nothing onto the entity: its own re-run cannot know.)"""
@@ -3395,7 +3396,7 @@ def pending_insight(item: Enrichment) -> str:
     return (PENDING_HELD_INSIGHT if kept else PENDING_INSIGHT).format(label, reason)[:INSIGHT_CAP]
 
 
-def apply_to_entity(siemplify, entity, item: Enrichment, *, create_insight: bool) -> None:
+def apply_to_entity(siemplify: Any, entity: Any, item: Enrichment, *, create_insight: bool) -> None:
     """Write the verdict onto the case entity; the caller sends ``update_entities`` once."""
     props = entity.additional_properties if isinstance(entity.additional_properties, dict) else {}
     new = item.properties()
@@ -3447,7 +3448,7 @@ _SKIP_LABEL = {
 _NOUN = {ACTION_SEARCH: "result", ACTION_WHOIS: "result"}
 
 
-def _collections_param(siemplify, allowed: Iterable[str]) -> set[str] | None:
+def _collections_param(siemplify: Any, allowed: Iterable[str]) -> set[str] | None:
     """The ``Collections`` parameter: empty = every collection ``/search`` names that the action pulls by
     default; else a comma-separated list of slugs (legacy ``/search`` slugs accepted) among ``allowed``.
     An unknown slug is a bad parameter, named with the allowed list."""
@@ -3467,7 +3468,7 @@ def _collections_param(siemplify, allowed: Iterable[str]) -> set[str] | None:
     return chosen
 
 
-def _int_param(siemplify, name: str, default: int, low: int, high: int) -> int:
+def _int_param(siemplify: Any, name: str, default: int, low: int, high: int) -> int:
     # The default goes to the SDK (as text, the parameter's type), so its line reads "used default_value
     # 60", not None.
     raw = siemplify.extract_action_param(param_name=name, default_value=str(default), print_value=True)

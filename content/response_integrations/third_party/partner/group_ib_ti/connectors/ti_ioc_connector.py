@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import time
 from datetime import datetime, timezone
+from typing import Any
 
 from soar_sdk.SiemplifyConnectorsDataModel import AlertInfo
 from soar_sdk.SiemplifyUtils import output_handler, unix_now
@@ -51,7 +52,7 @@ def main() -> None:
     run_connector(Config.GC_IOC_CONNECTOR_SCRIPT_NAME, _run)
 
 
-def _run(siemplify):
+def _run(siemplify: Any) -> tuple[list[Any], Any]:
     """One run: the alerts and the call that stores the feed position (``core.connector_common.run_connector``)."""
     started = time.monotonic()
 
@@ -180,7 +181,7 @@ def _run(siemplify):
 UNKNOWN_TYPES_LOGGED = 5
 
 
-def _id_tag(records: list) -> str:
+def _id_tag(records: list[Any]) -> str:
     """Eight hex characters of the sha256 of the portion's first record id - stable, and no record value in the id."""
     first = next((r.get("id") for r in records if isinstance(r, dict) and r.get("id") is not None), "")
     return hashlib.sha256(str(first).encode("utf-8")).hexdigest()[:8]
@@ -189,18 +190,18 @@ def _id_tag(records: list) -> str:
 UNKNOWN_TYPE_CHARS = 32
 
 
-def _kind_of(record) -> str | None:
+def _kind_of(record: dict[str, Any]) -> str | None:
     value = record.get("type") if isinstance(record, dict) else None
     return value.strip().lower() if isinstance(value, str) else None
 
 
-def _by_kind(records: list, ioc_type: str) -> tuple[dict[str, list], list]:
+def _by_kind(records: list[Any], ioc_type: str) -> tuple[dict[str, list[Any]], list[Any]]:
     """``({kind: records}, [the type values of records of no known kind])`` - one kind for a single-type instance (its
     records are built as that kind), both kinds with ``all`` (the record's ``type``, case-insensitive)."""
     if ioc_type != "all":
         return {ioc_type: list(records)}, []
-    kinds: dict[str, list] = {}
-    odd: list = []
+    kinds: dict[str, list[Any]] = {}
+    odd: list[Any] = []
     for record in records:
         kind = _kind_of(record)
         if kind in IOC_KINDS:
@@ -210,7 +211,7 @@ def _by_kind(records: list, ioc_type: str) -> tuple[dict[str, list], list]:
     return {k: kinds[k] for k in IOC_KINDS if k in kinds}, odd
 
 
-def _describe_types(values: list) -> str:
+def _describe_types(values: list[Any]) -> str:
     """At most five distinct type values, each cut to 32 characters; a non-string named by its type (never a value)."""
     shown: list[str] = []
     for value in values:
@@ -223,7 +224,7 @@ def _describe_types(values: list) -> str:
     return ", ".join(shown[:UNKNOWN_TYPES_LOGGED]) + (" and {} more".format(more) if more > 0 else "")
 
 
-def _parse_min_score(raw) -> int | None:
+def _parse_min_score(raw: Any) -> int | None:
     if raw in (None, ""):
         return None
     try:
@@ -235,13 +236,13 @@ def _parse_min_score(raw) -> int | None:
     return value
 
 
-def _drain_portions(generator, max_records: int, deadline: float):
+def _drain_portions(generator: Any, max_records: int, deadline: float) -> tuple[list[Any], Any, Any]:
     """``([(portion_cursor, records), ...], last_cursor, failure)`` with the bounds of core.feed.drain.
 
     ``failure`` is the classified API error that stopped the drain early (``None`` when it ended
     normally); the portions consumed before it are complete and ``last_cursor`` covers exactly them.
     """
-    portions: list = []
+    portions: list[Any] = []
     last_cursor = None
     count = 0
     try:
@@ -260,7 +261,15 @@ def _drain_portions(generator, max_records: int, deadline: float):
     return portions, last_cursor, None
 
 
-def build_alert(siemplify, ioc_type, portion_cursor, records, day, min_score, include_unscored) -> AlertInfo | None:
+def build_alert(
+    siemplify: Any,
+    ioc_type: str,
+    portion_cursor: Any,
+    records: list[dict[str, Any]],
+    day: Any,
+    min_score: int | None,
+    include_unscored: bool,
+) -> AlertInfo | None:
     seen: set[str] = set()
     events = []
     for record in records:

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta
+from typing import Any
 
 from ciaops import TIPoller
 
@@ -27,7 +28,7 @@ class GroupIBTIPoller(CappedTransportMixin, TIPoller):
     Its transport is ``core.transport``'s: the response byte caps and the run's time budget.
     """
 
-    def send_request(self, endpoint, *args, **kwargs):
+    def send_request(self, endpoint: str, *args: Any, **kwargs: Any) -> Any:
         body = super().send_request(endpoint, *args, **kwargs)
         # Shape guard: a renamed `items` key or a scalar where an object was must fail
         # loudly here, not look like an empty feed or crash three calls later.
@@ -41,8 +42,15 @@ class PlaybookAdapter:
     Group-IB TI Playbook Adapter: builds the configured ``TIPoller`` for a script.
     """
 
-    def __init__(self, gib_creds_dict, config_obj, collections, mapping_config, api_url=None, verify_ssl=True):
-        # type: (dict, Any, list, dict, str, bool) -> None
+    def __init__(
+        self,
+        gib_creds_dict: dict[str, Any],
+        config_obj: Any,
+        collections: list[str],
+        mapping_config: dict[str, Any],
+        api_url: str | None = None,
+        verify_ssl: bool = True,
+    ) -> None:
         self._gib_creds_dict = gib_creds_dict
         self._verify_ssl = verify_ssl
         self.config = config_obj
@@ -53,7 +61,7 @@ class PlaybookAdapter:
 
         self._cp = ConfigParser()
 
-    def _set_up_poller(self, poller_obj):
+    def _set_up_poller(self, poller_obj: Any) -> Any:
         # Validate configs
         Validator.validate_keys(self._mapping_config)
 
@@ -96,5 +104,5 @@ class PlaybookAdapter:
         return self._set_up_poller(poller_obj=GroupIBTIPoller)
 
     @staticmethod
-    def get_default_date(days=3):
+    def get_default_date(days: int = 3) -> str:
         return (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")

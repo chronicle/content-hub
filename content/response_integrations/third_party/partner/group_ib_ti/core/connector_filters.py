@@ -197,7 +197,7 @@ class AppliedFilters:
     text: str
 
 
-def _wire(f: Filter, value: Any, log) -> dict[str, str]:
+def _wire(f: Filter, value: Any, log: Any) -> dict[str, str]:
     if f.name == "Account Credential Source":
         return parse_credential_source(value if value is not None else f.default)
     if f.name == "Account Probable Corporate Access Only":
@@ -219,7 +219,7 @@ def _wire(f: Filter, value: Any, log) -> dict[str, str]:
     raise ValueError("unknown connector filter {}".format(f.name))  # a code error, never operator input
 
 
-def resolve_filters(collection: str, values: dict[str, Any], log) -> AppliedFilters:
+def resolve_filters(collection: str, values: dict[str, Any], log: Any) -> AppliedFilters:
     """The filters this run sends, from the six parameter values keyed by ``Filter.name``. A foreign filter that is set
     gets one WARNING (fixed text: names only) and is neither validated nor sent; an applicable one is validated
     (``ValueError`` before any request)."""
@@ -324,7 +324,7 @@ def narrowed_line(stored: Any, stored_fingerprint: Any, new: dict[str, Any]) -> 
     if not trusted or not is_narrowing(stored, new):
         return None
 
-    def text(sel: dict) -> str:
+    def text(sel: dict[str, Any]) -> str:
         return "; ".join("{}={}".format(k, v) for k, v in sorted(sel["filters"].items())) or "none"
 
     return FILTERS_NARROWED.format(text(stored), text(new))

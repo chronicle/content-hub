@@ -67,7 +67,7 @@ def _at(record: Any, path: str) -> Any:
     return record
 
 
-def record_portal_link(collection: str, record: dict, rid: Any) -> str | None:
+def record_portal_link(collection: str, record: dict[str, Any], rid: Any) -> str | None:
     """The portal page of one record, built with the library's template for the collection from the record id (and,
     for the chat collections, the chat's id). A ``portalLink`` the record carries is not used: the built link names
     this record whatever the feed says. ``None`` when the id - or a value the link needs - is not a plain token, or

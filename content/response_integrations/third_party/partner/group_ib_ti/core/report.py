@@ -177,7 +177,7 @@ EMPTY_RECORD = (
 )
 
 
-def _trust_404(poller, collection: str, report_id: str, state: dict[str, bool]) -> None:
+def _trust_404(poller: Any, collection: str, report_id: str, state: dict[str, bool]) -> None:
     """A 404 is "no such report" only on a proven API URL: the first 404 of the run is checked with one probe of
     ``user/granted_collections`` - its own 404 propagates as the lookup-404 failure (API URL), a list without the
     collection is the grant. After that (or after any 2xx) 404s are trusted."""
@@ -189,7 +189,7 @@ def _trust_404(poller, collection: str, report_id: str, state: dict[str, bool]) 
     state["proven"] = True
 
 
-def fetch_report(poller, collection: str, report_id: str, state: dict[str, bool]) -> dict[str, Any] | None:
+def fetch_report(poller: Any, collection: str, report_id: str, state: dict[str, bool]) -> dict[str, Any] | None:
     """The bare record of ``<collection>/<id>`` (``search_feed_by_id`` → ``raw_dict``; the shape is checked by
     ``validate_response`` before the parser sees it), or ``None`` for a trusted 404."""
     try:
@@ -264,7 +264,7 @@ def _sdk_size(part: Any) -> int:
     return len(json.dumps(json.dumps(part)))
 
 
-def post_case_attachment(siemplify, payload: dict[str, Any]) -> None:
+def post_case_attachment(siemplify: Any, payload: dict[str, Any]) -> None:
     """Add one file to the case: a POST to the platform's AddAttachment address, as the SDK's own `add_attachment` sends
     it - but a refusal raises. (The SDK's method logs a refused upload and carries on, so an action using it would say
     "attached" with nothing on the case.)"""
@@ -272,7 +272,7 @@ def post_case_attachment(siemplify, payload: dict[str, Any]) -> None:
     siemplify.validate_siemplify_error(response)
 
 
-def case_attachment(siemplify, report_id: str, description: str, data: bytes) -> dict[str, Any]:
+def case_attachment(siemplify: Any, report_id: str, description: str, data: bytes) -> dict[str, Any]:
     """The platform's attachment record for one PDF, with the SDK's own field names."""
     blob = base64.b64encode(data).decode("ascii")
     attachment = Attachment(
@@ -296,12 +296,12 @@ def _refusal_class(exc: Exception) -> str:
     return f"HTTP {match.group(1)}" if match else type(exc).__name__
 
 
-def _download(siemplify, collection: str, report_id: str, route: str, download, *args) -> bytes:
+def _download(siemplify: Any, collection: str, report_id: str, route: str, download: Any, *args: Any) -> bytes:
     """One download, retried once on a transport failure (TLS or connection); a second EOF / broken connection is
     named as the connection closing. A 403 after the record was read is the PDF entitlement (``PdfForbidden``).
     A 404 and anything else that is not a transport failure propagate as they are."""
 
-    def forbidden(exc: Exception, failure) -> None:
+    def forbidden(exc: Exception, failure: Any) -> None:
         # Both attempts share the rule: a 403 on the PDF route after the record was read is the PDF entitlement
         # (the retry path too).
         if failure is not None and failure.status == 403:

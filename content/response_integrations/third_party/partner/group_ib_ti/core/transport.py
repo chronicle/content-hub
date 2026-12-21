@@ -44,6 +44,7 @@ import json
 import logging
 import re
 import threading
+from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from ciaops.const import RequestConsts
@@ -113,7 +114,7 @@ class ResponseTooLarge(IntegrationError):
         reason: str,
         *,
         top_seq: int | None = None,
-        head: dict | None = None,
+        head: dict[str, Any] | None = None,
     ) -> None:
         page = "page size {}".format(limit) if limit is not None else "no page size"
         if reason == "deadline":
@@ -136,7 +137,7 @@ class ResponseTooLarge(IntegrationError):
         self.head = head if head is not None else {}
 
 
-def graph_head(prefix: bytes) -> dict:
+def graph_head(prefix: bytes) -> dict[str, Any]:
     """The top-level fields of a cut JSON object that arrived complete before the first ``GRAPH_HISTORY_KEYS`` key;
     ``{}`` when the body is not an object. A value cut by the cap is not included."""
     text = prefix.decode("utf-8", errors="ignore")
@@ -151,7 +152,7 @@ def graph_head(prefix: bytes) -> dict:
     if i >= len(text) or text[i] != "{":
         return {}
     i += 1
-    head: dict = {}
+    head: dict[str, Any] = {}
     while True:
         i = skip(i)
         if i >= len(text) or text[i] != '"':
@@ -258,13 +259,17 @@ class CappedAdapter(BodyRetryAdapter):
     chunk_size = READ_CHUNK
 
     def __init__(
-        self, *args, deadline_holder: DeadlineHolder | None = None, caps: dict[str, int] | None = None, **kwargs
+        self,
+        *args: Any,
+        deadline_holder: DeadlineHolder | None = None,
+        caps: dict[str, int] | None = None,
+        **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
         self.deadline_holder = deadline_holder or DeadlineHolder()
         self.caps = dict(RESPONSE_BYTE_CAPS if caps is None else caps)
 
-    def _read_body(self, response) -> None:  # the library declares it static and calls it on the instance
+    def _read_body(self, response: Any) -> None:  # the library declares it static and calls it on the instance
         """The library's body read, replaced on a capped route: read in chunks, stop past the cap, at the run's deadline
         or when the request's time budget is spent. Called by ``BodyRetryAdapter.send`` after the headers arrived."""
         url = response.url.decode("utf-8") if isinstance(response.url, bytes) else str(response.url or "")
@@ -344,7 +349,7 @@ class CappedTransportMixin:
             self.__dict__["_deadline_holder"] = holder
         return holder
 
-    def _mount_policy(self, policy, prefixes, methods=None) -> None:
+    def _mount_policy(self, policy: Any, prefixes: Any, methods: Any = None) -> None:
         """ciaops's mount hook (``Poller._mount_policy``, 3.4.0): the same ``SafeRetry`` and body re-send settings the
         library mounts for ``policy``, under the capped adapter."""
         install_query_redaction()
@@ -364,7 +369,7 @@ class CappedTransportMixin:
                 ),
             )
 
-    def send_request(self, endpoint, *args, **kwargs):
+    def send_request(self, endpoint: str, *args: Any, **kwargs: Any) -> Any:
         """Every request of the poller - the library's generators and walks send through here too - gets the time the
         run's deadline leaves as its ``total_timeout``; a shorter budget of the caller's own wins.
 

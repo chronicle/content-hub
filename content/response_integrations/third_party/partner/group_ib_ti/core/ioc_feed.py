@@ -71,7 +71,7 @@ def priority_for_scores(scores: list[int | None], unscored_priority: int = PRIOR
     return PRIORITY_BY_NAME["Low"] if level == "Low" else PRIORITY_BY_NAME[level]
 
 
-def _names(record: dict, key: str) -> str:
+def _names(record: dict[str, Any], key: str) -> str:
     return ", ".join(str(x.get("name")) for x in (record.get(key) or []) if isinstance(x, dict) and x.get("name"))
 
 
@@ -82,7 +82,7 @@ def _passes(score: int | None, min_score: int | None, include_unscored: bool) ->
 
 
 def extract_iocs(
-    record: dict,
+    record: dict[str, Any],
     ioc_type: str,
     *,
     min_score: int | None = None,

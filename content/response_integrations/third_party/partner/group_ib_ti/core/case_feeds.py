@@ -498,7 +498,7 @@ REPORT_COLLECTIONS = (
 PUBLIC_LEAK_NOTE = "data holds the first 64 KiB of a {} text, cut by Group-IB; the full text is available by record id"
 
 
-def public_leak_note(collection: str, record: dict) -> str | None:
+def public_leak_note(collection: str, record: dict[str, Any]) -> str | None:
     """The feed carries the first 64 KiB of a leak's text; ``dataTruncated`` (boolean
     true only) marks the cut and ``size`` is the whole text's size in bytes - its UTF-8 length on every by-id record
     checked, the character count on a
@@ -521,7 +521,9 @@ def cap_record(record: Any, collection: str) -> Any:
     return {**capped, "data_note": note} if note else capped
 
 
-def cap_event(event: dict, max_bytes: int = EVENT_CAP_BYTES, protected: frozenset[str] = frozenset()) -> dict:
+def cap_event(
+    event: dict[str, Any], max_bytes: int = EVENT_CAP_BYTES, protected: frozenset[str] = frozenset()
+) -> dict[str, Any]:
     """A flat connector event within ``max_bytes`` of JSON: strings capped first, then the largest value cut to half
     its kept length each round until the event fits. Non-string values are never touched. ``protected`` keys (the
     envelope keys and ``cve_ids``) count toward the size but are never cut."""
@@ -561,12 +563,12 @@ def get_path(record: Any, path: str) -> Any:
     return node
 
 
-def record_id(profile: CollectionProfile, record: dict) -> str | None:
+def record_id(profile: CollectionProfile, record: dict[str, Any]) -> str | None:
     value = get_path(record, profile.id_path)
     return str(value) if value not in (None, "") else None
 
 
-def record_time_ms(profile: CollectionProfile, record: dict, default: int) -> int:
+def record_time_ms(profile: CollectionProfile, record: dict[str, Any], default: int) -> int:
     """Event time in epoch milliseconds from the first usable date on the record."""
     for path in profile.time_paths:
         parsed = _parse_iso_ms(get_path(record, path))
@@ -587,7 +589,7 @@ def cvss_label(value: Any) -> str:
 SUMMARY_FORMATTERS = {"mergedCvss": cvss_label}
 
 
-def record_summary(profile: CollectionProfile, record: dict) -> str:
+def record_summary(profile: CollectionProfile, record: dict[str, Any]) -> str:
     """Short, secret-free description for the case title. Call it on the **masked** record (``mask_record``) - titles
     are masked whatever ``Mask sensitive data`` says."""
     parts = []
@@ -609,7 +611,7 @@ CVE_ID = re.compile(r"CVE-[0-9]{4}-[0-9]{4,7}")
 CVE_IDS_MAX = 5
 
 
-def flatten_record(record: dict) -> dict:
+def flatten_record(record: dict[str, Any]) -> dict[str, Any]:
     """``record`` as one flat object: nested keys joined by ``_``, list items numbered from 1, the objects and lists
     of a list numbered before its scalars. These are the keys of the SDK's ``dict_to_flat``, in its order - the
     ontology rows name them (``tests/test_core/test_flatten.py`` compares the two on every synthetic record).
@@ -618,7 +620,7 @@ def flatten_record(record: dict) -> dict:
     ``false`` and ``0`` stay what they are. The SDK's function writes ``null`` as the text ``None``, from which the
     ontology makes an entity of that name, and writes ``false`` and ``0`` as an empty field. ``record`` is not
     changed."""
-    flat: dict = {}
+    flat: dict[str, Any] = {}
     for key, value in record.items():
         for flat_key, flat_value in _flat_items(key, value):
             flat[flat_key] = flat_value  # two paths that flatten to one key: the later one wins
@@ -704,7 +706,7 @@ def _address_parts(address: str) -> tuple[str, str] | None:
     return "{}://{}".format(parts.scheme.lower(), parts.netloc.rsplit("@", 1)[-1]), after
 
 
-def forum_post_url(record: dict) -> str:
+def forum_post_url(record: dict[str, Any]) -> str:
     """The whole address of a ``darkweb/forums`` post, or ``""``.
 
     The feed splits it: ``domain`` is the base address the post was collected from, scheme included (sometimes with
@@ -736,7 +738,7 @@ def forum_post_url(record: dict) -> str:
     return base + "/" + url
 
 
-def forum_host(record: dict) -> str:
+def forum_host(record: dict[str, Any]) -> str:
     """The host a ``darkweb/forums`` post was collected from - the host of ``domain`` (a base address, not a host
     name) - or ``""``. ``forum`` is the forum's name and often another host than the one the post was read from."""
     base = record.get("domain")
@@ -750,7 +752,7 @@ def forum_host(record: dict) -> str:
     return base.lower() if _BARE_HOST.match(base) else ""
 
 
-def cve_ids(record: dict) -> str:
+def cve_ids(record: dict[str, Any]) -> str:
     """The CVE entities of an osi/vulnerability event - the record id when it is a CVE id, then the matching
     ``cveList`` entries; de-duplicated, at most ``CVE_IDS_MAX``, comma-joined (the ontology row's delimiter); ``""``
     when
@@ -764,7 +766,7 @@ def cve_ids(record: dict) -> str:
     return ",".join(found[:CVE_IDS_MAX])
 
 
-def priority_for(record: dict, default_priority: int) -> int:
+def priority_for(record: dict[str, Any], default_priority: int) -> int:
     """SOAR priority from ``evaluation.severity``; ``default_priority`` when the block is absent."""
     severity = get_path(record, "evaluation.severity")
     if isinstance(severity, str):

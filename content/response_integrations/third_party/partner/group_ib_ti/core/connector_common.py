@@ -45,7 +45,7 @@ START_404 = (
 )
 
 
-def int_param(siemplify, name: str, default: int, *, print_value: bool = True) -> int:
+def int_param(siemplify: Any, name: str, default: int, *, print_value: bool = True) -> int:
     """A whole-number connector parameter. A value the platform cannot read as a number is named by its parameter
     (the SDK's own error names neither in a form fit for the log)."""
     try:
@@ -56,7 +56,7 @@ def int_param(siemplify, name: str, default: int, *, print_value: bool = True) -
         raise ParameterError("{} must be a whole number".format(name)) from None
 
 
-def required_param(siemplify, name: str) -> str:
+def required_param(siemplify: Any, name: str) -> str:
     """A mandatory connector parameter; when it is missing the run says which one."""
     try:
         return siemplify.extract_connector_param(param_name=name, is_mandatory=True, print_value=True)
@@ -72,7 +72,7 @@ def start_failure(exc: BaseException) -> IntegrationError | None:
     return classify(exc)
 
 
-def run_connector(script_name: str, body: Callable[[Any], tuple[list, Callable[[], None]]]) -> None:
+def run_connector(script_name: str, body: Callable[[Any], tuple[list[Any], Callable[[], None]]]) -> None:
     """Run a connector's ``body`` and end the script the way the platform can show.
 
     ``body(siemplify)`` reads the feed and returns the alerts and a ``commit`` that stores the feed position. The
@@ -117,7 +117,7 @@ def run_connector(script_name: str, body: Callable[[Any], tuple[list, Callable[[
         siemplify.return_package([])
 
 
-def _refuse_backfill(collection: str, start_date: str, answer) -> ParameterError:
+def _refuse_backfill(collection: str, start_date: str, answer: Any) -> ParameterError:
     return ParameterError(
         "sequence_list returned no dated cursor for {} at {} (got {!r}); refusing to start a "
         "full backfill. Check the Start date (YYYY-MM-DD, not in the future) and that the "
@@ -173,7 +173,7 @@ def _refuse_future(start_date: str) -> None:
         raise ParameterError(START_DATE_IN_THE_FUTURE.format(start_date, today.isoformat()))
 
 
-def _numeric_or_absent(value, collection: str) -> None:
+def _numeric_or_absent(value: Any, collection: str) -> None:
     """A ``sequence_list`` value is ASCII decimal digits or absent; anything else is a wrong
     shape, named by type and never by value. The library reads every answer that is not a dated cursor as "none" - a
     wrong-typed one must stop the run here, not be replaced by a computed cursor."""
@@ -188,7 +188,7 @@ def _numeric_or_absent(value, collection: str) -> None:
         )
 
 
-def dated_cursor(siemplify, poller, collection: str, start_date: str | None) -> int:
+def dated_cursor(siemplify: Any, poller: Any, collection: str, start_date: str | None) -> int:
     """The cursor a first run of ``collection`` starts from for ``start_date`` (default: one day back); never 0 or 1.
 
     The library picks it (``TIPoller.start_cursor``). It asks
@@ -234,7 +234,7 @@ CONTEXT_STORE_READ = (
 )
 
 
-def _ctx_get(siemplify, identifier: str, key: str) -> Any:
+def _ctx_get(siemplify: Any, identifier: str, key: str) -> Any:
     """A connector context property, JSON-decoded when the store holds the SDK's encoded form; None when absent.
 
     The SDK answers a missing row with None (or an empty string); it raises only when the store itself failed. That
@@ -254,7 +254,7 @@ def _ctx_get(siemplify, identifier: str, key: str) -> Any:
     return value
 
 
-def _ctx_set(siemplify, identifier: str, key: str, value: Any) -> None:
+def _ctx_set(siemplify: Any, identifier: str, key: str, value: Any) -> None:
     """Store ``value`` JSON-encoded: the platform keeps context properties as strings, and the encoding keeps a token
     a token and a counter a number when ``_ctx_get`` reads them back."""
     siemplify.set_connector_context_property(identifier, key, json.dumps(value))
@@ -285,7 +285,7 @@ def feed_fingerprint(selection: dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps(selection, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
-def fetch_cursor(siemplify) -> int | None:
+def fetch_cursor(siemplify: Any) -> int | None:
     """The stored ``seqUpdate``, ``None`` when there is none. A store failure stops the run before any request: the SDK
     raises a generic ``Exception`` carrying the database's own text, which never reaches a message."""
     try:
@@ -320,8 +320,8 @@ def _change_start_date(start_date: str | None) -> str:
 
 
 def start_feed(
-    siemplify,
-    poller,
+    siemplify: Any,
+    poller: Any,
     collection: str,
     start_date: str | None,
     fingerprint: str,
@@ -383,7 +383,7 @@ CONTEXT_STORE_WRITE_CONSEQUENCE = {
 }
 
 
-def _ctx_set_after_cursor(siemplify, identifier: str, key: str, value: Any) -> None:
+def _ctx_set_after_cursor(siemplify: Any, identifier: str, key: str, value: Any) -> None:
     """A write that follows the saved cursor. Its failure must not abort the run: the cursor already moved, so an abort
     before ``return_package`` would drop this run's records for good. Logged with a fixed
     text - the store's own exception text never reaches the log or run history."""
@@ -397,7 +397,12 @@ def _ctx_set_after_cursor(siemplify, identifier: str, key: str, value: Any) -> N
 
 
 def save_feed_state(
-    siemplify, start: FeedStart, last_cursor, boundary_ids: list[str], fingerprint: str, selection: dict | None = None
+    siemplify: Any,
+    start: FeedStart,
+    last_cursor: Any,
+    boundary_ids: list[str],
+    fingerprint: str,
+    selection: dict[str, Any] | None = None,
 ) -> None:
     """Write order: the cursor, the ids at it, then the fingerprint; with ``selection`` the
     selection just before the fingerprint - read back only while the two agree. A failure of the cursor save stops the
