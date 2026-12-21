@@ -15,7 +15,10 @@
 from __future__ import annotations
 
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, PropertyMock, patch
+
+import pytest
+import requests
 
 from ..actions import CheckContainmentStatus as check_status_module
 from ..core.FireEyeHXManager import FireEyeHXManagerError, FireEyeHXNotFoundError
@@ -174,6 +177,8 @@ class TestCheckContainmentStatusSummary(unittest.TestCase):
         [summary] = get_summary_lines(mock_siemplify)
         assert summary["error_type"] == "ENDPOINT_NOT_FOUND"
         assert summary["targets"] == "1"
+        assert summary["exc_type"] == "FireEyeHXNotFoundError"
+        assert summary["http_status"] == "404"
 
     def test_success_line(self) -> None:
         """Verifies a SUCCESS summary line for a status lookup."""
@@ -277,6 +282,190 @@ class TestCheckContainmentStatusSummary(unittest.TestCase):
             "1",
             "0",
         )
+
+    def test_agent_not_found_with_lookup_errors_fills_exc_type_and_status(self) -> None:
+        """Reports exc_type and http_status from lookup errors when no agent is resolved."""
+        lookup_error = FireEyeHXManagerError("rate limited", status_code=429)
+
+        def setup(mock_manager: MagicMock) -> None:
+            mock_manager.resolve_agent_id_from_entities.return_value = None
+            mock_manager.lookup_errors = [lookup_error]
+
+        mock_siemplify = run_action(check_status_module, {}, setup, [make_entity("10.0.0.1", "ADDRESS")])
+
+        [summary] = get_summary_lines(mock_siemplify)
+        assert summary["error_type"] == "RATE_LIMITED"
+        assert summary["exc_type"] == "FireEyeHXManagerError"
+        assert summary["http_status"] == "429"
+
+    def test_lookup_errors_ignored_when_agent_resolved(self) -> None:
+        """Does not record lookup errors when resolve_agent_id_from_entities succeeds."""
+        lookup_error = requests.ConnectionError("first lookup failed")
+
+        def setup(mock_manager: MagicMock) -> None:
+            mock_manager.resolve_agent_id_from_entities.return_value = "a"
+            mock_manager.lookup_errors = [lookup_error]
+            mock_manager.get_host_by_agent_id.return_value = MagicMock(containment_state="contained", raw_data={})
+
+        mock_siemplify = run_action(check_status_module, {}, setup, [make_entity("h", "HOSTNAME")])
+
+        [summary] = get_summary_lines(mock_siemplify)
+        assert summary["outcome"] == "SUCCESS"
+        assert summary["exc_type"] == "NONE"
+        assert summary["http_status"] == "NONE"
+
+    def test_agent_not_found_without_lookup_errors_stays_none(self) -> None:
+        """Keeps exc_type and http_status NONE when agent lookup returns no errors."""
+
+        def setup(mock_manager: MagicMock) -> None:
+            mock_manager.resolve_agent_id_from_entities.return_value = None
+            mock_manager.lookup_errors = []
+
+        mock_siemplify = run_action(check_status_module, {}, setup, [make_entity("10.0.0.1", "ADDRESS")])
+
+        [summary] = get_summary_lines(mock_siemplify)
+        assert summary["error_type"] == "ENDPOINT_NOT_FOUND"
+        assert summary["exc_type"] == "NONE"
+        assert summary["http_status"] == "NONE"
+
+
+class TestCheckContainmentStatusSetupGuard(unittest.TestCase):
+    """Tests for pre-try parameter guards in Check Containment Status."""
+
+    def _run_with_real_extractors(
+        self,
+        config: dict[str, object],
+        params: dict[str, object],
+        entities: list[MagicMock] | None = None,
+        logger_side_effect: Exception | None = None,
+    ) -> tuple[MagicMock, Exception]:
+        with (
+            patch.object(check_status_module, "SiemplifyAction") as mock_siemplify_action,
+            patch.object(check_status_module, "FireEyeHXManager") as mock_manager_cls,
+        ):
+            mock_siemplify = mock_siemplify_action.return_value
+            mock_siemplify.get_configuration.return_value = config
+            mock_siemplify.parameters = params
+            selected_entities = (
+                entities
+                if entities is not None
+                else [make_entity("h1", "HOSTNAME"), make_entity("h2", "HOSTNAME")]
+            )
+            mock_siemplify.target_entities = selected_entities
+            mock_siemplify.target_entity_ids = [(e.identifier, e.entity_type) for e in selected_entities]
+            if logger_side_effect is not None:
+                mock_siemplify.LOGGER.info.side_effect = logger_side_effect
+            with pytest.raises(Exception) as raised:
+                check_status_module.main()
+            mock_manager_cls.assert_not_called()
+            mock_siemplify.end.assert_not_called()
+        return mock_siemplify, raised.value
+
+    def test_mandatory_settings_missing_and_empty_use_single_target(self) -> None:
+        """Reports CONFIGURATION_ERROR with targets=1 for single-target action even with multiple entities."""
+        base = {"API Root": "https://hx.example.com", "Username": "u", "Password": "p"}
+        for name in ("API Root", "Username", "Password"):
+            for value_mode in ("missing", "empty"):
+                config = dict(base)
+                if value_mode == "missing":
+                    config.pop(name)
+                else:
+                    config[name] = ""
+                with self.subTest(param=name, mode=value_mode):
+                    mock_siemplify, raised = self._run_with_real_extractors(config, {})
+                    assert str(raised) == f"Missing mandatory parameter {name}"
+                    [summary] = get_summary_lines(mock_siemplify)
+                    assert summary["error_type"] == "CONFIGURATION_ERROR"
+                    assert (summary["targets"], summary["failed"], summary["skipped"]) == ("1", "1", "0")
+
+    def test_optional_verify_ssl_and_agent_id_errors(self) -> None:
+        """Guards Verify SSL as CONFIGURATION_ERROR and Agent Id as INVALID_INPUT."""
+        base = {"API Root": "https://hx.example.com", "Username": "u", "Password": "p"}
+        mock_ssl, raised_ssl = self._run_with_real_extractors({**base, "Verify SSL": "nope"}, {})
+        assert "Verify SSL" in str(raised_ssl)
+        assert get_summary_lines(mock_ssl)[0]["error_type"] == "CONFIGURATION_ERROR"
+
+        with (
+            patch.object(check_status_module, "SiemplifyAction") as mock_siemplify_action,
+            patch.object(check_status_module, "extract_configuration_param", return_value="ok"),
+            patch.object(
+                check_status_module,
+                "extract_action_param",
+                side_effect=RuntimeError("agent id failed"),
+            ),
+        ):
+            mock_siemplify_action.return_value.target_entities = [make_entity("h", "HOSTNAME")]
+            with pytest.raises(RuntimeError, match="agent id failed"):
+                check_status_module.main()
+        assert get_summary_lines(mock_siemplify_action.return_value)[0]["error_type"] == "INVALID_INPUT"
+
+    def test_failing_summary_logger_still_reraises_original(self) -> None:
+        """Re-raises the original error even when the summary logger raises."""
+
+        def fail_summary(message: str) -> None:
+            if message.startswith("ACTION_RESULT_SUMMARY"):
+                raise RuntimeError("logger down")
+
+        mock_siemplify, raised = self._run_with_real_extractors(
+            {"Username": "u", "Password": "p"},
+            {},
+            logger_side_effect=fail_summary,
+        )
+        assert str(raised) == "Missing mandatory parameter API Root"
+        mock_siemplify.LOGGER.warn.assert_called_once()
+
+    def test_setup_guard_does_not_lazy_load_target_entities(self) -> None:
+        """Never touches target_entities or _load_target_entities on setup failure."""
+        cases = (
+            ("tuples", [("entity-a", "HOSTNAME"), ("user-a", "USERUNIQNAME")], "1", "1"),
+            ("legacy_strings", ["legacy-a", "legacy-b"], "1", "0"),
+            ("missing_attr", None, "0", "0"),
+        )
+        for label, raw_ids, expected_targets, expected_skipped in cases:
+            with self.subTest(case=label):
+
+                class GuardedAction:
+                    def __init__(self) -> None:
+                        self.LOGGER = MagicMock()
+                        self.get_configuration = MagicMock(return_value={"Username": "u", "Password": "p"})
+                        self.parameters: dict[str, object] = {}
+                        self.end = MagicMock()
+                        if raw_ids is not None:
+                            self.target_entity_ids = raw_ids
+
+                    def _load_target_entities(self) -> None:
+                        raise AssertionError("_load_target_entities must not be called")
+
+                    @property
+                    def target_entities(self) -> list[MagicMock]:
+                        raise AssertionError("target_entities must not be accessed")
+
+                guarded = GuardedAction()
+                with (
+                    patch.object(
+                        GuardedAction,
+                        "target_entities",
+                        new_callable=PropertyMock,
+                        side_effect=AssertionError("target_entities must not be accessed"),
+                    ) as mock_target_entities,
+                    patch.object(
+                        guarded,
+                        "_load_target_entities",
+                        side_effect=AssertionError("_load_target_entities must not be called"),
+                    ) as mock_load,
+                    patch.object(check_status_module, "SiemplifyAction", return_value=guarded),
+                ):
+                    with pytest.raises(Exception, match="^Missing mandatory parameter API Root$"):
+                        check_status_module.main()
+                    assert mock_target_entities.call_count == 0
+                    assert mock_load.call_count == 0
+                [summary] = get_summary_lines(guarded)
+                assert summary["error_type"] == "CONFIGURATION_ERROR"
+                assert (summary["targets"], summary["failed"], summary["skipped"]) == (
+                    expected_targets,
+                    expected_targets,
+                    expected_skipped,
+                )
 
 
 if __name__ == "__main__":
