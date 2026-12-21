@@ -91,12 +91,12 @@ def test_validate_tag_rejects_invalid_tags(tag: str) -> None:
         ("5", {}, 5),
         (" 7 ", {}, 7),
         (3, {"min_value": 3}, 3),
-        (None, {"allow_none": True}, None),
-        ("  ", {"allow_none": True}, None),
+        ("-2", {}, -2),
+        ("0", {}, 0),
     ],
 )
-def test_validate_integer_param_accepts(value: Any, kwargs: dict[str, Any], expected: int | None) -> None:
-    """Parsable values (and empty ones when allowed) are returned as int/None."""
+def test_validate_integer_param_accepts(value: Any, kwargs: dict[str, Any], expected: int) -> None:
+    """Parsable values (also negative and zero when no minimum is set) are returned as int."""
     assert utils_manager.validate_integer_param(value, "Param", **kwargs) == expected
 
 
@@ -106,14 +106,50 @@ def test_validate_integer_param_accepts(value: Any, kwargs: dict[str, Any], expe
         ("abc", {}, "Please enter a valid integer value for 'Param'."),
         (None, {}, "Please enter a valid integer value for 'Param'."),
         ("", {}, "Please enter a valid integer value for 'Param'."),
+        ("   ", {}, "Please enter a valid integer value for 'Param'."),
         ("1.5", {}, "Please enter a valid integer value for 'Param'."),
         ("0", {"min_value": 1}, "'Param' must be greater than or equal to 1."),
+        (-1, {"min_value": 1}, "'Param' must be greater than or equal to 1."),
     ],
 )
 def test_validate_integer_param_rejects(value: Any, kwargs: dict[str, Any], message: str) -> None:
-    """Unparsable, empty (when not allowed) or too small values raise InvalidIntegerException."""
+    """Unparsable, empty or too small values raise InvalidIntegerException."""
     with pytest.raises(InvalidIntegerException) as error:
         utils_manager.validate_integer_param(value, "Param", **kwargs)
+    assert str(error.value) == message
+
+
+@pytest.mark.parametrize(
+    ("value", "kwargs", "expected"),
+    [
+        (None, {}, None),
+        ("", {}, None),
+        ("  ", {}, None),
+        (None, {"min_value": 1}, None),
+        ("  ", {"min_value": 1}, None),
+        ("5", {}, 5),
+        (" 7 ", {"min_value": 1}, 7),
+        (1, {"min_value": 1}, 1),
+    ],
+)
+def test_validate_optional_integer_param_accepts(value: Any, kwargs: dict[str, Any], expected: int | None) -> None:
+    """Empty values give None (even with a minimum); present values are parsed like the strict variant."""
+    assert utils_manager.validate_optional_integer_param(value, "Param", **kwargs) == expected
+
+
+@pytest.mark.parametrize(
+    ("value", "kwargs", "message"),
+    [
+        ("abc", {}, "Please enter a valid integer value for 'Param'."),
+        ("1.5", {}, "Please enter a valid integer value for 'Param'."),
+        ("0", {"min_value": 1}, "'Param' must be greater than or equal to 1."),
+        ("-5", {"min_value": 1}, "'Param' must be greater than or equal to 1."),
+    ],
+)
+def test_validate_optional_integer_param_rejects(value: Any, kwargs: dict[str, Any], message: str) -> None:
+    """A present but invalid value is still rejected by the optional variant."""
+    with pytest.raises(InvalidIntegerException) as error:
+        utils_manager.validate_optional_integer_param(value, "Param", **kwargs)
     assert str(error.value) == message
 
 

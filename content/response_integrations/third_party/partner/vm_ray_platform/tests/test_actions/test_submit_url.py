@@ -115,7 +115,9 @@ def reset_config(monkeypatch: pytest.MonkeyPatch) -> None:
 def insight(monkeypatch: pytest.MonkeyPatch) -> _Recorder:
     """Record ``create_case_insight`` calls instead of hitting the SOAR platform."""
     recorder = _Recorder()
-    monkeypatch.setattr("soar_sdk.SiemplifyAction.SiemplifyAction.create_case_insight", recorder)
+    # Patch both SDK copies: the TIPCommon Action base class uses the flat ``SiemplifyAction``.
+    for module_prefix in ("soar_sdk.", ""):
+        monkeypatch.setattr(f"{module_prefix}SiemplifyAction.SiemplifyAction.create_case_insight", recorder)
     return recorder
 
 
@@ -123,7 +125,9 @@ def insight(monkeypatch: pytest.MonkeyPatch) -> _Recorder:
 def update_entities(monkeypatch: pytest.MonkeyPatch) -> _Recorder:
     """Record ``update_entities`` calls instead of hitting the SOAR platform."""
     recorder = _Recorder()
-    monkeypatch.setattr("soar_sdk.SiemplifyAction.SiemplifyAction.update_entities", recorder)
+    # Patch both SDK copies: the TIPCommon Action base class uses the flat ``SiemplifyAction``.
+    for module_prefix in ("soar_sdk.", ""):
+        monkeypatch.setattr(f"{module_prefix}SiemplifyAction.SiemplifyAction.update_entities", recorder)
     return recorder
 
 
@@ -519,10 +523,9 @@ class TestSubmitUrl:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """A failing create_case_insight appends a WARNING line but the action still succeeds."""
-        monkeypatch.setattr(
-            "soar_sdk.SiemplifyAction.SiemplifyAction.create_case_insight",
-            _Recorder(error=RuntimeError("insight boom")),
-        )
+        failing_recorder = _Recorder(error=RuntimeError("insight boom"))
+        for module_prefix in ("soar_sdk.", ""):
+            monkeypatch.setattr(f"{module_prefix}SiemplifyAction.SiemplifyAction.create_case_insight", failing_recorder)
         _register_finished_submission(vmray)
 
         submit_url.main(False)

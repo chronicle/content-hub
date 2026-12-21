@@ -20,7 +20,6 @@ from typing import TYPE_CHECKING
 import pytest
 from integration_testing.set_meta import set_metadata
 from soar_sdk.ScriptResult import EXECUTION_STATE_FAILED
-from soar_sdk.SiemplifyAction import SiemplifyAction
 from TIPCommon.base.action import ExecutionState
 
 from ...actions import get_analysis_archive
@@ -281,11 +280,14 @@ class TestGetAnalysisArchiveParameters:
         """Without either ID the action reports failure first (modelling the real ``end`` that exits)."""
         end_calls: list[tuple[str, bool, int]] = []
 
-        def end(_self: object, message: str, result_value: bool, status: int) -> None:
-            end_calls.append((message, result_value, status))
+        def end(_self: object, message: str, result_value: bool, execution_state: int) -> None:
+            end_calls.append((message, result_value, execution_state))
             raise SystemExit(0)
 
-        monkeypatch.setattr(SiemplifyAction, "end", end)
+        # The SDK ships each module twice (``soar_sdk.X`` and the flat ``X``); the TIPCommon Action base class
+        # uses the flat one, so both copies are patched.
+        for module_prefix in ("soar_sdk.", ""):
+            monkeypatch.setattr(f"{module_prefix}SiemplifyAction.SiemplifyAction.end", end)
 
         with pytest.raises(SystemExit):
             get_analysis_archive.main()
@@ -305,11 +307,15 @@ class TestGetAnalysisArchiveEdgeCases:
     ) -> None:
         """The action returns right after reporting the missing IDs instead of running on."""
         end_calls: list[tuple[str, bool, int]] = []
-        monkeypatch.setattr(
-            SiemplifyAction,
-            "end",
-            lambda _self, message, result_value, status: end_calls.append((message, result_value, status)),
-        )
+        for module_prefix in ("soar_sdk.", ""):
+            monkeypatch.setattr(
+                f"{module_prefix}SiemplifyAction.SiemplifyAction.end",
+                lambda _self, message, result_value, execution_state: end_calls.append((
+                    message,
+                    result_value,
+                    execution_state,
+                )),
+            )
 
         get_analysis_archive.main()
 

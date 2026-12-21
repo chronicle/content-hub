@@ -81,10 +81,13 @@ CHILD_ANALYSES = [
 def insights(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
     """Record the case insights the action creates instead of calling the SOAR API."""
     calls: list[dict] = []
-    monkeypatch.setattr(
-        "soar_sdk.SiemplifyAction.SiemplifyAction.create_case_insight",
-        lambda self, **kwargs: calls.append(kwargs) or True,
-    )
+    # The SDK ships each module twice (``soar_sdk.X`` and the flat ``X``); the TIPCommon Action base class builds
+    # its SiemplifyAction from the flat one, so both copies are patched.
+    for module_prefix in ("soar_sdk.", ""):
+        monkeypatch.setattr(
+            f"{module_prefix}SiemplifyAction.SiemplifyAction.create_case_insight",
+            lambda self, **kwargs: calls.append(kwargs) or True,
+        )
     return calls
 
 
@@ -219,7 +222,8 @@ class TestGetSubmissionResult:
         def _raise(self: object, **kwargs: object) -> None:
             raise RuntimeError("insight api down")
 
-        monkeypatch.setattr("soar_sdk.SiemplifyAction.SiemplifyAction.create_case_insight", _raise)
+        for module_prefix in ("soar_sdk.", ""):
+            monkeypatch.setattr(f"{module_prefix}SiemplifyAction.SiemplifyAction.create_case_insight", _raise)
         _register_flat_submission(vmray)
 
         get_submission_result.main()

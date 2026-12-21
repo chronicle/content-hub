@@ -11,31 +11,31 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-# Import built-in libraries
 from __future__ import annotations
 
 import json
-import os
 import sys
 import tempfile
 import time
+from pathlib import Path
+from typing import TYPE_CHECKING, TypeAlias
 
-from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED, EXECUTION_STATE_INPROGRESS
-
-# Import Siemplify libraries
-from soar_sdk.SiemplifyAction import SiemplifyAction
 from soar_sdk.SiemplifyDataModel import InsightType
-from soar_sdk.SiemplifyUtils import output_handler
+from TIPCommon.base.action import Action, ExecutionState
 
 from ..core import insight_utils as insight
 
 # Import conntector related libraries
 from ..core.conf import ANALYZER_MODE, INTEGRATION_NAME, SUBMIT_SAMPLE_SCRIPT_NAME, VMRayConfig
-from ..core.utils_manager import csv_to_list, validate_integer_param
+from ..core.utils_manager import csv_to_list, validate_optional_integer_param
 from ..core.vmray_api_manager import VMRay
 from ..core.vmray_exceptions import InvalidAnalyzerModeException, InvalidIntegerException
 
-SUPPORTED_ANALYZER_MODES = (
+if TYPE_CHECKING:
+    from soar_sdk.SiemplifyAction import SiemplifyAction
+    from TIPCommon.types import Entity, SingleJson
+
+SUPPORTED_ANALYZER_MODES: tuple[str, ...] = (
     ANALYZER_MODE.REPUTATION,
     ANALYZER_MODE.REPUTATION_STATIC,
     ANALYZER_MODE.REPUTATION_STATIC_DYNAMIC,
@@ -45,19 +45,29 @@ SUPPORTED_ANALYZER_MODES = (
 
 # Extra buffer (seconds) added on top of the VMRay analysis timeout before this
 # action gives up polling a submission and reports it as timed out.
-POLL_TIMEOUT_BUFFER_SECONDS = 60
+POLL_TIMEOUT_BUFFER_SECONDS: int = 60
+
+# Wall-item "type" value of a file attachment in the case-wall metadata.
+FILE_ATTACHMENT_TYPE: int = 4
+
+# (result_value, execution_state, output_message) of one phase of the action.
+_Outcome: TypeAlias = tuple[bool | str, ExecutionState, str]
 
 
-def _extract_attachments_list(raw_attachments):
-    """
-    Normalize the (undocumented) shape of SiemplifyAction.get_attachments() response
-    into a plain list of attachment metadata dicts. "caseComments"/"wall_data" are the
-    top-level keys the platform's own case-wall endpoint actually returns under (confirmed
-    against Google's TIPCommon.rest.soar_api.get_attachments_metadata, which the SDK's
-    "Get Attachment" FileUtilities action uses); the rest are kept as a fallback for
-    differently-shaped responses.
-    :param raw_attachments: whatever siemplify.get_attachments() returned
-    :return: list of attachment metadata dicts
+def _extract_attachments_list(raw_attachments: object) -> list[SingleJson]:
+    """Normalize the (undocumented) shape of ``SiemplifyAction.get_attachments()``.
+
+    "caseComments"/"wall_data" are the top-level keys the platform's own case-wall
+    endpoint actually returns under (confirmed against Google's
+    ``TIPCommon.rest.soar_api.get_attachments_metadata``, which the SDK's "Get Attachment"
+    FileUtilities action uses); the rest are kept as a fallback for differently-shaped
+    responses.
+
+    Args:
+        raw_attachments: Whatever ``siemplify.get_attachments()`` returned.
+
+    Returns:
+        The attachment metadata dicts.
     """
     if isinstance(raw_attachments, list):
         return raw_attachments
@@ -75,11 +85,11 @@ def _extract_attachments_list(raw_attachments):
     return []
 
 
-def _get_attachment_id(attachment):
-    """
-    Best-effort lookup of the attachment identifier used by get_attachment().
+def _get_attachment_id(attachment: SingleJson) -> str | int | None:
+    """Best-effort lookup of the attachment identifier used by ``get_attachment()``.
+
     "evidenceId" is the authoritative field - it's what the platform's own attachment
-    helpers pass to siemplify.get_attachment() - so it's checked first, including its
+    helpers pass to ``siemplify.get_attachment()`` - so it's checked first, including its
     nested caseAttachment.attachmentId form. The other keys are kept only as a fallback
     for differently-shaped attachment metadata.
     """
@@ -93,7 +103,7 @@ def _get_attachment_id(attachment):
     return None
 
 
-def _get_attachment_filename(attachment):
+def _get_attachment_filename(attachment: SingleJson) -> str:
     """Best-effort lookup of a displayable file name (with extension) for the attachment."""
     case_attachment = attachment.get("caseAttachment") or {}
     name = (
@@ -120,146 +130,99 @@ def _get_attachment_filename(attachment):
     return name
 
 
-def _is_file_attachment(attachment):
-    """
-    Filter out non-attachment case wall items (comments, insights, etc.) when the
-    metadata includes a wall-item "type" field. Type 4 is a file attachment; if "type"
-    isn't present at all, the item is assumed to already be an attachment.
+def _is_file_attachment(attachment: SingleJson) -> bool:
+    """Tell file attachments apart from other case wall items (comments, insights, etc.).
+
+    Type 4 is a file attachment; if "type" isn't present at all, the item is assumed to
+    already be an attachment.
     """
     item_type = attachment.get("type")
-    return item_type is None or item_type == 4
+    return item_type is None or item_type == FILE_ATTACHMENT_TYPE
 
 
-def _get_case_attachments_metadata(siemplify, case_id):
-    """
-    List the case's case-wall attachments.
+def _get_case_attachments_metadata(siemplify: SiemplifyAction, case_id: str) -> SingleJson | list[SingleJson]:
+    """List the case's case-wall attachments.
 
-    siemplify.get_attachments() only ever calls the legacy "Attachments?caseId={}" SDK
+    ``siemplify.get_attachments()`` only ever calls the legacy "Attachments?caseId={}" SDK
     endpoint. On a "one platform" (1P/Chronicle-native) backed SecOps tenant that legacy
-    listing endpoint doesn't return usable data - unlike siemplify.get_attachment() (the
+    listing endpoint doesn't return usable data - unlike ``siemplify.get_attachment()`` (the
     per-file content download), it was never updated to route through the 1P compatibility
     shim. This is why FileUtilities' "Get Attachment" action keeps working on such tenants
     (it goes through Google's TIPCommon, which detects the 1P tenant and calls the native
     "caseComments" resource instead - see TIPCommon.rest.soar_platform_clients
     .one_platform_soar_api.OnePlatformSoarApi.get_attachments_metadata()) while plain
-    siemplify.get_attachments() silently comes back empty here. Replicate that same
+    ``siemplify.get_attachments()`` silently comes back empty here. Replicate that same
     native call - using only attributes SiemplifyAction already exposes, no TIPCommon
     dependency needed - and fall back to the legacy call on non-1P tenants.
-    :param siemplify: instance of SiemplifyAction
-    :param case_id: case identifier
-    :return: whatever the platform's attachments-listing endpoint returned (parsed JSON)
+
+    Args:
+        siemplify: The SOAR action object.
+        case_id: The case identifier.
+
+    Returns:
+        Whatever the platform's attachments-listing endpoint returned (parsed JSON).
     """
     if not getattr(siemplify, "_one_platform_support", False):
         return siemplify.get_attachments(case_id)
 
     api_root = siemplify.sdk_config.one_platform_api_root_uri_format.format("v1alpha")
-    url = "%s/cases/%s/caseComments" % (api_root, case_id)
+    url = f"{api_root}/cases/{case_id}/caseComments"
     params = {
         "$expand": "caseAttachment",
         "$filter": ("caseAttachment/fileName ne null and caseAttachment/fileType ne null and isDeleted eq false"),
     }
 
-    siemplify.LOGGER.info("Calling native 1P attachments endpoint: GET %s" % url)
+    siemplify.LOGGER.info(f"Calling native 1P attachments endpoint: GET {url}")
     response = siemplify.session.get(url, params=params)
     response.raise_for_status()
     return response.json()
 
 
-def get_case_sample_files(siemplify, name_filters):
-    """
-    Fetch the current case's attachments, optionally filtered by name/extension, and
-    download each matching one to a local temp file so it can be submitted to VMRay.
-    :param siemplify: instance of SiemplifyAction
-    :param name_filters: list of lowercase name/extension substrings to filter on (empty = no filter)
-    :raise: when attachment metadata/content cannot be retrieved from Siemplify
-    :return: list of (local_file_path, display_name) tuples for the matching attachments
-    """
-    siemplify.LOGGER.info("Fetching attachments for case %s" % siemplify.case_id)
-
-    raw_attachments = _get_case_attachments_metadata(siemplify, siemplify.case_id)
-
-    # The raw response can contain case data (file names, paths, authors), so it is only
-    # logged at DEBUG level; INFO carries just the response type and the item counts.
-    siemplify.LOGGER.debug(
-        "Raw get_attachments() response (type=%s): %s"
-        % (type(raw_attachments).__name__, json.dumps(raw_attachments)[:4000])
-    )
-
-    extracted = _extract_attachments_list(raw_attachments)
-    siemplify.LOGGER.info("_extract_attachments_list() found %d raw item(s)." % len(extracted))
-
-    attachments = [attachment for attachment in extracted if _is_file_attachment(attachment)]
-
-    siemplify.LOGGER.info("Case %s has %d attachment(s)." % (siemplify.case_id, len(attachments)))
-
-    if name_filters:
-        attachments = [
-            attachment
-            for attachment in attachments
-            if any(name_filter in _get_attachment_filename(attachment).lower() for name_filter in name_filters)
-        ]
-        siemplify.LOGGER.info("%d attachment(s) matched File Names filter %s" % (len(attachments), name_filters))
-
-    sample_files = []
-    tmp_dir = tempfile.mkdtemp(prefix="vmray_submit_sample_")
-
-    for attachment in attachments:
-        attachment_id = _get_attachment_id(attachment)
-        display_name = _get_attachment_filename(attachment)
-
-        if attachment_id is None:
-            siemplify.LOGGER.error("Skipping attachment '%s' - couldn't determine its attachment id." % display_name)
-            continue
-
-        try:
-            content = siemplify.get_attachment(attachment_id)
-        except Exception as err:
-            # A single broken/corrupted attachment on the case (e.g. a backend 500 from
-            # legacyAttachmentData) shouldn't abort the whole action - skip it and keep
-            # going with the rest.
-            siemplify.LOGGER.exception(
-                "Skipping attachment '%s' (id=%s) - failed to download it: %s" % (display_name, attachment_id, err)
-            )
-            continue
-
-        local_file_path = os.path.join(tmp_dir, display_name)
-
-        with open(local_file_path, "wb") as out_file:
-            out_file.write(content.getvalue())
-
-        sample_files.append((local_file_path, display_name))
-
-    return sample_files
+def _filter_by_name(attachments: list[SingleJson], name_filters: list[str]) -> list[SingleJson]:
+    """Keep the attachments whose file name contains one of the lowercase filters."""
+    return [
+        attachment
+        for attachment in attachments
+        if any(name_filter in _get_attachment_filename(attachment).lower() for name_filter in name_filters)
+    ]
 
 
-def prepare_sample_insight(submission, sample=None):
-    """
-    Build the Case Wall insight for one submitted sample file: verdict and score,
-    the sample's type / created time / hashes and a link to VMRay, or - when the
-    submission failed - an alert block carrying VMRay's real failure reason
-    (e.g. "Incorrect archive password").
+def _failed_suffix(failed: list[SingleJson]) -> str:
+    """Build the " Failed: ..." message tail listing every failed submission and its reason."""
+    return " Failed: " + "; ".join(f"{item['source']} ({item.get('error', 'unknown error')})" for item in failed)
 
-    :param submission: submission dict tracked by start_operation()/query_operation_status()
-    :param sample: optional dict from insight.sample_facts(); empty when the lookup failed
-    :return: str HTML content
+
+def _sample_failure_reason(submission: SingleJson) -> str | None:
+    """Return the failure reason shown in the insight of a failed submission."""
+    reason = submission.get("error")
+    if submission.get("submission_id") is None:
+        # The sample never became a VMRay submission, so nothing was analysed.
+        return (
+            f"{str(reason or 'Unknown error').rstrip('.')}. No submission was created in VMRay, "
+            "so nothing was analysed and no analysis quota was used."
+        )
+    return reason
+
+
+def prepare_sample_insight(submission: SingleJson, sample: SingleJson | None = None) -> str:
+    """Build the Case Wall insight for one submitted sample file.
+
+    Shows the verdict and score, the sample's type / created time / hashes and a link to
+    VMRay, or - when the submission failed - an alert block carrying VMRay's real failure
+    reason (e.g. "Incorrect archive password").
+
+    Args:
+        submission: The submission dict tracked while the action runs.
+        sample: Optional dict from ``insight.sample_facts()``; empty when the lookup failed.
+
+    Returns:
+        The HTML content of the insight.
     """
     sample = sample or {}
     ids = [("Submission ID", submission.get("submission_id")), ("Sample ID", submission.get("sample_id"))]
 
     if submission.get("failed"):
-        reason = submission.get("error")
-        if submission.get("submission_id") is None:
-            # The sample never became a VMRay submission, so nothing was analysed.
-            reason = (
-                "%s. No submission was created in VMRay, so nothing was analysed and no analysis quota was used."
-                % (str(reason or "Unknown error").rstrip("."))
-            )
-        return insight.card(
-            insight.title("VMRay Sample Submission", submission.get("source")),
-            insight.hero("failed", verdict_label="Submission Status"),
-            insight.error_banner("Sample could not be submitted or analysed", reason),
-            insight.tiles(ids),
-        )
+        return _failed_sample_insight(submission, ids)
 
     verdict = str(submission.get("verdict") or "unknown").lower()
     severity = submission.get("severity")
@@ -268,8 +231,10 @@ def prepare_sample_insight(submission, sample=None):
         insight.hero(
             verdict,
             submission.get("score"),
-            "Score",
-            badges=[("Severity: %s" % severity, insight.verdict_color(severity))] if severity else None,
+            insight.HeroOptions(
+                score_label="Score",
+                badges=[(f"Severity: {severity}", insight.verdict_color(severity))] if severity else None,
+            ),
         ),
         insight.tiles(
             [
@@ -288,349 +253,475 @@ def prepare_sample_insight(submission, sample=None):
     )
 
 
-def create_submission_insights(siemplify, vmray, submissions):
-    """
-    Create one Case Wall insight per submission (finished or failed). For finished
-    submissions the sample is looked up once for its type, created time and hashes;
-    if that lookup fails the insight is still created with what we already have.
-    :return: list of "<file> (error: ...)" strings for insights that could not be created
-    """
-    failures = []
-    for submission in submissions:
-        sample = {}
-        if not submission.get("failed") and submission.get("sample_id") is not None:
-            try:
-                sample = insight.sample_facts(vmray.get_sample(submission["sample_id"], sample_id=True))
-            except Exception as err:
-                siemplify.LOGGER.error("Sample lookup for %s failed: %s" % (submission.get("sample_id"), err))
+def _failed_sample_insight(submission: SingleJson, ids: list[tuple[str, object]]) -> str:
+    """Build the alert-style insight of a failed sample submission."""
+    return insight.card(
+        insight.title("VMRay Sample Submission", submission.get("source")),
+        insight.hero("failed", options=insight.HeroOptions(verdict_label="Submission Status")),
+        insight.error_banner("Sample could not be submitted or analysed", _sample_failure_reason(submission)),
+        insight.tiles(ids),
+    )
+
+
+def _poll_deadline(result_data: SingleJson) -> float | None:
+    """Return the epoch time after which unfinished submissions are reported as timed out."""
+    # Blobs written before the deadline was introduced carry no start time: no deadline then.
+    started_at = result_data.get("started_at")
+    analysis_timeout = result_data.get("analysis_timeout")
+    if started_at is None or analysis_timeout is None:
+        return None
+    return started_at + analysis_timeout + POLL_TIMEOUT_BUFFER_SECONDS
+
+
+def _record_finished(submission: SingleJson, result: SingleJson) -> None:
+    """Copy the verdict details of a finished VMRay submission onto the tracked submission."""
+    submission["is_finished"] = True
+    submission["verdict"] = result["submission_verdict"]
+    # Extra fields (additive) used by the Case Wall insight and available to later playbook steps.
+    submission["severity"] = result.get("submission_severity")
+    submission["score"] = result.get("submission_score")
+    submission["webif_url"] = result.get("submission_webif_url")
+    submission["sample_sha256"] = result.get("submission_sample_sha256")
+
+
+def _mark_failed(submission: SingleJson, error: str) -> None:
+    """Flag the tracked submission as failed with the given reason."""
+    submission["failed"] = True
+    submission["error"] = error
+
+
+class SubmitSample(Action):
+    """Submit case attachments (or a file path) to VMRay and poll until the analysis ends."""
+
+    def __init__(self, is_first_run: bool = True) -> None:
+        """Create the action.
+
+        Args:
+            is_first_run: Whether this is the first run (submit) or a re-run (poll).
+        """
+        super().__init__(SUBMIT_SAMPLE_SCRIPT_NAME)
+        self._is_first_run = is_first_run
+        self.sample_file_path: str | None = None
+        self.file_names: str | None = None
+        self.archive_password: str | None = None
+        self.submission_comment: str | None = None
+        self.tags: str | None = None
+        self.analysis_timeout: str | None = None
+        self.analyzer_mode: str | None = None
+        self.create_insight: bool = True
+
+    # ---------------------------------------------------------------- parameters
+
+    def _extract_action_parameters(self) -> None:
+        """Read the integration and action parameters into the action and VMRayConfig."""
+        # debug: current working directory of the action process, to help diagnose
+        # relative-path/FILE_PATH issues and where the server actually executes this script from
+        self.soar_action.LOGGER.info(f"Current working directory (os.getcwd()): {Path.cwd()}")
+
+        self._extract_integration_parameters()
+        self._extract_submission_parameters()
+        self._apply_submission_options()
+
+    def _extract_integration_parameters(self) -> None:
+        """Read the integration parameters into the shared VMRay configuration."""
+        soar = self.soar_action
+        VMRayConfig.API_KEY = soar.extract_configuration_param(
+            provider_name=INTEGRATION_NAME, param_name="Api Key", input_type=str, is_mandatory=True, print_value=False
+        )
+        VMRayConfig.URL = soar.extract_configuration_param(
+            provider_name=INTEGRATION_NAME, param_name="URL", input_type=str, is_mandatory=True, print_value=True
+        )
+        VMRayConfig.SSL_VERIFY = soar.extract_configuration_param(
+            provider_name=INTEGRATION_NAME,
+            param_name="Verify SSL",
+            input_type=bool,
+            is_mandatory=True,
+            print_value=True,
+        )
+
+    def _extract_submission_parameters(self) -> None:
+        """Read the action parameters of the Submit Sample action."""
+        soar = self.soar_action
+        self.sample_file_path = soar.extract_action_param(
+            param_name="File Path", input_type=str, is_mandatory=False, print_value=True
+        )
+        self.file_names = soar.extract_action_param(
+            param_name="File Names", input_type=str, is_mandatory=False, print_value=True
+        )
+        self.archive_password = soar.extract_action_param(
+            param_name="Archive Password", input_type=str, is_mandatory=False, print_value=False
+        )
+        self.submission_comment = soar.extract_action_param(
+            param_name="Submission Comment", input_type=str, is_mandatory=False, print_value=True
+        )
+        self.tags = soar.extract_action_param(param_name="Tags", input_type=str, is_mandatory=False, print_value=True)
+        self.analysis_timeout = soar.extract_action_param(
+            param_name="Analysis Timeout", input_type=str, is_mandatory=False, print_value=True
+        )
+        self.analyzer_mode = soar.extract_action_param(
+            param_name="Analyzer Mode", input_type=str, is_mandatory=False, print_value=True
+        )
+        self.create_insight = soar.extract_action_param(
+            param_name="Create Insight", input_type=bool, default_value=True, is_mandatory=False, print_value=True
+        )
+
+    def _apply_submission_options(self) -> None:
+        """Store the optional comment and tags in the VMRay configuration."""
+        if self.submission_comment is not None and len(self.submission_comment) > 0:
+            VMRayConfig.SUBMISSION_COMMENT = self.submission_comment
+
+        if self.tags is not None and len(csv_to_list(self.tags)) > 0:
+            VMRayConfig.SUBMISSION_TAGS = csv_to_list(self.tags)
+
+    def _apply_validated_options(self) -> None:
+        """Validate the analysis timeout and analyzer mode and store them in the VMRay configuration.
+
+        Raises:
+            InvalidIntegerException: If the Analysis Timeout is not a positive integer.
+            InvalidAnalyzerModeException: If the Analyzer Mode is not supported.
+        """
+        validated_timeout = validate_optional_integer_param(self.analysis_timeout, "Analysis Timeout", min_value=1)
+        if validated_timeout is not None:
+            VMRayConfig.ANALYSIS_TIMEOUT = validated_timeout
+
+        if self.analyzer_mode and self.analyzer_mode.strip():
+            if self.analyzer_mode.strip() not in SUPPORTED_ANALYZER_MODES:
+                msg = f"Invalid value for 'Analyzer Mode'. Supported values are: {', '.join(SUPPORTED_ANALYZER_MODES)}"
+                raise InvalidAnalyzerModeException(msg)
+            VMRayConfig.ANALYZER_MODE = self.analyzer_mode.strip()
+
+    def _init_api_clients(self) -> VMRay:
+        """Create the VMRay API manager."""
+        return VMRay(self.soar_action.LOGGER, VMRayConfig)
+
+    # -------------------------------------------------------------------- flow
+
+    def _set_outcome(self, outcome: _Outcome) -> None:
+        """Store the result value, execution state and output message of the action."""
+        result_value, self.execution_state, self.output_message = outcome
+        # The public ``result_value`` setter only accepts bool, but the in-progress result value is the
+        # JSON string carrying the state that the next run reads back, so it is set directly.
+        self._result_value = result_value
+
+    def _perform_action(self, _current_entity: Entity | None) -> None:
+        """Validate the options, then submit the samples and/or poll their analysis."""
         try:
-            siemplify.create_case_insight(
-                triggered_by=INTEGRATION_NAME,
-                title="VMRay Sample Submission - %s" % submission.get("source"),
-                content=prepare_sample_insight(submission, sample),
-                entity_identifier="",
-                severity=insight.insight_severity("failed" if submission.get("failed") else submission.get("verdict")),
-                insight_type=InsightType.General,
-            )
+            self._apply_validated_options()
+        except (InvalidIntegerException, InvalidAnalyzerModeException) as err:
+            self.soar_action.LOGGER.error(str(err))
+            self._set_outcome((False, ExecutionState.FAILED, str(err)))
+            return
+
+        try:
+            # Authenticating VMRay API
+            self.api_client.authenticate()
+
+            # Doing healtcheck for VMRay API endpoint
+            self.api_client.healthcheck()
+
+            self._set_outcome(self._submit_and_poll())
         except Exception as err:
-            failures.append("%s (error: %s)" % (submission.get("source"), err))
-            siemplify.LOGGER.error("Failed to create insight for %s: %s" % (submission.get("source"), err))
-    return failures
+            # we got an exception when doing API requests
+            self.soar_action.LOGGER.exception(err)
+            message = f"Error executing action {SUBMIT_SAMPLE_SCRIPT_NAME}. Reason: {err}"
+            self._set_outcome((False, ExecutionState.FAILED, message))
 
+    def _submit_and_poll(self) -> _Outcome:
+        """Run the submit phase on the first run, then poll the tracked submissions if still running."""
+        outcome: _Outcome = (False, ExecutionState.IN_PROGRESS, "")
 
-def start_operation(siemplify, vmray, sample_files, archive_password, create_insight=True):
-    """
-    Submit given sample file(s) to the VMRay
-    :param siemplify: instance of SiemplifyAction to interact Siemplify REST API
-    :param vmray: instance of VMRayApiManager to interact VMRay REST API
-    :param sample_files: list of (local_file_path, display_name) tuples to submit
-    :param archive_password: password of the archived sample which will be submitted
-    :return result_value: dict or boolean object which store submission status and result
-    :return status: SiemplifyAction status to define current status of action
-    :return output_message: human-readable message to define action result
-    """
+        if self.is_first_run:
+            outcome = self._first_run()
 
-    siemplify.LOGGER.info("start_operation function is invoked")
+        result_value, status, _message = outcome
+        if status == ExecutionState.IN_PROGRESS:
+            # If the action has started and is still running, the sample(s) have already been sent
+            # so we need to retrieve result from the iteration before with using additional_data
+            # parameter. It is intentionally not declared in the action's YAML: the platform
+            # injects it on every re-run with the result value of the previous iteration.
+            result_data = (
+                result_value
+                if result_value
+                else self.soar_action.extract_action_param(param_name="additional_data", default_value="{}")
+            )
 
-    submissions = []
+            # query status of submission(s)
+            outcome = self._query_operation_status(json.loads(result_data))
 
-    for local_file_path, display_name in sample_files:
+        return outcome
+
+    def _first_run(self) -> _Outcome:
+        """Resolve the file(s) to submit and send them to VMRay."""
+        if self.sample_file_path:
+            # Manual File Path override - behaves like before, ignores case attachments.
+            sample_files = [(self.sample_file_path, Path(self.sample_file_path).name)]
+        else:
+            # No manual path given - pull the file(s) from the case attachments instead.
+            sample_files = self._get_case_sample_files([name.lower() for name in csv_to_list(self.file_names)])
+
+        if not sample_files:
+            message = f"No matching attachments found on case {self.soar_action.case_id}."
+            return False, ExecutionState.FAILED, message
+
+        return self._start_operation(sample_files)
+
+    # ------------------------------------------------------------- attachments
+
+    def _get_case_sample_files(self, name_filters: list[str]) -> list[tuple[str, str]]:
+        """Fetch the current case's attachments and download the matching ones to temp files.
+
+        Args:
+            name_filters: Lowercase name/extension substrings to filter on (empty = no filter).
+
+        Returns:
+            (local_file_path, display_name) tuples for the matching attachments.
+
+        Raises:
+            Exception: When attachment metadata cannot be retrieved from Siemplify.
+        """
+        soar = self.soar_action
+        soar.LOGGER.info(f"Fetching attachments for case {soar.case_id}")
+
+        raw_attachments = _get_case_attachments_metadata(soar, soar.case_id)
+
+        # The raw response can contain case data (file names, paths, authors), so it is only
+        # logged at DEBUG level; INFO carries just the response type and the item counts.
+        soar.LOGGER.debug(
+            f"Raw get_attachments() response (type={type(raw_attachments).__name__}): "
+            f"{json.dumps(raw_attachments)[:4000]}"
+        )
+
+        extracted = _extract_attachments_list(raw_attachments)
+        soar.LOGGER.info(f"_extract_attachments_list() found {len(extracted)} raw item(s).")
+
+        attachments = [attachment for attachment in extracted if _is_file_attachment(attachment)]
+        soar.LOGGER.info(f"Case {soar.case_id} has {len(attachments)} attachment(s).")
+
+        if name_filters:
+            attachments = _filter_by_name(attachments, name_filters)
+            soar.LOGGER.info(f"{len(attachments)} attachment(s) matched File Names filter {name_filters}")
+
+        return self._download_attachments(attachments)
+
+    def _download_attachments(self, attachments: list[SingleJson]) -> list[tuple[str, str]]:
+        """Download each attachment to a local temp file so it can be submitted to VMRay."""
+        sample_files: list[tuple[str, str]] = []
+        tmp_dir = Path(tempfile.mkdtemp(prefix="vmray_submit_sample_"))
+
+        for attachment in attachments:
+            attachment_id = _get_attachment_id(attachment)
+            display_name = _get_attachment_filename(attachment)
+
+            if attachment_id is None:
+                self.soar_action.LOGGER.error(
+                    f"Skipping attachment '{display_name}' - couldn't determine its attachment id."
+                )
+                continue
+
+            try:
+                content = self.soar_action.get_attachment(attachment_id)
+            except Exception as err:
+                # A single broken/corrupted attachment on the case (e.g. a backend 500 from
+                # legacyAttachmentData) shouldn't abort the whole action - skip it and keep
+                # going with the rest.
+                self.soar_action.LOGGER.exception(
+                    f"Skipping attachment '{display_name}' (id={attachment_id}) - failed to download it: {err}"
+                )
+                continue
+
+            local_file_path = tmp_dir / display_name
+            local_file_path.write_bytes(content.getvalue())
+            sample_files.append((str(local_file_path), display_name))
+
+        return sample_files
+
+    # ----------------------------------------------------------------- insights
+
+    def _create_submission_insights(self, submissions: list[SingleJson]) -> list[str]:
+        """Create one Case Wall insight per submission (finished or failed).
+
+        For finished submissions the sample is looked up once for its type, created time and
+        hashes; if that lookup fails the insight is still created with what we already have.
+
+        Returns:
+            "<file> (error: ...)" strings for the insights that could not be created.
+        """
+        failures: list[str] = []
+        for submission in submissions:
+            sample = self._lookup_sample_facts(submission)
+            try:
+                self.soar_action.create_case_insight(
+                    triggered_by=INTEGRATION_NAME,
+                    title=f"VMRay Sample Submission - {submission.get('source')}",
+                    content=prepare_sample_insight(submission, sample),
+                    entity_identifier="",
+                    severity=insight.insight_severity(
+                        "failed" if submission.get("failed") else submission.get("verdict")
+                    ),
+                    insight_type=InsightType.General,
+                )
+            except Exception as err:
+                failures.append(f"{submission.get('source')} (error: {err})")
+                self.soar_action.LOGGER.error(f"Failed to create insight for {submission.get('source')}: {err}")
+        return failures
+
+    def _lookup_sample_facts(self, submission: SingleJson) -> SingleJson:
+        """Look up the sample of a finished submission; empty when it failed or the lookup fails."""
+        if submission.get("failed") or submission.get("sample_id") is None:
+            return {}
+        try:
+            return insight.sample_facts(self.api_client.get_sample(submission["sample_id"], sample_id=True))
+        except Exception as err:
+            self.soar_action.LOGGER.error(f"Sample lookup for {submission.get('sample_id')} failed: {err}")
+            return {}
+
+    def _insight_warnings(self, submissions: list[SingleJson]) -> str:
+        """Create the insights and return the warning text for the ones that could not be created."""
+        return "".join(
+            f" WARNING: Failed to create the case insight for {item}."
+            for item in self._create_submission_insights(submissions)
+        )
+
+    # -------------------------------------------------------------- start phase
+
+    def _submit_one(self, local_file_path: str, display_name: str) -> SingleJson:
+        """Submit one sample file to VMRay and return its tracked submission dict."""
         try:
             # submit sample with file path and archive password parameters.
             # submit_sample() always returns a dict: either the submission info,
             # or {"error": "<actual VMRay failure reason>"} (e.g. "Incorrect
             # archive password") so that reason can be surfaced to the analyst
             # instead of a generic failure message.
-            submission = vmray.submit_sample(local_file_path, archive_password)
+            submission = self.api_client.submit_sample(local_file_path, self.archive_password)
 
             if submission.get("submission_id") is not None:
-                submissions.append({
+                return {
                     "source": display_name,
                     "submission_id": submission["submission_id"],
                     "sample_id": submission["sample_id"],
                     "is_finished": False,
-                })
-            else:
-                error_message = submission.get("error", "Couldn't retrieve submission results.")
-                siemplify.LOGGER.error("Couldn't submit the file: %s. Reason: %s" % (display_name, error_message))
-                submissions.append({
-                    "source": display_name,
-                    "failed": True,
-                    "error": error_message,
-                })
+                }
+
+            error_message = submission.get("error", "Couldn't retrieve submission results.")
+            self.soar_action.LOGGER.error(f"Couldn't submit the file: {display_name}. Reason: {error_message}")
+            return {"source": display_name, "failed": True, "error": error_message}
         except Exception as err:
-            siemplify.LOGGER.exception("Couldn't submit the file: %s" % display_name)
-            submissions.append({
-                "source": display_name,
-                "failed": True,
-                "error": str(err),
-            })
+            self.soar_action.LOGGER.exception(f"Couldn't submit the file: {display_name}")
+            return {"source": display_name, "failed": True, "error": str(err)}
         finally:
             try:
-                os.remove(local_file_path)
+                Path(local_file_path).unlink()
             except OSError:
                 pass
 
-    succeeded = [item for item in submissions if not item.get("failed")]
-    failed = [item for item in submissions if item.get("failed")]
+    def _start_operation(self, sample_files: list[tuple[str, str]]) -> _Outcome:
+        """Submit the given sample file(s) to VMRay and build the outcome of the start phase."""
+        self.soar_action.LOGGER.info("start_operation function is invoked")
 
-    if succeeded:
-        result_value = json.dumps({
-            "is_finished": False,
-            "submissions": submissions,
-            "started_at": time.time(),
-            "analysis_timeout": VMRayConfig.ANALYSIS_TIMEOUT,
-        })
-        output_message = "%d/%d file(s) submitted successfully." % (len(succeeded), len(submissions))
-        status = EXECUTION_STATE_INPROGRESS
-    else:
-        result_value = False
-        output_message = "File submission failed for all %d file(s)." % len(submissions)
-        status = EXECUTION_STATE_FAILED
-        if create_insight:
-            for item in create_submission_insights(siemplify, vmray, submissions):
-                output_message += " WARNING: Failed to create the case insight for %s." % item
+        submissions = [self._submit_one(path, name) for path, name in sample_files]
 
-    if failed:
-        output_message += " Failed: " + "; ".join(
-            "%s (%s)" % (item["source"], item.get("error", "unknown error")) for item in failed
-        )
+        succeeded = [item for item in submissions if not item.get("failed")]
+        failed = [item for item in submissions if item.get("failed")]
 
-    return result_value, status, output_message
+        if succeeded:
+            result_value: bool | str = json.dumps({
+                "is_finished": False,
+                "submissions": submissions,
+                "started_at": time.time(),
+                "analysis_timeout": VMRayConfig.ANALYSIS_TIMEOUT,
+            })
+            output_message = f"{len(succeeded)}/{len(submissions)} file(s) submitted successfully."
+            status = ExecutionState.IN_PROGRESS
+        else:
+            result_value = False
+            output_message = f"File submission failed for all {len(submissions)} file(s)."
+            status = ExecutionState.FAILED
+            if self.create_insight:
+                output_message += self._insight_warnings(submissions)
 
+        if failed:
+            output_message += _failed_suffix(failed)
 
-def query_operation_status(siemplify, vmray, result_data, create_insight=True):
-    """
-    Query result of every submission tracked in result_data
-    :param siemplify: instance of SiemplifyAction to interact Siemplify REST API
-    :param vmray: instance of VMRayApiManager to interact VMRay REST API
-    :param result_data: dict object which store submissions status and result (from the iteration before)
-    :return result_value: dict or boolean object which store submission status and result
-    :return status: SiemplifyAction status to define current status of action
-    :return output_message: human-readable message to define action result
-    """
+        return result_value, status, output_message
 
-    siemplify.LOGGER.info("query_operation_status function is invoked")
+    # --------------------------------------------------------------- poll phase
 
-    submissions = result_data["submissions"]
-    still_running = False
+    def _check_submission(self, submission: SingleJson, poll_deadline: float | None) -> bool:
+        """Refresh one tracked submission from VMRay.
 
-    # Blobs written before the deadline was introduced carry no start time: no deadline then.
-    started_at = result_data.get("started_at")
-    analysis_timeout = result_data.get("analysis_timeout")
-    poll_deadline = (
-        started_at + analysis_timeout + POLL_TIMEOUT_BUFFER_SECONDS
-        if started_at is not None and analysis_timeout is not None
-        else None
-    )
-
-    for submission in submissions:
-        if submission.get("failed") or submission.get("is_finished"):
-            continue
-
+        Returns:
+            True when the submission is still running.
+        """
         submission_id = submission["submission_id"]
+        logger = self.soar_action.LOGGER
 
         try:
-            status, result = vmray.is_submission_finished(submission_id)
+            status, result = self.api_client.is_submission_finished(submission_id)
 
             if status is None:
-                siemplify.LOGGER.error("Status check failed for submission %s." % submission_id)
-                submission["failed"] = True
-                submission["error"] = "Status check failed for submission %s." % submission_id
+                logger.error(f"Status check failed for submission {submission_id}.")
+                _mark_failed(submission, f"Status check failed for submission {submission_id}.")
             elif status:
-                siemplify.LOGGER.info("Submission %s finished." % submission_id)
-                submission["is_finished"] = True
-                submission["verdict"] = result["submission_verdict"]
-                # Extra fields (additive) used by the Case Wall insight and available to later playbook steps.
-                submission["severity"] = result.get("submission_severity")
-                submission["score"] = result.get("submission_score")
-                submission["webif_url"] = result.get("submission_webif_url")
-                submission["sample_sha256"] = result.get("submission_sample_sha256")
+                logger.info(f"Submission {submission_id} finished.")
+                _record_finished(submission, result)
             elif poll_deadline is not None and time.time() > poll_deadline:
-                siemplify.LOGGER.error("Submission %s timed out." % submission_id)
-                submission["failed"] = True
-                submission["error"] = "timed out"
+                logger.error(f"Submission {submission_id} timed out.")
+                _mark_failed(submission, "timed out")
             else:
-                siemplify.LOGGER.info("Submission %s is running." % submission_id)
-                still_running = True
+                logger.info(f"Submission {submission_id} is running.")
+                return True
         except Exception as err:
-            siemplify.LOGGER.exception("Couldn't check the status of submission: %s" % submission_id)
-            submission["failed"] = True
-            submission["error"] = str(err)
+            logger.exception(f"Couldn't check the status of submission: {submission_id}")
+            _mark_failed(submission, str(err))
+        return False
 
-    result_data["is_finished"] = not still_running
+    def _query_operation_status(self, result_data: SingleJson) -> _Outcome:
+        """Query the result of every submission tracked in result_data and build the outcome."""
+        self.soar_action.LOGGER.info("query_operation_status function is invoked")
 
-    finished = [item for item in submissions if item.get("is_finished")]
-    failed = [item for item in submissions if item.get("failed")]
+        submissions = result_data["submissions"]
+        poll_deadline = _poll_deadline(result_data)
+        still_running = False
 
-    if still_running:
-        output_message = "%d/%d submission(s) finished." % (len(finished), len(submissions))
-        result_value = json.dumps(result_data)
-        status = EXECUTION_STATE_INPROGRESS
-        siemplify.result.add_result_json(result_value)
-    else:
+        for submission in submissions:
+            if submission.get("failed") or submission.get("is_finished"):
+                continue
+            if self._check_submission(submission, poll_deadline):
+                still_running = True
+
+        result_data["is_finished"] = not still_running
+
+        if still_running:
+            finished = [item for item in submissions if item.get("is_finished")]
+            result_value = json.dumps(result_data)
+            self.soar_action.result.add_result_json(result_value)
+            message = f"{len(finished)}/{len(submissions)} submission(s) finished."
+            return result_value, ExecutionState.IN_PROGRESS, message
+
+        message = self._finished_message(submissions)
+        self.soar_action.result.add_result_json(result_data)
+        return True, ExecutionState.COMPLETED, message
+
+    def _finished_message(self, submissions: list[SingleJson]) -> str:
+        """Build the output message once no submission is running any more (creating the insights)."""
+        finished = [item for item in submissions if item.get("is_finished")]
+        failed = [item for item in submissions if item.get("failed")]
         malicious = [item for item in finished if item.get("verdict") == "malicious"]
-        output_message = "%d/%d submission(s) finished (%d malicious, %d failed)." % (
-            len(finished),
-            len(submissions),
-            len(malicious),
-            len(failed),
+        message = (
+            f"{len(finished)}/{len(submissions)} submission(s) finished "
+            f"({len(malicious)} malicious, {len(failed)} failed)."
         )
         if failed:
-            output_message += " Failed: " + "; ".join(
-                "%s (%s)" % (item["source"], item.get("error", "unknown error")) for item in failed
-            )
-        if create_insight:
-            for item in create_submission_insights(siemplify, vmray, submissions):
-                output_message += " WARNING: Failed to create the case insight for %s." % item
-        result_value = True
-        status = EXECUTION_STATE_COMPLETED
-        siemplify.result.add_result_json(result_data)
-
-    return result_value, status, output_message
+            message += _failed_suffix(failed)
+        if self.create_insight:
+            message += self._insight_warnings(submissions)
+        return message
 
 
-@output_handler
-def main(is_first_run):
-    siemplify = SiemplifyAction()
-    siemplify.script_name = SUBMIT_SAMPLE_SCRIPT_NAME
-
-    siemplify.LOGGER.info("----------------- Main - Param Init -----------------")
-
-    # debug: current working directory of the action process, to help diagnose
-    # relative-path/FILE_PATH issues and where the server actually executes this script from
-    siemplify.LOGGER.info("Current working directory (os.getcwd()): %s" % os.getcwd())
-
-    # initializing integration parameters for Submit Sample Action
-    api_key = siemplify.extract_configuration_param(
-        provider_name=INTEGRATION_NAME, param_name="Api Key", input_type=str, is_mandatory=True, print_value=False
-    )
-    url = siemplify.extract_configuration_param(
-        provider_name=INTEGRATION_NAME, param_name="URL", input_type=str, is_mandatory=True, print_value=True
-    )
-    ssl_verify = siemplify.extract_configuration_param(
-        provider_name=INTEGRATION_NAME, param_name="Verify SSL", input_type=bool, is_mandatory=True, print_value=True
-    )
-
-    # initializing action specific parameters for Submit Sample Action
-    sample_file_path = siemplify.extract_action_param(
-        param_name="File Path", input_type=str, is_mandatory=False, print_value=True
-    )
-    file_names = siemplify.extract_action_param(
-        param_name="File Names", input_type=str, is_mandatory=False, print_value=True
-    )
-    archive_password = siemplify.extract_action_param(
-        param_name="Archive Password", input_type=str, is_mandatory=False, print_value=False
-    )
-    submission_comment = siemplify.extract_action_param(
-        param_name="Submission Comment", input_type=str, is_mandatory=False, print_value=True
-    )
-    tags = siemplify.extract_action_param(param_name="Tags", input_type=str, is_mandatory=False, print_value=True)
-    analysis_timeout = siemplify.extract_action_param(
-        param_name="Analysis Timeout", input_type=str, is_mandatory=False, print_value=True
-    )
-    analyzer_mode = siemplify.extract_action_param(
-        param_name="Analyzer Mode", input_type=str, is_mandatory=False, print_value=True
-    )
-
-    create_insight = siemplify.extract_action_param(
-        param_name="Create Insight", input_type=bool, default_value=True, is_mandatory=False, print_value=True
-    )
-
-    VMRayConfig.API_KEY = api_key
-    VMRayConfig.URL = url
-    VMRayConfig.SSL_VERIFY = ssl_verify
-
-    # check and initialize given parameters to config
-    if submission_comment is not None and len(submission_comment) > 0:
-        VMRayConfig.SUBMISSION_COMMENT = submission_comment
-
-    if tags is not None and len(csv_to_list(tags)) > 0:
-        VMRayConfig.SUBMISSION_TAGS = csv_to_list(tags)
-
-    try:
-        validated_timeout = validate_integer_param(analysis_timeout, "Analysis Timeout", allow_none=True, min_value=1)
-        if validated_timeout is not None:
-            VMRayConfig.ANALYSIS_TIMEOUT = validated_timeout
-
-        if analyzer_mode and analyzer_mode.strip():
-            if analyzer_mode.strip() not in SUPPORTED_ANALYZER_MODES:
-                raise InvalidAnalyzerModeException(
-                    "Invalid value for 'Analyzer Mode'. Supported values are: %s" % ", ".join(SUPPORTED_ANALYZER_MODES)
-                )
-            VMRayConfig.ANALYZER_MODE = analyzer_mode.strip()
-    except (InvalidIntegerException, InvalidAnalyzerModeException) as err:
-        siemplify.LOGGER.error(str(err))
-        siemplify.end(str(err), False, EXECUTION_STATE_FAILED)
-        return
-
-    siemplify.LOGGER.info("----------------- Main - Started -----------------")
-
-    # set default values to status variables
-    output_message = ""
-    result_value = False
-    status = EXECUTION_STATE_INPROGRESS
-
-    # Initializing VMRay API Instance
-    vmray = VMRay(siemplify.LOGGER, VMRayConfig)
-
-    try:
-        # Authenticating VMRay API
-        vmray.authenticate()
-
-        # Doing healtcheck for VMRay API endpoint
-        vmray.healthcheck()
-
-        if is_first_run:
-            # If it is the first run of the action, we need to resolve which file(s) to submit.
-            if sample_file_path:
-                # Manual File Path override - behaves like before, ignores case attachments.
-                sample_files = [(sample_file_path, os.path.basename(sample_file_path))]
-            else:
-                # No manual path given - pull the file(s) from the case attachments instead.
-                sample_files = get_case_sample_files(siemplify, [name.lower() for name in csv_to_list(file_names)])
-
-            if not sample_files:
-                output_message = "No matching attachments found on case %s." % siemplify.case_id
-                result_value = False
-                status = EXECUTION_STATE_FAILED
-            else:
-                result_value, status, output_message = start_operation(
-                    siemplify, vmray, sample_files, archive_password, create_insight
-                )
-
-        if status == EXECUTION_STATE_INPROGRESS:
-            # If the action has started and is still running, the sample(s) have already been sent
-
-            # so we need to retrieve result from the iteration before with using additional_data parameter
-            result_data = (
-                result_value
-                if result_value
-                else siemplify.extract_action_param(param_name="additional_data", default_value="{}")
-            )
-
-            # query status of submission(s)
-            result_value, status, output_message = query_operation_status(
-                siemplify, vmray, json.loads(result_data), create_insight
-            )
-
-    except Exception as err:
-        # we got an exception when doing API requests
-        siemplify.LOGGER.exception(err)
-
-        # set necessary variables with error codes and messages
-        output_message = "Error executing action %s. Reason: %s" % (SUBMIT_SAMPLE_SCRIPT_NAME, str(err))
-        result_value = False
-        status = EXECUTION_STATE_FAILED
-
-    siemplify.LOGGER.info("----------------- Main - Finished -----------------")
-
-    siemplify.LOGGER.info(
-        "\n  status: %s\n  result_value: %s\n  output_message: %s" % (status, result_value, output_message)
-    )
-    siemplify.end(output_message, result_value, status)
+def main(is_first_run: bool = True) -> None:
+    """Run the Submit Sample action."""
+    SubmitSample(is_first_run).run()
 
 
 if __name__ == "__main__":
-    is_first_run = len(sys.argv) < 3 or sys.argv[2].lower() == "true"
-    main(is_first_run)
+    main(len(sys.argv) < 3 or sys.argv[2].lower() == "true")

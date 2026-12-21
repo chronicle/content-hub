@@ -20,6 +20,7 @@ import csv
 import io
 import re
 import zipfile
+from typing import TYPE_CHECKING, Any
 
 # Import built-in libraries
 import hashid
@@ -31,11 +32,18 @@ from soar_sdk.SiemplifyDataModel import EntityTypes
 from .conf import HASH, TAG_ALLOWED_CHARS_PATTERN, TAG_MAX_LENGTH
 from .vmray_exceptions import InvalidIntegerException, InvalidTagException
 
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Sequence
+
+    from soar_sdk.SiemplifyAction import SiemplifyAction
+    from soar_sdk.SiemplifyDataModel import Entity
+    from TIPCommon.types import SingleJson
+
 # Image file extensions recognized when extracting individual screenshots out of
 # the archive VMRay returns for an analysis.
-IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".gif", ".bmp")
+IMAGE_EXTENSIONS: tuple[str, ...] = (".png", ".jpg", ".jpeg", ".gif", ".bmp")
 
-IMAGE_MIME_TYPES = {
+IMAGE_MIME_TYPES: dict[str, str] = {
     ".png": "image/png",
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
@@ -44,7 +52,7 @@ IMAGE_MIME_TYPES = {
 }
 
 
-def get_hash_type_by_length(hash_value):
+def get_hash_type_by_length(hash_value: str | None) -> str | None:
     """
     Determine the hash type (md5/sha1/sha256) from the length of the value.
     This is deterministic (unlike heuristic detection) and is what VMRay's
@@ -66,7 +74,7 @@ def get_hash_type_by_length(hash_value):
     return None
 
 
-def get_type_of_hash(hash_value):
+def get_type_of_hash(hash_value: str) -> str | None:
     """
     Get type of the given hash
     :param hash_value: hash value
@@ -91,7 +99,7 @@ def get_type_of_hash(hash_value):
     return None
 
 
-def csv_to_list(csv):
+def csv_to_list(csv: str | None) -> list[str]:
     """
     Convert comma separated string to a trimmed, non-empty list of strings
     :param csv: comma separated string value
@@ -103,7 +111,7 @@ def csv_to_list(csv):
     return [item.strip() for item in csv.split(",") if item.strip()]
 
 
-def binary_to_base64(data):
+def binary_to_base64(data: bytes) -> str:
     """
     Encode given binary with base64
     :param data: binary data
@@ -112,7 +120,7 @@ def binary_to_base64(data):
     return base64.b64encode(data).decode()
 
 
-def build_analysis_archive_download_url(base_url, download_url):
+def build_analysis_archive_download_url(base_url: str, download_url: str) -> str:
     """
     Concat base url and download url to build analysis arcive download link
     :param base_url: base url form VMRay API endpoint
@@ -125,20 +133,17 @@ def build_analysis_archive_download_url(base_url, download_url):
         return base_url + download_url
 
 
-def validate_integer_param(value, param_name, allow_none=False, min_value=None):
+def validate_integer_param(value: str | int | None, param_name: str, min_value: int | None = None) -> int:
     """
     Validate that the given value can be converted to an integer.
     :param value: raw parameter value (str/int/None)
     :param param_name: name of the parameter, used for error messages
-    :param allow_none: if True, None/empty values are allowed and return None
     :param min_value: if given, the smallest value accepted (inclusive)
-    :raise InvalidIntegerException: when the value cannot be parsed as an integer,
+    :raise InvalidIntegerException: when the value is empty, cannot be parsed as an integer,
         or is below min_value
-    :return: int or None (if allow_none and value is empty)
+    :return: the integer value
     """
     if value is None or (isinstance(value, str) and len(value.strip()) == 0):
-        if allow_none:
-            return None
         raise InvalidIntegerException("Please enter a valid integer value for '%s'." % param_name)
 
     try:
@@ -152,7 +157,23 @@ def validate_integer_param(value, param_name, allow_none=False, min_value=None):
     return int_value
 
 
-def validate_tag(tag_name):
+def validate_optional_integer_param(
+    value: str | int | None, param_name: str, min_value: int | None = None
+) -> int | None:
+    """
+    Like :func:`validate_integer_param`, but an empty value (None or blank string) is allowed.
+    :param value: raw parameter value (str/int/None)
+    :param param_name: name of the parameter, used for error messages
+    :param min_value: if given, the smallest value accepted (inclusive) when a value is present
+    :raise InvalidIntegerException: when a value is present but is not an integer or is below min_value
+    :return: the integer value, or None when the value is empty
+    """
+    if value is None or (isinstance(value, str) and len(value.strip()) == 0):
+        return None
+    return validate_integer_param(value, param_name, min_value)
+
+
+def validate_tag(tag_name: str) -> None:
     """
     Validate a single VMRay tag against VMRay's tag constraints:
     max length of 255 characters, and only alphanumeric characters and the
@@ -174,7 +195,7 @@ def validate_tag(tag_name):
         )
 
 
-def get_entities_by_type(siemplify, entity_type):
+def get_entities_by_type(siemplify: SiemplifyAction, entity_type: str) -> list[Entity]:
     """
     Get entities of the given type from the current scope (target_entities).
     :param siemplify: SiemplifyAction instance
@@ -184,7 +205,7 @@ def get_entities_by_type(siemplify, entity_type):
     return [entity for entity in siemplify.target_entities if entity.entity_type == entity_type]
 
 
-def get_filehash_entities(siemplify):
+def get_filehash_entities(siemplify: SiemplifyAction) -> list[Entity]:
     """
     Get FILEHASH entities from the current scope.
     :param siemplify: SiemplifyAction instance
@@ -193,7 +214,7 @@ def get_filehash_entities(siemplify):
     return get_entities_by_type(siemplify, EntityTypes.FILEHASH)
 
 
-def get_url_entities(siemplify):
+def get_url_entities(siemplify: SiemplifyAction) -> list[Entity]:
     """
     Get URL (DestinationURL) entities from the current scope.
     :param siemplify: SiemplifyAction instance
@@ -202,14 +223,14 @@ def get_url_entities(siemplify):
     return get_entities_by_type(siemplify, EntityTypes.URL)
 
 
-def dedupe_preserve_order(values):
+def dedupe_preserve_order(values: Iterable[object]) -> list[object]:
     """
     Remove duplicate values (and falsy/empty ones) while keeping first-seen order.
     :param values: iterable of values (order matters)
     :return: list of unique, non-empty values in first-seen order
     """
-    seen = set()
-    result = []
+    seen: set[Any] = set()
+    result: list[Any] = []
     for value in values:
         if not value or value in seen:
             continue
@@ -218,7 +239,7 @@ def dedupe_preserve_order(values):
     return result
 
 
-def get_image_mime_type(filename):
+def get_image_mime_type(filename: str | None) -> str:
     """
     Guess the MIME type of an image file from its extension, for building a
     "data:<mime>;base64,<data>" URI.
@@ -232,7 +253,7 @@ def get_image_mime_type(filename):
     return "application/octet-stream"
 
 
-def extract_zip_images(zip_bytes):
+def extract_zip_images(zip_bytes: bytes) -> list[tuple[str, bytes]]:
     """
     Extract individual image entries out of a zip archive (e.g. the screenshots
     archive VMRay returns for an analysis), skipping directories and non-image
@@ -241,7 +262,7 @@ def extract_zip_images(zip_bytes):
     :return: list of (filename, image_bytes) tuples, in archive order
     :raise zipfile.BadZipFile: when zip_bytes is not a valid zip archive
     """
-    images = []
+    images: list[tuple[str, bytes]] = []
     with zipfile.ZipFile(io.BytesIO(zip_bytes)) as archive:
         for info in archive.infolist():
             if info.is_dir():
@@ -253,7 +274,7 @@ def extract_zip_images(zip_bytes):
     return images
 
 
-def build_csv_content(rows, fieldnames):
+def build_csv_content(rows: Iterable[SingleJson], fieldnames: Sequence[str]) -> str:
     """
     Build CSV text content out of a list of dict rows.
     :param rows: list of dicts
@@ -268,7 +289,7 @@ def build_csv_content(rows, fieldnames):
     return buffer.getvalue()
 
 
-def build_txt_content(values):
+def build_txt_content(values: Sequence[object]) -> str:
     """
     Build plain-text content out of a flat list of values, one per line.
     :param values: list of str values

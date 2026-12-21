@@ -11,79 +11,68 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-# Import Siemplify libraries
 from __future__ import annotations
 
-from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
-from soar_sdk.SiemplifyAction import SiemplifyAction
-from soar_sdk.SiemplifyUtils import output_handler
+from typing import TYPE_CHECKING
+
+from TIPCommon.base.action import Action, ExecutionState
 
 # Import conntector related libraries
 from ..core.conf import INTEGRATION_NAME, PING_SCRIPT_NAME, VMRayConfig
 from ..core.vmray_api_manager import VMRay
 
+if TYPE_CHECKING:
+    from TIPCommon.types import Entity
 
-@output_handler
-def main():
-    siemplify = SiemplifyAction()
-    siemplify.script_name = PING_SCRIPT_NAME
 
-    siemplify.LOGGER.info("----------------- Main - Param Init -----------------")
+class Ping(Action):
+    """Check that the configured VMRay server is reachable and accepts the API key."""
 
-    # Initializing integration parameters for Ping Action
-    api_key = siemplify.extract_configuration_param(
-        provider_name=INTEGRATION_NAME, param_name="Api Key", input_type=str, is_mandatory=True, print_value=False
-    )
-    url = siemplify.extract_configuration_param(
-        provider_name=INTEGRATION_NAME, param_name="URL", input_type=str, is_mandatory=True, print_value=True
-    )
-    ssl_verify = siemplify.extract_configuration_param(
-        provider_name=INTEGRATION_NAME, param_name="Verify SSL", input_type=bool, is_mandatory=True, print_value=True
-    )
+    def __init__(self) -> None:
+        super().__init__(PING_SCRIPT_NAME)
 
-    VMRayConfig.API_KEY = api_key
-    VMRayConfig.URL = url
-    VMRayConfig.SSL_VERIFY = ssl_verify
+    def _extract_action_parameters(self) -> None:
+        """Read the integration parameters into the shared VMRay configuration."""
+        soar = self.soar_action
+        VMRayConfig.API_KEY = soar.extract_configuration_param(
+            provider_name=INTEGRATION_NAME, param_name="Api Key", input_type=str, is_mandatory=True, print_value=False
+        )
+        VMRayConfig.URL = soar.extract_configuration_param(
+            provider_name=INTEGRATION_NAME, param_name="URL", input_type=str, is_mandatory=True, print_value=True
+        )
+        VMRayConfig.SSL_VERIFY = soar.extract_configuration_param(
+            provider_name=INTEGRATION_NAME,
+            param_name="Verify SSL",
+            input_type=bool,
+            is_mandatory=True,
+            print_value=True,
+        )
 
-    siemplify.LOGGER.info("----------------- Main - Started -----------------")
+    def _init_api_clients(self) -> VMRay:
+        """Create the VMRay API manager."""
+        return VMRay(self.soar_action.LOGGER, VMRayConfig)
 
-    # Initializing VMRay API Instance
-    vmray = VMRay(siemplify.LOGGER, VMRayConfig)
+    def _perform_action(self, _current_entity: Entity | None) -> None:
+        """Authenticate and run the health check, reporting the outcome as the action result."""
+        try:
+            self.api_client.authenticate()
+            self.api_client.healthcheck()
+        except Exception as err:
+            self.logger.exception(err)
+            self.output_message = f"Failed to connect to the VMRay server! Error is {err}"
+            self.result_value = False
+            self.execution_state = ExecutionState.FAILED
+            return
 
-    try:
-        # Authenticating VMRay API
-        vmray.authenticate()
+        self.output_message = "Successfully connected to the VMRay server with the provided connection parameters!"
+        self.result_value = True
+        self.execution_state = ExecutionState.COMPLETED
+        self.logger.info(f"{PING_SCRIPT_NAME} action finished successfully.")
 
-        # Doing healtcheck for VMRay API endpoint
-        vmray.healthcheck()
 
-        # used to flag back to siemplify system, the action final status
-        status = EXECUTION_STATE_COMPLETED
-
-        # human readable message, showed in UI as the action result
-        output_message = "Successfully connected to the VMRay server with the provided connection parameters!"
-
-        # Set a simple result value, used for playbook if\else and placeholders.
-        result_value = True
-
-        siemplify.LOGGER.info("%s action finished successfully." % PING_SCRIPT_NAME)
-    except Exception as err:
-        # used to flag back to siemplify system, the action final status
-        status = EXECUTION_STATE_FAILED
-
-        # human readable message, showed in UI as the action result
-        output_message = "Failed to connect to the VMRay server! Error is %s" % (err)
-
-        # Set a simple result value, used for playbook if\else and placeholders.
-        result_value = False
-        siemplify.LOGGER.exception(err)
-
-    siemplify.LOGGER.info("----------------- Main - Finished -----------------")
-
-    siemplify.LOGGER.info(
-        "\n  status: %s\n  result_value: %s\n  output_message: %s" % (status, result_value, output_message)
-    )
-    siemplify.end(output_message, result_value, status)
+def main() -> None:
+    """Run the Ping action."""
+    Ping().run()
 
 
 if __name__ == "__main__":

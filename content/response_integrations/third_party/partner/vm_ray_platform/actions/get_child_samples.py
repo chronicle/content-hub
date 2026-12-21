@@ -11,81 +11,110 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-# Import built-in libraries
 from __future__ import annotations
 
 import json
+from typing import TYPE_CHECKING
 
-from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
-
-# Import Siemplify libraries
-from soar_sdk.SiemplifyAction import SiemplifyAction
 from soar_sdk.SiemplifyDataModel import InsightType
-from soar_sdk.SiemplifyUtils import output_handler
+from TIPCommon.base.action import Action, ExecutionState
 
 from ..core import insight_utils as insight
-
-# Import conntector related libraries
 from ..core.conf import GET_CHILD_SAMPLES_SCRIPT_NAME, INTEGRATION_NAME, VMRayConfig
 from ..core.vmray_api_manager import VMRay
 
-VERDICT_ORDER = ["malicious", "suspicious", "unknown", "clean"]
-MAX_INSIGHT_ROWS = 50
+if TYPE_CHECKING:
+    from TIPCommon.types import Entity, SingleJson
+
+VERDICT_ORDER: list[str] = ["malicious", "suspicious", "unknown", "clean"]
+MAX_INSIGHT_ROWS: int = 50
 
 
-def _verdict_rank(verdict):
+def _verdict_rank(verdict: str) -> int:
+    """Return the sort rank of a verdict, worst first; unrecognised verdicts rank last."""
     try:
         return VERDICT_ORDER.index(verdict)
     except ValueError:
         return len(VERDICT_ORDER)
 
 
-def prepare_child_samples_insight(child_samples, parent_sample_id):
-    """
-    Build the Case Wall insight for the files found inside a sample: verdict counts and a table
-    (file name with its SHA256, type, sample link, relation, verdict), worst verdict first.
-    A Depth column and the parent sample are added only when nested children were returned.
-    :param child_samples: list as returned by VMRay.get_child_samples()
-    :param parent_sample_id: id value of the sample the children belong to
-    :return: str HTML content
-    """
+def _verdict_of(child: SingleJson) -> str:
+    """Return the normalised verdict of a child sample."""
+    return str(child.get("verdict") or "unknown").lower()
+
+
+def _sort_children(child_samples: list[SingleJson]) -> list[SingleJson]:
+    """Order the children worst verdict first, keeping the original order within a verdict."""
     items = sorted(
         enumerate(child_samples),
-        key=lambda pair: (_verdict_rank(str(pair[1].get("verdict") or "unknown").lower()), pair[0]),
+        key=lambda pair: (_verdict_rank(_verdict_of(pair[1])), pair[0]),
     )
-    children = [child for _, child in items]
+    return [child for _, child in items]
 
-    counts = {}
+
+def _count_verdicts(children: list[SingleJson]) -> dict[str, int]:
+    """Count the children per verdict."""
+    counts: dict[str, int] = {}
     for child in children:
-        verdict = str(child.get("verdict") or "unknown").lower()
+        verdict = _verdict_of(child)
         counts[verdict] = counts.get(verdict, 0) + 1
+    return counts
 
+
+def _is_nested(children: list[SingleJson]) -> bool:
+    """Return True when any child sits deeper than the first level."""
+    return any(depth > 1 for depth in (child.get("depth") for child in children) if depth is not None)
+
+
+def _build_subtitle(children: list[SingleJson], nested: bool) -> str:
+    """Build the insight subtitle with the child count and, when known, the direct/nested split."""
     depths = [child.get("depth") for child in children if child.get("depth") is not None]
-    nested = any(depth > 1 for depth in depths)
     direct = sum(1 for depth in depths if depth == 1)
     subtitle = "%d child sample%s found" % (len(children), "" if len(children) == 1 else "s")
     if depths:
         subtitle += " (%d direct, %d nested)" % (direct, len(children) - direct) if nested else " (all direct children)"
+    return subtitle
 
+
+def _build_row(child: SingleJson, nested: bool) -> list[str]:
+    """Build one table row for a child sample."""
+    extra = [("SHA256", child.get("sha256"))]
+    if nested and child.get("parent_sample_id") is not None:
+        extra.append(("Parent", child.get("parent_sample_id")))
+    return (
+        [
+            "<strong>%s</strong>%s" % (insight.esc(child.get("filename") or "-"), insight.sub_lines(extra)),
+            insight.esc(child.get("type") or "-"),
+            insight.link(child.get("web_url"), child.get("sample_id")),
+            insight.esc(child.get("relation_type") or "-"),
+        ]
+        + ([insight.esc(child.get("depth") if child.get("depth") is not None else "-")] if nested else [])
+        + [insight.verdict_text(child.get("verdict"))]
+    )
+
+
+def prepare_child_samples_insight(child_samples: list[SingleJson], _parent_sample_id: str) -> str:
+    """Build the Case Wall insight for the files found inside a sample.
+
+    Shows verdict counts and a table (file name with its SHA256, type, sample link,
+    relation, verdict), worst verdict first. A Depth column and the parent sample are
+    added only when nested children were returned.
+
+    Args:
+        child_samples: The list returned by VMRay.get_child_samples().
+        _parent_sample_id: The id of the sample the children belong to.
+
+    Returns:
+        The HTML content of the insight.
+    """
+    children = _sort_children(child_samples)
+    nested = _is_nested(children)
     headers = ["File name", "Type", "Sample", "Relation"] + (["Depth"] if nested else []) + ["Verdict"]
-    rows = []
-    for child in children[:MAX_INSIGHT_ROWS]:
-        extra = [("SHA256", child.get("sha256"))]
-        if nested and child.get("parent_sample_id") is not None:
-            extra.append(("Parent", child.get("parent_sample_id")))
-        rows.append(
-            [
-                "<strong>%s</strong>%s" % (insight.esc(child.get("filename") or "-"), insight.sub_lines(extra)),
-                insight.esc(child.get("type") or "-"),
-                insight.link(child.get("web_url"), child.get("sample_id")),
-                insight.esc(child.get("relation_type") or "-"),
-            ]
-            + ([insight.esc(child.get("depth") if child.get("depth") is not None else "-")] if nested else [])
-            + [insight.verdict_text(child.get("verdict"))]
-        )
+    rows = [_build_row(child, nested) for child in children[:MAX_INSIGHT_ROWS]]
+    counts = _count_verdicts(children)
 
     parts = [
-        insight.title("VMRay Child Samples", subtitle),
+        insight.title("VMRay Child Samples", _build_subtitle(children, nested)),
         insight.tiles(
             [
                 (verdict.capitalize(), count)
@@ -100,123 +129,107 @@ def prepare_child_samples_insight(child_samples, parent_sample_id):
     return insight.card(*parts)
 
 
-def worst_verdict(child_samples):
-    """The most severe verdict among the children (drives the insight severity)."""
-    verdicts = [str(child.get("verdict") or "unknown").lower() for child in child_samples]
+def worst_verdict(child_samples: list[SingleJson]) -> str:
+    """Return the most severe verdict among the children (drives the insight severity)."""
+    verdicts = [_verdict_of(child) for child in child_samples]
     return min(verdicts, key=_verdict_rank) if verdicts else "unknown"
 
 
-@output_handler
-def main():
-    siemplify = SiemplifyAction()
-    siemplify.script_name = GET_CHILD_SAMPLES_SCRIPT_NAME
+class GetChildSamples(Action):
+    """Retrieve the child samples (files found inside a sample) from VMRay."""
 
-    siemplify.LOGGER.info("----------------- Main - Param Init -----------------")
+    def __init__(self) -> None:
+        super().__init__(GET_CHILD_SAMPLES_SCRIPT_NAME)
+        self.sample_id: str = ""
+        self.create_insight: bool = True
 
-    # Initializing integration parameters for Get Child Samples Action
-    api_key = siemplify.extract_configuration_param(
-        provider_name=INTEGRATION_NAME, param_name="Api Key", input_type=str, is_mandatory=True, print_value=False
-    )
-    url = siemplify.extract_configuration_param(
-        provider_name=INTEGRATION_NAME, param_name="URL", input_type=str, is_mandatory=True, print_value=True
-    )
-    ssl_verify = siemplify.extract_configuration_param(
-        provider_name=INTEGRATION_NAME, param_name="Verify SSL", input_type=bool, is_mandatory=True, print_value=True
-    )
+    def _extract_action_parameters(self) -> None:
+        """Read the integration and action parameters."""
+        soar = self.soar_action
+        api_key = soar.extract_configuration_param(
+            provider_name=INTEGRATION_NAME, param_name="Api Key", input_type=str, is_mandatory=True, print_value=False
+        )
+        url = soar.extract_configuration_param(
+            provider_name=INTEGRATION_NAME, param_name="URL", input_type=str, is_mandatory=True, print_value=True
+        )
+        ssl_verify = soar.extract_configuration_param(
+            provider_name=INTEGRATION_NAME,
+            param_name="Verify SSL",
+            input_type=bool,
+            is_mandatory=True,
+            print_value=True,
+        )
+        self.sample_id = soar.extract_action_param(
+            param_name="Sample ID", input_type=str, is_mandatory=True, print_value=True
+        )
+        self.create_insight = soar.extract_action_param(
+            param_name="Create Insight", input_type=bool, default_value=True, is_mandatory=False, print_value=True
+        )
+        VMRayConfig.API_KEY = api_key
+        VMRayConfig.URL = url
+        VMRayConfig.SSL_VERIFY = ssl_verify
 
-    # initializing action specific parameters for Get Child Samples Action
-    sample_id = siemplify.extract_action_param(
-        param_name="Sample ID", input_type=str, is_mandatory=True, print_value=True
-    )
+    def _init_api_clients(self) -> VMRay:
+        """Create the VMRay API manager."""
+        return VMRay(self.soar_action.LOGGER, VMRayConfig)
 
-    create_insight = siemplify.extract_action_param(
-        param_name="Create Insight", input_type=bool, default_value=True, is_mandatory=False, print_value=True
-    )
+    def _fail(self, message: str) -> None:
+        """Mark the action as failed with the given message."""
+        self.output_message = message
+        self.result_value = False
+        self.execution_state = ExecutionState.FAILED
 
-    VMRayConfig.API_KEY = api_key
-    VMRayConfig.URL = url
-    VMRayConfig.SSL_VERIFY = ssl_verify
+    def _create_insight(self, child_samples: list[SingleJson]) -> None:
+        """Create the case insight, appending a warning to the output message if that fails."""
+        try:
+            self.soar_action.create_case_insight(
+                triggered_by=INTEGRATION_NAME,
+                title="VMRay Child Samples for Sample %s" % self.sample_id,
+                content=prepare_child_samples_insight(child_samples, self.sample_id),
+                entity_identifier="",
+                severity=insight.insight_severity(worst_verdict(child_samples)),
+                insight_type=InsightType.General,
+            )
+        except Exception as err:
+            message = "Child samples insight creation failed. Error: %s" % err
+            self.logger.error(message)
+            self.output_message += " WARNING: %s" % message
 
-    siemplify.LOGGER.info("----------------- Main - Started -----------------")
+    def _report_children(self, child_samples: list[SingleJson]) -> None:
+        """Report the retrieved children as the action result."""
+        self.execution_state = ExecutionState.COMPLETED
+        self.output_message = "Child samples retrieved successfully for %s" % self.sample_id
+        self.result_value = True
+        self.soar_action.result.add_result_json(json.dumps({"child_samples": child_samples}))
+        if self.create_insight:
+            self._create_insight(child_samples)
+        self.logger.info("%s action finished successfully." % GET_CHILD_SAMPLES_SCRIPT_NAME)
 
-    # Initializing VMRay API Instance
-    vmray = VMRay(siemplify.LOGGER, VMRayConfig)
+    def _perform_action(self, _current_entity: Entity | None) -> None:
+        """Retrieve the child samples of the sample and report them."""
+        try:
+            self.api_client.authenticate()
+            self.api_client.healthcheck()
+            child_samples = self.api_client.get_child_samples(self.sample_id)
 
-    try:
-        # Authenticating VMRay API
-        vmray.authenticate()
+            if child_samples is None:
+                # the lookup itself failed (parent sample not found / API error), which is not the
+                # same thing as a sample that simply has no children
+                self._fail("Failed to retrieve child samples for %s from VMRay." % self.sample_id)
+                self.logger.info("%s action failed." % GET_CHILD_SAMPLES_SCRIPT_NAME)
+            elif child_samples:
+                self._report_children(child_samples)
+            else:
+                self._fail("No child sample for %s was found in VMRay database." % self.sample_id)
+                self.logger.info("%s action failed." % GET_CHILD_SAMPLES_SCRIPT_NAME)
+        except Exception as err:
+            self._fail("Error occurred when retrieving child samples for %s. Error: %s" % (self.sample_id, err))
+            self.logger.exception(err)
 
-        # Doing healtcheck for VMRay API endpoint
-        vmray.healthcheck()
 
-        # Retrieving child samples with given sample_id
-        child_samples = vmray.get_child_samples(sample_id)
-
-        # Checking child samples
-        if child_samples is None:
-            # the lookup itself failed (parent sample not found / API error), which is not the
-            # same thing as a sample that simply has no children
-            status = EXECUTION_STATE_FAILED
-            output_message = "Failed to retrieve child samples for %s from VMRay." % sample_id
-            result_value = False
-            siemplify.LOGGER.info("%s action failed." % GET_CHILD_SAMPLES_SCRIPT_NAME)
-        elif child_samples:
-            # used to flag back to siemplify system, the action final status
-            status = EXECUTION_STATE_COMPLETED
-
-            # human readable message, showed in UI as the action result
-            output_message = "Child samples retrieved successfully for %s" % sample_id
-
-            # Set a simple result value, used for playbook if\else and placeholders.
-            result_value = True
-
-            # Adding sample metadata to result json
-            siemplify.result.add_result_json(json.dumps({"child_samples": child_samples}))
-
-            if create_insight:
-                try:
-                    siemplify.create_case_insight(
-                        triggered_by=INTEGRATION_NAME,
-                        title="VMRay Child Samples for Sample %s" % sample_id,
-                        content=prepare_child_samples_insight(child_samples, sample_id),
-                        entity_identifier="",
-                        severity=insight.insight_severity(worst_verdict(child_samples)),
-                        insight_type=InsightType.General,
-                    )
-                except Exception as err:
-                    message = "Child samples insight creation failed. Error: %s" % err
-                    siemplify.LOGGER.error(message)
-                    output_message += " WARNING: %s" % message
-
-            siemplify.LOGGER.info("%s action finished successfully." % GET_CHILD_SAMPLES_SCRIPT_NAME)
-        else:
-            # used to flag back to siemplify system, the action final status
-            status = EXECUTION_STATE_FAILED
-
-            # human readable message, showed in UI as the action result
-            output_message = "No child sample for %s was found in VMRay database." % sample_id
-
-            # Set a simple result value, used for playbook if\else and placeholders.
-            result_value = False
-
-            siemplify.LOGGER.info("%s action failed." % GET_CHILD_SAMPLES_SCRIPT_NAME)
-    except Exception as err:
-        # used to flag back to siemplify system, the action final status
-        status = EXECUTION_STATE_FAILED
-
-        # human readable message, showed in UI as the action result
-        output_message = "Error occurred when retrieving child samples for %s. Error: %s" % (sample_id, err)
-
-        # Set a simple result value, used for playbook if\else and placeholders.
-        result_value = False
-        siemplify.LOGGER.exception(err)
-
-    siemplify.LOGGER.info("----------------- Main - Finished -----------------")
-
-    siemplify.LOGGER.info(
-        "\n  status: %s\n  result_value: %s\n  output_message: %s" % (status, result_value, output_message)
-    )
-    siemplify.end(output_message, result_value, status)
+def main() -> None:
+    """Run the Get Child Samples action."""
+    GetChildSamples().run()
 
 
 if __name__ == "__main__":

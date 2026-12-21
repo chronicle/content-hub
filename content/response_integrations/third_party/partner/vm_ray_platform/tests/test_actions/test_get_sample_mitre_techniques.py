@@ -20,7 +20,7 @@ import pytest
 from integration_testing.set_meta import set_metadata
 from TIPCommon.base.action import ExecutionState
 
-from ...actions import get_sample_mitre_attack_techniques
+from ...actions import get_sample_mitre_techniques
 from ..common import CONFIG_PATH
 
 if TYPE_CHECKING:
@@ -57,10 +57,13 @@ TECHNIQUE_WITHOUT_VTI = {
 def insights(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
     """Record the case insights the action creates instead of calling the SOAR API."""
     calls: list[dict] = []
-    monkeypatch.setattr(
-        "soar_sdk.SiemplifyAction.SiemplifyAction.create_case_insight",
-        lambda self, **kwargs: calls.append(kwargs) or True,
-    )
+    # The SDK ships each module twice (``soar_sdk.X`` and the flat ``X``); the TIPCommon Action base class builds
+    # its SiemplifyAction from the flat one, so both copies are patched.
+    for module_prefix in ("soar_sdk.", ""):
+        monkeypatch.setattr(
+            f"{module_prefix}SiemplifyAction.SiemplifyAction.create_case_insight",
+            lambda self, **kwargs: calls.append(kwargs) or True,
+        )
     return calls
 
 
@@ -82,7 +85,7 @@ class TestGetSampleMitreAttackTechniques:
         vmray.add_ok("GET", "/rest/system_info", {})
         vmray.add_ok("GET", MITRE_PATH, {"mitre_attack_techniques": [TECHNIQUE, TECHNIQUE_WITHOUT_VTI]})
 
-        get_sample_mitre_attack_techniques.main()
+        get_sample_mitre_techniques.main()
 
         assert script_session.request_history[-1].request.url.path == MITRE_PATH
         assert action_output.results.execution_state == ExecutionState.COMPLETED
@@ -118,7 +121,7 @@ class TestGetSampleMitreAttackTechniques:
         vmray.add_ok("GET", "/rest/system_info", {})
         vmray.add_ok("GET", MITRE_PATH, {"mitre_attack_techniques": [TECHNIQUE]})
 
-        get_sample_mitre_attack_techniques.main()
+        get_sample_mitre_techniques.main()
 
         assert action_output.results.execution_state == ExecutionState.COMPLETED
         assert len(insights) == 1
@@ -140,7 +143,7 @@ class TestGetSampleMitreAttackTechniques:
         vmray.add_ok("GET", "/rest/system_info", {})
         vmray.add_ok("GET", MITRE_PATH, {"mitre_attack_techniques": [TECHNIQUE]})
 
-        get_sample_mitre_attack_techniques.main()
+        get_sample_mitre_techniques.main()
 
         assert action_output.results.execution_state == ExecutionState.COMPLETED
         assert insights == []
@@ -159,7 +162,7 @@ class TestGetSampleMitreAttackTechniques:
         vmray.add_ok("GET", "/rest/system_info", {})
         vmray.add_ok("GET", MITRE_PATH, {"mitre_attack_techniques": [TECHNIQUE_WITHOUT_VTI]})
 
-        get_sample_mitre_attack_techniques.main()
+        get_sample_mitre_techniques.main()
 
         assert action_output.results.execution_state == ExecutionState.COMPLETED
         assert action_output.results.result_value is True
@@ -178,7 +181,7 @@ class TestGetSampleMitreAttackTechniques:
         vmray.add_ok("GET", "/rest/system_info", {})
         vmray.add_ok("GET", MITRE_PATH, {"mitre_attack_techniques": []})
 
-        get_sample_mitre_attack_techniques.main()
+        get_sample_mitre_techniques.main()
 
         assert action_output.results.execution_state == ExecutionState.COMPLETED
         assert action_output.results.result_value is True
@@ -197,7 +200,7 @@ class TestGetSampleMitreAttackTechniques:
         vmray.add_ok("GET", "/rest/system_info", {})
         vmray.add_error("GET", MITRE_PATH, status_code=404, message="Sample not found")
 
-        get_sample_mitre_attack_techniques.main()
+        get_sample_mitre_techniques.main()
 
         assert action_output.results.execution_state == ExecutionState.FAILED
         assert action_output.results.result_value is False
@@ -216,7 +219,7 @@ class TestGetSampleMitreAttackTechniques:
         vmray.add_ok("GET", "/rest/system_info", {})
         vmray.add_ok("GET", MITRE_PATH, {})
 
-        get_sample_mitre_attack_techniques.main()
+        get_sample_mitre_techniques.main()
 
         assert action_output.results.execution_state == ExecutionState.FAILED
         assert action_output.results.result_value is False
@@ -237,7 +240,7 @@ class TestGetSampleMitreAttackTechniques:
         """A failing healthcheck fails the action before the techniques call."""
         vmray.add_error("GET", "/rest/system_info", status_code=401, message="Invalid API key")
 
-        get_sample_mitre_attack_techniques.main()
+        get_sample_mitre_techniques.main()
 
         assert all(r.request.url.path != MITRE_PATH for r in script_session.request_history)
         assert action_output.results.execution_state == ExecutionState.FAILED

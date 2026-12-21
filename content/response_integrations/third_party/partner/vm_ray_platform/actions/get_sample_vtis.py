@@ -11,17 +11,13 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-# Import built-in libraries
 from __future__ import annotations
 
 import json
+from typing import TYPE_CHECKING
 
-from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
-
-# Import Siemplify libraries
-from soar_sdk.SiemplifyAction import SiemplifyAction
 from soar_sdk.SiemplifyDataModel import InsightType
-from soar_sdk.SiemplifyUtils import output_handler
+from TIPCommon.base.action import Action, ExecutionState
 
 from ..core import insight_utils as insight
 
@@ -29,18 +25,45 @@ from ..core import insight_utils as insight
 from ..core.conf import GET_SAMPLE_VTI_SCRIPT_NAME, INTEGRATION_NAME, VMRayConfig
 from ..core.vmray_api_manager import VMRay
 
+if TYPE_CHECKING:
+    from TIPCommon.types import Entity, SingleJson
 
-def prepare_vtis_for_insight(response_dict, sample_id, sample_webif_url=None):
+
+def prepare_vtis_for_insight(
+    response_dict: SingleJson | None, sample_id: str, sample_webif_url: str | None = None
+) -> str:
+    """Build the Case Wall insight for the sample's VMRay Threat Identifiers.
+
+    The insight is a table sorted by score descending with score, category,
+    operation and classification.
+
+    Args:
+        response_dict: Dict as returned by VMRay.parse_sample_vtis() ({category: [vti, ...]}).
+        sample_id: Id value of the sample.
+        sample_webif_url: Optional direct link to the sample in VMRay.
+
+    Returns:
+        HTML content of the insight.
     """
-    Build the Case Wall insight for the sample's VMRay Threat Identifiers: a table sorted by
-    score descending with score, category, operation and classification.
-    :param response_dict: dict as returned by VMRay.parse_sample_vtis() ({category: [vti, ...]})
-    :param sample_id: id value of the sample
-    :param sample_webif_url: optional direct link to the sample in VMRay
-    :return: str HTML content
-    """
-    rows = []
-    index = 0
+    rows = _flatten_vtis(response_dict)
+    if not rows:
+        return insight.card(insight.empty_state("No VMRay threat identifiers available."))
+
+    rows.sort(key=lambda row: (-row["score"], row["_i"]))
+    return insight.card(
+        insight.title(
+            "VMRay Threat Identifiers", "%d %s" % (len(rows), "indicator" if len(rows) == 1 else "indicators")
+        ),
+        insight.data_table(
+            ["Score", "Category", "Operation", "Classification"], _vti_table_rows(rows), nowrap_cols=(0, 1)
+        ),
+        insight.more_info(sample_webif_url, f"View Sample {sample_id} in VMRay"),
+    )
+
+
+def _flatten_vtis(response_dict: SingleJson | None) -> list[SingleJson]:
+    """Flatten {category: [vti, ...]} into one row per VTI, remembering the original order in `_i`."""
+    rows: list[SingleJson] = []
     for category, vtis in (response_dict or {}).items():
         for vti in vtis or []:
             rows.append({
@@ -48,166 +71,139 @@ def prepare_vtis_for_insight(response_dict, sample_id, sample_webif_url=None):
                 "operation": vti.get("operation", ""),
                 "score": vti.get("score", 0) or 0,
                 "classifications": vti.get("classifications") or [],
-                "_i": index,
+                "_i": len(rows),
             })
-            index += 1
+    return rows
 
-    if not rows:
-        return insight.card(insight.empty_state("No VMRay threat identifiers available."))
 
-    rows.sort(key=lambda row: (-row["score"], row["_i"]))
-
-    table_rows = []
+def _vti_table_rows(rows: list[SingleJson]) -> list[list[str]]:
+    """Render the HTML cells of each VTI row; scores are clamped to 0-5."""
+    table_rows: list[list[str]] = []
     for row in rows:
         try:
             score = max(0, min(5, int(row["score"])))
         except (TypeError, ValueError):
             score = 0
         table_rows.append([
-            insight.badge("%d/5" % score, insight.score_color(score, 5), min_width=38),
-            "<strong>%s</strong>" % insight.esc(row["category"]),
+            insight.badge(f"{score}/5", insight.score_color(score, 5), min_width=38),
+            f"<strong>{insight.esc(row['category'])}</strong>",
             insight.esc(row["operation"]),
             insight.inline_chips(row["classifications"]),
         ])
-
-    return insight.card(
-        insight.title(
-            "VMRay Threat Identifiers", "%d %s" % (len(rows), "indicator" if len(rows) == 1 else "indicators")
-        ),
-        insight.data_table(["Score", "Category", "Operation", "Classification"], table_rows, nowrap_cols=(0, 1)),
-        insight.more_info(sample_webif_url, "View Sample %s in VMRay" % sample_id),
-    )
+    return table_rows
 
 
-@output_handler
-def main():
-    siemplify = SiemplifyAction()
-    siemplify.script_name = GET_SAMPLE_VTI_SCRIPT_NAME
+class GetSampleVtis(Action):
+    """Retrieve the VMRay Threat Identifiers of a sample."""
 
-    siemplify.LOGGER.info("----------------- Main - Param Init -----------------")
+    def __init__(self) -> None:
+        super().__init__(GET_SAMPLE_VTI_SCRIPT_NAME)
+        self.sample_id: str = ""
+        self.create_insight: bool | None = None
 
-    # Initializing integration parameters for Get Sample VTI Action
-    api_key = siemplify.extract_configuration_param(
-        provider_name=INTEGRATION_NAME, param_name="Api Key", input_type=str, is_mandatory=True, print_value=False
-    )
-    url = siemplify.extract_configuration_param(
-        provider_name=INTEGRATION_NAME, param_name="URL", input_type=str, is_mandatory=True, print_value=True
-    )
-    ssl_verify = siemplify.extract_configuration_param(
-        provider_name=INTEGRATION_NAME, param_name="Verify SSL", input_type=bool, is_mandatory=True, print_value=True
-    )
+    def _extract_action_parameters(self) -> None:
+        """Read the integration and action parameters."""
+        soar = self.soar_action
+        api_key = soar.extract_configuration_param(
+            provider_name=INTEGRATION_NAME, param_name="Api Key", input_type=str, is_mandatory=True, print_value=False
+        )
+        url = soar.extract_configuration_param(
+            provider_name=INTEGRATION_NAME, param_name="URL", input_type=str, is_mandatory=True, print_value=True
+        )
+        ssl_verify = soar.extract_configuration_param(
+            provider_name=INTEGRATION_NAME,
+            param_name="Verify SSL",
+            input_type=bool,
+            is_mandatory=True,
+            print_value=True,
+        )
+        self.sample_id = soar.extract_action_param(
+            param_name="Sample ID", input_type=str, is_mandatory=True, print_value=True
+        )
+        min_vti_score = soar.extract_action_param(
+            param_name="Min VTI Score", input_type=str, is_mandatory=False, print_value=True
+        )
+        self.create_insight = soar.extract_action_param(
+            param_name="Create Insight", input_type=bool, is_mandatory=False, print_value=True
+        )
+        VMRayConfig.API_KEY = api_key
+        VMRayConfig.URL = url
+        VMRayConfig.SSL_VERIFY = ssl_verify
 
-    # initializing action specific parameters for Get Sample VTI Action
-    sample_id = siemplify.extract_action_param(
-        param_name="Sample ID", input_type=str, is_mandatory=True, print_value=True
-    )
-    min_vti_score = siemplify.extract_action_param(
-        param_name="Min VTI Score", input_type=str, is_mandatory=False, print_value=True
-    )
-    create_insight = siemplify.extract_action_param(
-        param_name="Create Insight", input_type=bool, is_mandatory=False, print_value=True
-    )
+        # check and initialize given parameters to config
+        if min_vti_score is not None and min_vti_score.isnumeric():
+            VMRayConfig.MIN_VTI_SCORE = int(min_vti_score)
 
-    VMRayConfig.API_KEY = api_key
-    VMRayConfig.URL = url
-    VMRayConfig.SSL_VERIFY = ssl_verify
+    def _init_api_clients(self) -> VMRay:
+        """Create the VMRay API manager."""
+        return VMRay(self.soar_action.LOGGER, VMRayConfig)
 
-    # check and initialize given parameters to config
-    if min_vti_score is not None and min_vti_score.isnumeric():
-        VMRayConfig.MIN_VTI_SCORE = int(min_vti_score)
+    def _perform_action(self, _current_entity: Entity | None) -> None:
+        """Retrieve the sample VTIs, reporting the outcome as the action result."""
+        try:
+            self.api_client.authenticate()
+            self.api_client.healthcheck()
+            sample_vtis = self.api_client.get_sample_vtis(self.sample_id)
+            if sample_vtis is None:
+                self.output_message = f"No VTI for {self.sample_id} was found in VMRay database."
+                self.result_value = False
+                self.execution_state = ExecutionState.FAILED
+                self.logger.info(f"{GET_SAMPLE_VTI_SCRIPT_NAME} action failed.")
+                return
+            self._publish_vtis(sample_vtis)
+        except Exception as err:
+            self.output_message = f"No VTI for {self.sample_id} was found in VMRay database. Error: {err}"
+            self.result_value = False
+            self.execution_state = ExecutionState.FAILED
+            self.logger.exception(err)
 
-    siemplify.LOGGER.info("----------------- Main - Started -----------------")
+    def _publish_vtis(self, sample_vtis: SingleJson) -> None:
+        """Parse the VTIs, add them to the result JSON and optionally create an insight."""
+        parsed_vtis = self.api_client.parse_sample_vtis(sample_vtis)
+        self.execution_state = ExecutionState.COMPLETED
+        self.output_message = f"Sample VTIs retrieved successfully for {self.sample_id}"
+        self.result_value = True
 
-    # Initializing VMRay API Instance
-    vmray = VMRay(siemplify.LOGGER, VMRayConfig)
+        # Adding sample metadata to result json
+        self.soar_action.result.add_result_json(json.dumps({"sample_vtis": parsed_vtis}))
 
-    try:
-        # Authenticating VMRay API
-        vmray.authenticate()
+        if self.create_insight:
+            self._create_vti_insight(parsed_vtis)
 
-        # Doing healtcheck for VMRay API endpoint
-        vmray.healthcheck()
+        self.logger.info(f"{GET_SAMPLE_VTI_SCRIPT_NAME} action finished successfully.")
 
-        # Retrieving sample VTIs with given sample_id
-        sample_vtis = vmray.get_sample_vtis(sample_id)
+    def _create_vti_insight(self, parsed_vtis: SingleJson) -> None:
+        """Create the VTI case insight; a failure is appended to the output message as a warning."""
+        self.logger.info("Creating case insight for found VTI's.")
+        sample_webif_url = self._fetch_webif_url()
+        try:
+            message = prepare_vtis_for_insight(parsed_vtis, self.sample_id, sample_webif_url)
+            self.soar_action.create_case_insight(
+                triggered_by=INTEGRATION_NAME,
+                title=f"VMRay Threat Identifiers for Sample {self.sample_id}",
+                content=message,
+                entity_identifier="",
+                severity=1,
+                insight_type=InsightType.General,
+            )
+        except Exception as err:
+            message = f"Insight creation failed. Error: {err}"
+            self.logger.error(message)
+            self.output_message += f" WARNING: {message}"
 
-        # Checking and parsing sample vtis
-        if sample_vtis is not None:
-            # Parsing sample VTI values
-            parsed_vtis = vmray.parse_sample_vtis(sample_vtis)
+    def _fetch_webif_url(self) -> str | None:
+        """Best-effort lookup of the sample's VMRay link; failing to find it must not fail the action."""
+        try:
+            sample_data = self.api_client.parse_sample_data(self.api_client.get_sample(self.sample_id, sample_id=True))
+            return sample_data.get("sample_webif_url")
+        except Exception as err:
+            self.logger.error(f"Couldn't resolve sample webif URL for {self.sample_id}. Error: {err}")
+            return None
 
-            # used to flag back to siemplify system, the action final status
-            status = EXECUTION_STATE_COMPLETED
 
-            # human readable message, showed in UI as the action result
-            output_message = f"Sample VTIs retrieved successfully for {sample_id}"
-
-            # Set a simple result value, used for playbook if\else and placeholders.
-            result_value = True
-
-            # Adding sample metadata to result json
-            siemplify.result.add_result_json(json.dumps({"sample_vtis": parsed_vtis}))
-
-            if create_insight:
-                siemplify.LOGGER.info("Creating case insight for found VTI's.")
-
-                title = f"VMRay Threat Identifiers for Sample {sample_id}"
-
-                # Best-effort: resolve the sample's webif link so the insight can
-                # point back at the relevant sample/analyses in VMRay. Not having
-                # it shouldn't fail the whole action.
-                sample_webif_url = None
-                try:
-                    sample_data = vmray.parse_sample_data(vmray.get_sample(sample_id, sample_id=True))
-                    sample_webif_url = sample_data.get("sample_webif_url")
-                except Exception as err:
-                    siemplify.LOGGER.error("Couldn't resolve sample webif URL for %s. Error: %s" % (sample_id, err))
-
-                try:
-                    message = prepare_vtis_for_insight(parsed_vtis, sample_id, sample_webif_url)
-
-                    siemplify.create_case_insight(
-                        triggered_by=INTEGRATION_NAME,
-                        title=title,
-                        content=message,
-                        entity_identifier="",
-                        severity=1,
-                        insight_type=InsightType.General,
-                    )
-                except Exception as err:
-                    message = "Insight creation failed. Error: %s" % err
-                    siemplify.LOGGER.error(message)
-                    output_message += " WARNING: %s" % message
-
-            siemplify.LOGGER.info("%s action finished successfully." % GET_SAMPLE_VTI_SCRIPT_NAME)
-        else:
-            # used to flag back to siemplify system, the action final status
-            status = EXECUTION_STATE_FAILED
-
-            # human readable message, showed in UI as the action result
-            output_message = f"No VTI for {sample_id} was found in VMRay database."
-
-            # Set a simple result value, used for playbook if\else and placeholders.
-            result_value = False
-
-            siemplify.LOGGER.info("%s action failed." % GET_SAMPLE_VTI_SCRIPT_NAME)
-    except Exception as err:
-        # used to flag back to siemplify system, the action final status
-        status = EXECUTION_STATE_FAILED
-
-        # human readable message, showed in UI as the action result
-        output_message = "No VTI for %s was found in VMRay database. Error: %s" % (sample_id, err)
-
-        # Set a simple result value, used for playbook if\else and placeholders.
-        result_value = False
-        siemplify.LOGGER.exception(err)
-
-    siemplify.LOGGER.info("----------------- Main - Finished -----------------")
-
-    siemplify.LOGGER.info(
-        "\n  status: %s\n  result_value: %s\n  output_message: %s" % (status, result_value, output_message)
-    )
-    siemplify.end(output_message, result_value, status)
+def main() -> None:
+    """Run the Get Sample VTIs action."""
+    GetSampleVtis().run()
 
 
 if __name__ == "__main__":

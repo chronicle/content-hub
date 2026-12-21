@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 from integration_testing.set_meta import set_metadata
 from TIPCommon.base.action import ExecutionState
 
-from ...actions import unlock_reports_for_the_sample
+from ...actions import unlock_sample_reports
 from ..common import CONFIG_PATH
 
 if TYPE_CHECKING:
@@ -32,7 +32,7 @@ UNLOCK_PATH = r"/rest/sample/5/unlock_reports"
 
 
 class TestUnlockReportsForTheSample:
-    """Tests for the Unlock Reports for the Sample action."""
+    """Tests for the Unlock Sample Reports action."""
 
     @set_metadata(integration_config_file_path=CONFIG_PATH, parameters={"Sample ID": "5"})
     def test_unlock_reports_success(
@@ -45,7 +45,7 @@ class TestUnlockReportsForTheSample:
         vmray.add_ok("GET", "/rest/system_info", {})
         vmray.add_ok("POST", UNLOCK_PATH, {"unlocked_analysis_ids": ["77", "88"]})
 
-        unlock_reports_for_the_sample.main()
+        unlock_sample_reports.main()
 
         assert script_session.request_history[-1].request.url.path == UNLOCK_PATH
         assert action_output.results.execution_state == ExecutionState.COMPLETED
@@ -62,7 +62,7 @@ class TestUnlockReportsForTheSample:
         vmray.add_ok("GET", "/rest/system_info", {})
         vmray.add_ok("POST", UNLOCK_PATH, {"unlocked_analysis_ids": [77, 88]})
 
-        unlock_reports_for_the_sample.main()
+        unlock_sample_reports.main()
 
         assert action_output.results.execution_state == ExecutionState.COMPLETED
         assert action_output.results.result_value is True
@@ -77,7 +77,7 @@ class TestUnlockReportsForTheSample:
         vmray.add_ok("GET", "/rest/system_info", {})
         vmray.add_ok("POST", UNLOCK_PATH, {"unlocked_analysis_ids": []})
 
-        unlock_reports_for_the_sample.main()
+        unlock_sample_reports.main()
 
         assert action_output.results.execution_state == ExecutionState.COMPLETED
         assert action_output.results.result_value is True
@@ -93,7 +93,7 @@ class TestUnlockReportsForTheSample:
         vmray.add_ok("GET", "/rest/system_info", {})
         vmray.add_error("POST", UNLOCK_PATH, status_code=404, message="Sample not found")
 
-        unlock_reports_for_the_sample.main()
+        unlock_sample_reports.main()
 
         assert action_output.results.execution_state == ExecutionState.FAILED
         assert action_output.results.result_value is False
@@ -109,7 +109,7 @@ class TestUnlockReportsForTheSample:
         vmray.add_ok("GET", "/rest/system_info", {})
         vmray.add_ok("POST", UNLOCK_PATH, {})
 
-        unlock_reports_for_the_sample.main()
+        unlock_sample_reports.main()
 
         assert action_output.results.execution_state == ExecutionState.FAILED
         assert action_output.results.result_value is False
@@ -125,7 +125,7 @@ class TestUnlockReportsForTheSample:
         """A failing healthcheck fails the action before the unlock call and includes the error text."""
         vmray.add_error("GET", "/rest/system_info", status_code=401, message="Invalid API key")
 
-        unlock_reports_for_the_sample.main()
+        unlock_sample_reports.main()
 
         assert all(r.request.url.path != UNLOCK_PATH for r in script_session.request_history)
         assert action_output.results.execution_state == ExecutionState.FAILED

@@ -11,18 +11,15 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-# Import built-in libraries
 from __future__ import annotations
 
-import os
+import contextlib
 import tempfile
+from pathlib import Path
+from typing import TYPE_CHECKING
 
-from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
-
-# Import Siemplify libraries
-from soar_sdk.SiemplifyAction import SiemplifyAction
 from soar_sdk.SiemplifyDataModel import InsightType
-from soar_sdk.SiemplifyUtils import output_handler
+from TIPCommon.base.action import Action, ExecutionState
 
 from ..core import insight_utils as insight
 
@@ -31,28 +28,38 @@ from ..core.conf import GET_SAMPLE_REPORT_SCRIPT_NAME, INTEGRATION_NAME, VMRayCo
 from ..core.utils_manager import binary_to_base64
 from ..core.vmray_api_manager import VMRay
 
+if TYPE_CHECKING:
+    from TIPCommon.types import Entity
 
-def prepare_report_for_insight(sample_id, sample_data):
-    """
-    Build the Case Wall insight for a sample report: verdict and VTI score, detections,
-    SHA256 and a link to the full report in VMRay. The PDF itself is attached to the
-    Case Wall separately, so this insight only points the analyst at the key facts.
-    :param sample_id: id value of the sample
-    :param sample_data: dict as returned by VMRay.parse_sample_data(), or None
-        if the sample summary couldn't be retrieved
-    :return: str HTML content
+
+def prepare_report_for_insight(sample_id: str, sample_data: dict | None) -> str:
+    """Build the Case Wall insight for a sample report.
+
+    The insight shows the verdict and VTI score, detections, SHA256 and a link to the
+    full report in VMRay. The PDF itself is attached to the Case Wall separately, so
+    this insight only points the analyst at the key facts.
+
+    Args:
+        sample_id: Id value of the sample.
+        sample_data: Dict as returned by VMRay.parse_sample_data(), or None if the
+            sample summary couldn't be retrieved.
+
+    Returns:
+        HTML content of the insight.
     """
     sample_data = sample_data or {}
     verdict = (sample_data.get("sample_verdict") or "not_available").lower()
     severity = sample_data.get("sample_severity")
 
-    parts = [
-        insight.title("VMRay Sample Report", "Sample %s" % sample_id),
+    parts: list[str] = [
+        insight.title("VMRay Sample Report", f"Sample {sample_id}"),
         insight.hero(
             verdict,
             sample_data.get("sample_vti_score"),
-            "VTI Score",
-            badges=[("Severity: %s" % severity, insight.verdict_color(severity))] if severity else None,
+            insight.HeroOptions(
+                score_label="VTI Score",
+                badges=[(f"Severity: {severity}", insight.verdict_color(severity))] if severity else None,
+            ),
         ),
     ]
     if sample_data:
@@ -63,151 +70,147 @@ def prepare_report_for_insight(sample_id, sample_data):
     return insight.card(*parts)
 
 
-@output_handler
-def main():
-    siemplify = SiemplifyAction()
-    siemplify.script_name = GET_SAMPLE_REPORT_SCRIPT_NAME
+class GetSampleReport(Action):
+    """Download the PDF report of a VMRay sample and attach it to the case."""
 
-    siemplify.LOGGER.info("----------------- Main - Param Init -----------------")
+    def __init__(self) -> None:
+        super().__init__(GET_SAMPLE_REPORT_SCRIPT_NAME)
+        self.sample_id: str = ""
+        self.create_insight: bool | None = None
 
-    # Initializing integration parameters for Get Sample Report Action
-    api_key = siemplify.extract_configuration_param(
-        provider_name=INTEGRATION_NAME, param_name="Api Key", input_type=str, is_mandatory=True, print_value=False
-    )
-    url = siemplify.extract_configuration_param(
-        provider_name=INTEGRATION_NAME, param_name="URL", input_type=str, is_mandatory=True, print_value=True
-    )
-    ssl_verify = siemplify.extract_configuration_param(
-        provider_name=INTEGRATION_NAME, param_name="Verify SSL", input_type=bool, is_mandatory=True, print_value=True
-    )
+    def _extract_action_parameters(self) -> None:
+        """Read the integration and action parameters."""
+        soar = self.soar_action
+        api_key = soar.extract_configuration_param(
+            provider_name=INTEGRATION_NAME, param_name="Api Key", input_type=str, is_mandatory=True, print_value=False
+        )
+        url = soar.extract_configuration_param(
+            provider_name=INTEGRATION_NAME, param_name="URL", input_type=str, is_mandatory=True, print_value=True
+        )
+        ssl_verify = soar.extract_configuration_param(
+            provider_name=INTEGRATION_NAME,
+            param_name="Verify SSL",
+            input_type=bool,
+            is_mandatory=True,
+            print_value=True,
+        )
+        self.sample_id = soar.extract_action_param(
+            param_name="Sample ID", input_type=str, is_mandatory=True, print_value=True
+        )
+        self.create_insight = soar.extract_action_param(
+            param_name="Create Insight", input_type=bool, is_mandatory=False, print_value=True
+        )
+        VMRayConfig.API_KEY = api_key
+        VMRayConfig.URL = url
+        VMRayConfig.SSL_VERIFY = ssl_verify
 
-    # initializing action specific parameters for Get Sample Report Action
-    sample_id = siemplify.extract_action_param(
-        param_name="Sample ID", input_type=str, is_mandatory=True, print_value=True
-    )
-    create_insight = siemplify.extract_action_param(
-        param_name="Create Insight", input_type=bool, is_mandatory=False, print_value=True
-    )
+    def _init_api_clients(self) -> VMRay:
+        """Create the VMRay API manager."""
+        return VMRay(self.soar_action.LOGGER, VMRayConfig)
 
-    VMRayConfig.API_KEY = api_key
-    VMRayConfig.URL = url
-    VMRayConfig.SSL_VERIFY = ssl_verify
+    def _perform_action(self, _current_entity: Entity | None) -> None:
+        """Download the sample report and publish it, reporting the outcome as the action result."""
+        try:
+            self.api_client.authenticate()
+            self.api_client.healthcheck()
+            sample_report = self.api_client.get_sample_report(self.sample_id)
+            if sample_report is None:
+                self.output_message = f"Report for {self.sample_id} couldn't generated."
+                self.result_value = False
+                self.execution_state = ExecutionState.FAILED
+                self.logger.info(f"{GET_SAMPLE_REPORT_SCRIPT_NAME} action failed.")
+                return
+            self._publish_report(sample_report)
+        except Exception as err:
+            self.output_message = f"Report for {self.sample_id} couldn't generated. Error: {err}"
+            self.result_value = False
+            self.execution_state = ExecutionState.FAILED
+            self.logger.exception(err)
 
-    siemplify.LOGGER.info("----------------- Main - Started -----------------")
+    def _publish_report(self, sample_report: bytes) -> None:
+        """Attach the report to the result and case wall, optionally add an insight, and set the outcome."""
+        # Keep the action-result attachment for inline viewing from the
+        # action's own result tab (base64-encoded, as before).
+        self.soar_action.result.add_attachment(
+            title="Sample PDF Report",
+            filename=f"sample_{self.sample_id}.pdf",
+            file_contents=binary_to_base64(sample_report),
+        )
 
-    # Initializing VMRay API Instance
-    vmray = VMRay(siemplify.LOGGER, VMRayConfig)
+        warning = self._attach_to_case_wall(sample_report)
+        if self.create_insight:
+            warning = self._create_report_insight(warning)
 
-    try:
-        # Authenticating VMRay API
-        vmray.authenticate()
+        self.execution_state = ExecutionState.COMPLETED
+        self.output_message = f"Sample report retrieved successfully for {self.sample_id}"
+        if warning:
+            self.output_message += f" WARNING: {warning}"
+        self.result_value = True
+        self.logger.info(f"{GET_SAMPLE_REPORT_SCRIPT_NAME} action finished successfully.")
 
-        # Doing healtcheck for VMRay API endpoint
-        vmray.healthcheck()
+    def _attach_to_case_wall(self, sample_report: bytes) -> str | None:
+        """Attach the PDF to the Case Wall regardless of CREATE_INSIGHT.
 
-        # Retrieving sample report with given sample_id
-        sample_report = vmray.get_sample_report(sample_id)
+        Args:
+            sample_report: Raw PDF bytes.
 
-        # Checking and parsing sample IOCs
-        if sample_report is not None:
-            # Keep the action-result attachment for inline viewing from the
-            # action's own result tab (base64-encoded, as before).
-            siemplify.result.add_attachment(
-                title="Sample PDF Report",
-                filename=f"sample_{sample_id}.pdf",
-                file_contents=binary_to_base64(sample_report),
+        Returns:
+            The error message if the attachment failed, otherwise None.
+        """
+        attachment_error: str | None = None
+        tmp_file_path = Path(tempfile.mkdtemp(prefix="vmray_sample_report_")) / f"sample_{self.sample_id}.pdf"
+        try:
+            tmp_file_path.write_bytes(sample_report)
+            result = self.soar_action.add_attachment(
+                str(tmp_file_path), description=f"PDF report for sample {self.sample_id}", is_favorite=True
             )
+            self.logger.info(f"Result of add_attachment function {result}")
+        except Exception as err:
+            attachment_error = f"Failed to attach PDF report to the case. Error: {err}"
+            self.logger.error(attachment_error)
+        finally:
+            with contextlib.suppress(OSError):
+                tmp_file_path.unlink()
+        return attachment_error
 
-            # Always attach the PDF to the Case Wall itself, regardless of
-            # CREATE_INSIGHT - siemplify.result.add_attachment() above only
-            # shows up in the action's own result tab, not on the Case Wall.
-            attachment_error = None
-            tmp_dir = tempfile.mkdtemp(prefix="vmray_sample_report_")
-            tmp_file_path = os.path.join(tmp_dir, f"sample_{sample_id}.pdf")
+    def _create_report_insight(self, warning: str | None) -> str | None:
+        """Create the case insight for the report.
 
-            try:
-                with open(tmp_file_path, "wb") as file_object:
-                    file_object.write(sample_report)
+        Args:
+            warning: Warning accumulated so far, if any.
 
-                description = f"PDF report for sample {sample_id}"
-                result = siemplify.add_attachment(tmp_file_path, description=description, is_favorite=True)
-                siemplify.LOGGER.info("Result of add_attachment function %s" % result)
-            except Exception as err:
-                attachment_error = "Failed to attach PDF report to the case. Error: %s" % err
-                siemplify.LOGGER.error(attachment_error)
-            finally:
-                try:
-                    os.remove(tmp_file_path)
-                except OSError:
-                    pass
+        Returns:
+            The warning, extended with the insight failure when creation failed.
+        """
+        self.logger.info("Creating case insight for PDF report.")
+        try:
+            message = prepare_report_for_insight(self.sample_id, self._fetch_sample_data())
+            self.soar_action.create_case_insight(
+                triggered_by=INTEGRATION_NAME,
+                title=f"VMRay PDF Report for Sample {self.sample_id}",
+                content=message,
+                entity_identifier="",
+                severity=1,
+                insight_type=InsightType.General,
+            )
+        except Exception as err:
+            message = f"Insight creation failed. Error: {err}"
+            self.logger.error(message)
+            return ((warning + " | ") if warning else "") + message
+        return warning
 
-            if create_insight:
-                siemplify.LOGGER.info("Creating case insight for PDF report.")
+    def _fetch_sample_data(self) -> dict | None:
+        """Fetch the parsed sample summary, or None when it can't be retrieved."""
+        try:
+            return self.api_client.parse_sample_data(self.api_client.get_sample(self.sample_id, sample_id=True))
+        except Exception as err:
+            self.logger.error(f"Couldn't retrieve sample summary for insight: {err}")
+            return None
 
-                try:
-                    description = f"PDF report for sample {sample_id}"
 
-                    try:
-                        sample_data = vmray.parse_sample_data(vmray.get_sample(sample_id, sample_id=True))
-                    except Exception as err:
-                        siemplify.LOGGER.error("Couldn't retrieve sample summary for insight: %s" % err)
-                        sample_data = None
-
-                    message = prepare_report_for_insight(sample_id, sample_data)
-
-                    siemplify.create_case_insight(
-                        triggered_by=INTEGRATION_NAME,
-                        title=f"VMRay PDF Report for Sample {sample_id}",
-                        content=message,
-                        entity_identifier="",
-                        severity=1,
-                        insight_type=InsightType.General,
-                    )
-                except Exception as err:
-                    message = "Insight creation failed. Error: %s" % err
-                    siemplify.LOGGER.error(message)
-                    attachment_error = ((attachment_error + " | ") if attachment_error else "") + message
-
-            # used to flag back to siemplify system, the action final status
-            status = EXECUTION_STATE_COMPLETED
-
-            # human readable message, showed in UI as the action result
-            output_message = f"Sample report retrieved successfully for {sample_id}"
-            if attachment_error:
-                output_message += " WARNING: %s" % attachment_error
-
-            # Set a simple result value, used for playbook if\else and placeholders.
-            result_value = True
-
-            siemplify.LOGGER.info("%s action finished successfully." % GET_SAMPLE_REPORT_SCRIPT_NAME)
-        else:
-            # used to flag back to siemplify system, the action final status
-            status = EXECUTION_STATE_FAILED
-
-            # human readable message, showed in UI as the action result
-            output_message = f"Report for {sample_id} couldn't generated."
-
-            # Set a simple result value, used for playbook if\else and placeholders.
-            result_value = False
-
-            siemplify.LOGGER.info("%s action failed." % GET_SAMPLE_REPORT_SCRIPT_NAME)
-    except Exception as err:
-        # used to flag back to siemplify system, the action final status
-        status = EXECUTION_STATE_FAILED
-
-        # human readable message, showed in UI as the action result
-        output_message = f"Report for {sample_id} couldn't generated. Error: {err}"
-
-        # Set a simple result value, used for playbook if\else and placeholders.
-        result_value = False
-        siemplify.LOGGER.exception(err)
-
-    siemplify.LOGGER.info("----------------- Main - Finished -----------------")
-
-    siemplify.LOGGER.info(
-        "\n  status: %s\n  result_value: %s\n  output_message: %s" % (status, result_value, output_message)
-    )
-    siemplify.end(output_message, result_value, status)
+def main() -> None:
+    """Run the Get Sample Report action."""
+    GetSampleReport().run()
 
 
 if __name__ == "__main__":

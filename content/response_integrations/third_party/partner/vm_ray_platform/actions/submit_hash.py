@@ -20,42 +20,64 @@ entities with the VMRay verdict.
 
 from __future__ import annotations
 
-# Import built-in libraries
 import json
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
-from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
-
-# Import Siemplify libraries
-from soar_sdk.SiemplifyAction import SiemplifyAction
 from soar_sdk.SiemplifyDataModel import InsightType
-from soar_sdk.SiemplifyUtils import construct_csv, output_handler
+from soar_sdk.SiemplifyUtils import construct_csv
+from TIPCommon.base.action import Action, ExecutionState
 
 from ..core import insight_utils as insight
-
-# Import conntector related libraries
 from ..core.conf import COMMON_ACTION_ERROR_MESSAGE, INTEGRATION_NAME, SUBMIT_HASH_SCRIPT_NAME, VERDICT, VMRayConfig
 from ..core.utils_manager import csv_to_list, get_filehash_entities, get_hash_type_by_length
 from ..core.vmray_api_manager import VMRay
 from ..core.vmray_exceptions import NoEntitiesException
 
+if TYPE_CHECKING:
+    from TIPCommon.types import Entity, SingleJson
+
 
 class HashTarget:
-    """Represents one hash to process - either a real SOAR entity, or a raw
-    value taken from the HASH action parameter (no entity to enrich)."""
+    """One hash to process: a real SOAR entity, or a raw value from the HASH parameter."""
 
-    def __init__(self, raw_value, entity=None):
+    def __init__(self, raw_value: str, entity: Entity | None = None) -> None:
+        """Store the raw value, the optional entity and the normalised hash."""
         self.raw_value = raw_value
         self.entity = entity
         self.hash_value = raw_value.strip().lower() if raw_value else raw_value
 
     @property
-    def display_name(self):
+    def display_name(self) -> str:
+        """Return the entity identifier, or the raw value when there is no entity."""
         return getattr(self.entity, "identifier", self.entity) if self.entity else self.raw_value
 
 
-def build_entity_table(sample_data):
-    """Build the entity enrichment table content (TDD 4.8 table content)."""
-    row = {
+@dataclass
+class _Lookup:
+    """A successful lookup: the parsed sample data and the raw VMRay sample record."""
+
+    sample_data: SingleJson
+    raw_sample: object
+
+
+@dataclass
+class _Outcome:
+    """Per-run collections used to build the output message and results."""
+
+    successful: list[str] = field(default_factory=list)
+    not_found: list[str] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)
+    failed: list[str] = field(default_factory=list)
+    insight_failed: list[str] = field(default_factory=list)
+    table_rows: list[SingleJson] = field(default_factory=list)
+    json_results: list[SingleJson] = field(default_factory=list)
+    enriched_entities: list[Entity] = field(default_factory=list)
+
+
+def _sample_row(sample_data: SingleJson) -> SingleJson:
+    """Build the common sample columns shared by the entity and data tables."""
+    return {
         "Sample ID": sample_data.get("sample_id"),
         "Verdict": sample_data.get("sample_verdict"),
         "VTI Score": sample_data.get("sample_vti_score"),
@@ -67,19 +89,24 @@ def build_entity_table(sample_data):
         "Threat Names": ", ".join(sample_data.get("sample_threat_names") or []),
         "WebIF URL": sample_data.get("sample_webif_url"),
     }
-    return construct_csv([row])
 
 
-def prepare_hash_insight(hash_value, sample_data, raw_sample=None):
-    """
-    Build the Case Wall insight for one looked-up hash: verdict and VTI score,
-    key facts, detections, hashes and a link to the sample in VMRay.
+def build_entity_table(sample_data: SingleJson) -> str:
+    """Build the entity enrichment table content (TDD 4.8 table content)."""
+    return construct_csv([_sample_row(sample_data)])
 
-    :param hash_value: the hash that was looked up
-    :param sample_data: dict as returned by VMRay.parse_sample_data()
-    :param raw_sample: optional raw VMRay sample dict, used for the extra
-        filename / type / created / child-count facts that parse_sample_data() drops
-    :return: str HTML content
+
+def prepare_hash_insight(hash_value: str, sample_data: SingleJson, raw_sample: SingleJson | None = None) -> str:
+    """Build the Case Wall insight HTML for one looked-up hash.
+
+    Args:
+        hash_value: The hash that was looked up.
+        sample_data: Dict as returned by VMRay.parse_sample_data().
+        raw_sample: Optional raw VMRay sample dict, used for the extra filename,
+            type, created and child-count facts that parse_sample_data() drops.
+
+    Returns:
+        The HTML content of the insight.
     """
     raw_sample = raw_sample or {}
     verdict = str(sample_data.get("sample_verdict") or "unknown").lower()
@@ -91,8 +118,10 @@ def prepare_hash_insight(hash_value, sample_data, raw_sample=None):
         insight.hero(
             verdict,
             sample_data.get("sample_vti_score"),
-            "VTI Score",
-            badges=[("Severity: %s" % severity, insight.verdict_color(severity))] if severity else None,
+            insight.HeroOptions(
+                score_label="VTI Score",
+                badges=[("Severity: %s" % severity, insight.verdict_color(severity))] if severity else None,
+            ),
         ),
         insight.tiles([
             ("Type", raw_sample.get("sample_type")),
@@ -112,203 +141,206 @@ def prepare_hash_insight(hash_value, sample_data, raw_sample=None):
     )
 
 
-@output_handler
-def main():
-    siemplify = SiemplifyAction()
-    siemplify.script_name = SUBMIT_HASH_SCRIPT_NAME
+def _flatten_properties(sample_data: SingleJson) -> SingleJson:
+    """Flatten the parsed sample data into VMRay_-prefixed entity properties."""
+    flattened: SingleJson = {}
+    for key, value in sample_data.items():
+        if isinstance(value, (list, tuple)):
+            value = ", ".join(str(item) for item in value)
+        elif value is None:
+            value = ""
+        flattened["VMRay_%s" % key] = value
+    return flattened
 
-    siemplify.LOGGER.info("----------------- Main - Param Init -----------------")
 
-    # Initializing integration parameters
-    api_key = siemplify.extract_configuration_param(
-        provider_name=INTEGRATION_NAME, param_name="Api Key", input_type=str, is_mandatory=True, print_value=False
-    )
-    url = siemplify.extract_configuration_param(
-        provider_name=INTEGRATION_NAME, param_name="URL", input_type=str, is_mandatory=True, print_value=True
-    )
-    ssl_verify = siemplify.extract_configuration_param(
-        provider_name=INTEGRATION_NAME, param_name="Verify SSL", input_type=bool, is_mandatory=True, print_value=True
-    )
+class SubmitHash(Action):
+    """Look up hashes in VMRay and enrich the matching entities."""
 
-    # Action specific parameter - optional, comma-separated hash values
-    hash_param = siemplify.extract_action_param(param_name="Hash", input_type=str, is_mandatory=False, print_value=True)
+    def __init__(self) -> None:
+        """Initialise the action with its script name."""
+        super().__init__(SUBMIT_HASH_SCRIPT_NAME)
+        self.hash_param: str | None = None
+        self.create_insight: bool = True
 
-    create_insight = siemplify.extract_action_param(
-        param_name="Create Insight", input_type=bool, default_value=True, is_mandatory=False, print_value=True
-    )
+    def _extract_action_parameters(self) -> None:
+        """Read the integration and action parameters."""
+        soar = self.soar_action
+        api_key = soar.extract_configuration_param(
+            provider_name=INTEGRATION_NAME, param_name="Api Key", input_type=str, is_mandatory=True, print_value=False
+        )
+        url = soar.extract_configuration_param(
+            provider_name=INTEGRATION_NAME, param_name="URL", input_type=str, is_mandatory=True, print_value=True
+        )
+        ssl_verify = soar.extract_configuration_param(
+            provider_name=INTEGRATION_NAME,
+            param_name="Verify SSL",
+            input_type=bool,
+            is_mandatory=True,
+            print_value=True,
+        )
+        self.hash_param = soar.extract_action_param(
+            param_name="Hash", input_type=str, is_mandatory=False, print_value=True
+        )
+        self.create_insight = soar.extract_action_param(
+            param_name="Create Insight", input_type=bool, default_value=True, is_mandatory=False, print_value=True
+        )
+        VMRayConfig.API_KEY = api_key
+        VMRayConfig.URL = url
+        VMRayConfig.SSL_VERIFY = ssl_verify
 
-    VMRayConfig.API_KEY = api_key
-    VMRayConfig.URL = url
-    VMRayConfig.SSL_VERIFY = ssl_verify
+    def _init_api_clients(self) -> VMRay:
+        """Create the VMRay API manager."""
+        return VMRay(self.soar_action.LOGGER, VMRayConfig)
 
-    status = EXECUTION_STATE_FAILED
-    result_value = False
-    output_message = ""
-    json_results = []
+    def _perform_action(self, _current_entity: Entity | None) -> None:
+        """Look up every target hash and report the outcome as the action result."""
+        outcome = _Outcome()
+        try:
+            self._run(outcome)
+        except NoEntitiesException as err:
+            self.execution_state = ExecutionState.COMPLETED
+            self.result_value = False
+            self.output_message = str(err)
+            self.soar_action.result.add_result_json(json.dumps(outcome.json_results))
+            self.logger.info("%s: %s" % (SUBMIT_HASH_SCRIPT_NAME, err))
+        except Exception as err:
+            self.execution_state = ExecutionState.FAILED
+            self.result_value = False
+            self.output_message = COMMON_ACTION_ERROR_MESSAGE % (SUBMIT_HASH_SCRIPT_NAME, err)
+            self.logger.exception(err)
 
-    successful = []
-    not_found = []
-    skipped = []
-    failed = []
-    insight_failed = []
-    table_rows = []
+    def _run(self, outcome: _Outcome) -> None:
+        """Resolve targets, process each one and publish the results."""
+        targets = self._build_targets()
+        self.api_client.authenticate()
+        self.api_client.healthcheck()
 
-    try:
-        # Build the list of hash targets: HASH parameter takes precedence over entities in scope
-        hash_values = csv_to_list(hash_param)
+        for target in targets:
+            self._process_target(target, outcome)
 
+        if outcome.enriched_entities:
+            self.soar_action.update_entities(outcome.enriched_entities)
+        if outcome.table_rows:
+            self.soar_action.result.add_data_table("Hash Submission Results", construct_csv(outcome.table_rows))
+        self.soar_action.result.add_result_json(json.dumps(outcome.json_results))
+
+        self.output_message = self._build_message(outcome)
+        self.execution_state = ExecutionState.COMPLETED
+        self.result_value = bool(outcome.successful)
+        not_processed = outcome.not_found + outcome.skipped + outcome.failed
+        self.logger.info(
+            "%s action finished. Success: %s, Not processed: %s"
+            % (SUBMIT_HASH_SCRIPT_NAME, len(outcome.successful), len(not_processed))
+        )
+
+    def _build_targets(self) -> list[HashTarget]:
+        """Build the hash targets: the HASH parameter takes precedence over entities."""
+        hash_values = csv_to_list(self.hash_param)
         if hash_values:
             targets = [HashTarget(value) for value in hash_values]
-            siemplify.LOGGER.info("Running on %s hash value(s) from the 'Hash' parameter." % len(targets))
+            self.logger.info("Running on %s hash value(s) from the 'Hash' parameter." % len(targets))
         else:
-            filehash_entities = get_filehash_entities(siemplify)
+            filehash_entities = get_filehash_entities(self.soar_action)
             targets = [HashTarget(entity.identifier, entity=entity) for entity in filehash_entities]
-            siemplify.LOGGER.info("Running on %s FILEHASH entity(ies) in scope." % len(targets))
+            self.logger.info("Running on %s FILEHASH entity(ies) in scope." % len(targets))
 
         if not targets:
             raise NoEntitiesException(
                 "No FILEHASH entities found in scope. Please run the action on FILEHASH "
                 "entities or provide a value in 'HASH'."
             )
+        return targets
 
-        siemplify.LOGGER.info("----------------- Main - Started -----------------")
+    def _process_target(self, target: HashTarget, outcome: _Outcome) -> None:
+        """Look up one hash and record its result in the outcome."""
+        name = target.display_name
+        hash_type = get_hash_type_by_length(target.hash_value)
+        if not hash_type:
+            outcome.skipped.append("%s (unsupported hash type)" % name)
+            self.logger.info("Skipping %s - unsupported hash type." % name)
+            return
 
-        vmray = VMRay(siemplify.LOGGER, VMRayConfig)
-        vmray.authenticate()
-        vmray.healthcheck()
+        try:
+            samples = self.api_client.get_sample_by_hash(hash_type, target.hash_value)
+        except Exception as err:
+            outcome.failed.append("%s (error: %s)" % (name, err))
+            self.logger.error("Error retrieving sample for %s: %s" % (name, err))
+            return
 
-        enriched_entities = []
+        if not samples:
+            outcome.not_found.append(name)
+            self.logger.info("Hash %s not found in VMRay." % name)
+            return
 
-        for target in targets:
-            hash_type = get_hash_type_by_length(target.hash_value)
+        sample_data = self.api_client.parse_sample_data(samples)
+        outcome.json_results.append({"Entity": name, "EntityResult": {"sample": sample_data}})
 
-            if not hash_type:
-                skipped.append("%s (unsupported hash type)" % target.display_name)
-                siemplify.LOGGER.info("Skipping %s - unsupported hash type." % target.display_name)
-                continue
+        if self.create_insight:
+            raw_sample = samples[0] if isinstance(samples, list) and samples else samples
+            self._create_insight(target, _Lookup(sample_data, raw_sample), outcome)
 
-            try:
-                samples = vmray.get_sample_by_hash(hash_type, target.hash_value)
-            except Exception as err:
-                failed.append("%s (error: %s)" % (target.display_name, err))
-                siemplify.LOGGER.error("Error retrieving sample for %s: %s" % (target.display_name, err))
-                continue
+        self._record_sample(target, sample_data, outcome)
 
-            if not samples:
-                not_found.append(target.display_name)
-                siemplify.LOGGER.info("Hash %s not found in VMRay." % target.display_name)
-                continue
+        if sample_data.get("sample_webif_url"):
+            self.soar_action.result.add_link("VMRay Sample - %s" % name, sample_data["sample_webif_url"])
 
-            sample_data = vmray.parse_sample_data(samples)
-            json_results.append({"Entity": target.display_name, "EntityResult": {"sample": sample_data}})
+        outcome.successful.append(name)
+        self.logger.info("Successfully retrieved VMRay sample information for %s." % name)
 
-            if create_insight:
-                # One Case Wall insight per looked-up hash, so a playbook loop keeps
-                # every result instead of only the latest one.
-                raw_sample = samples[0] if isinstance(samples, list) and samples else samples
-                try:
-                    siemplify.create_case_insight(
-                        triggered_by=INTEGRATION_NAME,
-                        title="VMRay Hash Lookup - %s" % target.display_name,
-                        content=prepare_hash_insight(target.display_name, sample_data, raw_sample),
-                        entity_identifier=target.entity.identifier if target.entity else "",
-                        severity=insight.insight_severity(sample_data.get("sample_verdict")),
-                        insight_type=InsightType.General,
-                    )
-                except Exception as err:
-                    insight_failed.append("%s (error: %s)" % (target.display_name, err))
-                    siemplify.LOGGER.error("Failed to create insight for %s: %s" % (target.display_name, err))
-
-            if target.entity:
-                flattened_properties = {}
-                for key, value in sample_data.items():
-                    if isinstance(value, (list, tuple)):
-                        value = ", ".join(str(item) for item in value)
-                    elif value is None:
-                        value = ""
-                    flattened_properties["VMRay_%s" % key] = value
-                target.entity.additional_properties.update(flattened_properties)
-                target.entity.is_enriched = True
-                if sample_data.get("sample_verdict") in (VERDICT.MALICIOUS, VERDICT.SUSPICIOUS):
-                    target.entity.is_suspicious = True
-                enriched_entities.append(target.entity)
-
-                siemplify.result.add_entity_table(target.entity.identifier, build_entity_table(sample_data))
-            else:
-                # No SOAR entity to attach an entity table to (hash came from the
-                # 'Hash' parameter) - collect a row for a general data table instead,
-                # so the table view is still shown on the Case Wall.
-                table_rows.append({
-                    "Hash": target.display_name,
-                    "Sample ID": sample_data.get("sample_id"),
-                    "Verdict": sample_data.get("sample_verdict"),
-                    "VTI Score": sample_data.get("sample_vti_score"),
-                    "Severity": sample_data.get("sample_severity"),
-                    "MD5": sample_data.get("sample_md5hash"),
-                    "SHA1": sample_data.get("sample_sha1hash"),
-                    "SHA256": sample_data.get("sample_sha256hash"),
-                    "Classifications": ", ".join(sample_data.get("sample_classifications") or []),
-                    "Threat Names": ", ".join(sample_data.get("sample_threat_names") or []),
-                    "WebIF URL": sample_data.get("sample_webif_url"),
-                })
-
-            if sample_data.get("sample_webif_url"):
-                siemplify.result.add_link("VMRay Sample - %s" % target.display_name, sample_data["sample_webif_url"])
-
-            successful.append(target.display_name)
-            siemplify.LOGGER.info("Successfully retrieved VMRay sample information for %s." % target.display_name)
-
-        if enriched_entities:
-            siemplify.update_entities(enriched_entities)
-
-        if table_rows:
-            siemplify.result.add_data_table("Hash Submission Results", construct_csv(table_rows))
-
-        siemplify.result.add_result_json(json.dumps(json_results))
-
-        output_lines = []
-        if successful:
-            output_lines.append(
-                "Successfully retrieved VMRay sample information for the following entities: %s" % ", ".join(successful)
+    def _create_insight(self, target: HashTarget, lookup: _Lookup, outcome: _Outcome) -> None:
+        """Create one Case Wall insight per looked-up hash."""
+        name = target.display_name
+        sample_data = lookup.sample_data
+        try:
+            self.soar_action.create_case_insight(
+                triggered_by=INTEGRATION_NAME,
+                title="VMRay Hash Lookup - %s" % name,
+                content=prepare_hash_insight(name, sample_data, lookup.raw_sample),
+                entity_identifier=target.entity.identifier if target.entity else "",
+                severity=insight.insight_severity(sample_data.get("sample_verdict")),
+                insight_type=InsightType.General,
             )
-        if not_found:
-            output_lines.append("The following entities were not found in VMRay: %s" % ", ".join(not_found))
-        if skipped:
-            output_lines.append("The following entities were skipped: %s" % ", ".join(skipped))
-        if failed:
-            output_lines.append("The following entities failed: %s" % ", ".join(failed))
-        if insight_failed:
-            output_lines.append("WARNING: Failed to create the case insight for: %s" % ", ".join(insight_failed))
+        except Exception as err:
+            outcome.insight_failed.append("%s (error: %s)" % (name, err))
+            self.logger.error("Failed to create insight for %s: %s" % (name, err))
 
-        not_processed = not_found + skipped + failed
-        output_message = "\n".join(output_lines)
+    def _record_sample(self, target: HashTarget, sample_data: SingleJson, outcome: _Outcome) -> None:
+        """Enrich the entity and add its table, or collect a data-table row."""
+        entity = target.entity
+        if entity:
+            entity.additional_properties.update(_flatten_properties(sample_data))
+            entity.is_enriched = True
+            if sample_data.get("sample_verdict") in (VERDICT.MALICIOUS, VERDICT.SUSPICIOUS):
+                entity.is_suspicious = True
+            outcome.enriched_entities.append(entity)
+            self.soar_action.result.add_entity_table(entity.identifier, build_entity_table(sample_data))
+        else:
+            # No SOAR entity (hash came from the 'Hash' parameter): use a general data table.
+            outcome.table_rows.append({"Hash": target.display_name, **_sample_row(sample_data)})
 
-        status = EXECUTION_STATE_COMPLETED
-        result_value = bool(successful)
+    @staticmethod
+    def _build_message(outcome: _Outcome) -> str:
+        """Build the output message from the outcome collections."""
+        lines: list[str] = []
+        if outcome.successful:
+            lines.append(
+                "Successfully retrieved VMRay sample information for the following entities: %s"
+                % ", ".join(outcome.successful)
+            )
+        if outcome.not_found:
+            lines.append("The following entities were not found in VMRay: %s" % ", ".join(outcome.not_found))
+        if outcome.skipped:
+            lines.append("The following entities were skipped: %s" % ", ".join(outcome.skipped))
+        if outcome.failed:
+            lines.append("The following entities failed: %s" % ", ".join(outcome.failed))
+        if outcome.insight_failed:
+            lines.append("WARNING: Failed to create the case insight for: %s" % ", ".join(outcome.insight_failed))
+        return "\n".join(lines)
 
-        siemplify.LOGGER.info(
-            "%s action finished. Success: %s, Not processed: %s"
-            % (SUBMIT_HASH_SCRIPT_NAME, len(successful), len(not_processed))
-        )
 
-    except NoEntitiesException as err:
-        status = EXECUTION_STATE_COMPLETED
-        result_value = False
-        output_message = str(err)
-        siemplify.result.add_result_json(json.dumps(json_results))
-        siemplify.LOGGER.info("%s: %s" % (SUBMIT_HASH_SCRIPT_NAME, err))
-
-    except Exception as err:
-        status = EXECUTION_STATE_FAILED
-        result_value = False
-        output_message = COMMON_ACTION_ERROR_MESSAGE % (SUBMIT_HASH_SCRIPT_NAME, err)
-        siemplify.LOGGER.exception(err)
-
-    siemplify.LOGGER.info("----------------- Main - Finished -----------------")
-    siemplify.LOGGER.info(
-        "\n  status: %s\n  result_value: %s\n  output_message: %s" % (status, result_value, output_message)
-    )
-    siemplify.end(output_message, result_value, status)
+def main() -> None:
+    """Run the Submit Hash action."""
+    SubmitHash().run()
 
 
 if __name__ == "__main__":

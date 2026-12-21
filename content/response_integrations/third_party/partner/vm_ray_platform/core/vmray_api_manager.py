@@ -18,6 +18,8 @@ from __future__ import annotations
 # Import built-in libraries
 import io
 import zipfile
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
 from vmray.rest_api import VMRayRESTAPI, VMRayRESTAPIError
@@ -41,6 +43,20 @@ from .vmray_exceptions import (
     TagNotFoundException,
 )
 
+if TYPE_CHECKING:
+    from soar_sdk.SiemplifyLogger import SiemplifyLogger
+    from TIPCommon.types import SingleJson
+
+    from .conf import VMRayConfig
+
+
+@dataclass(frozen=True)
+class ChildLimits:
+    """Bounds of the child-sample walk: how deep to follow nested children and how many to return."""
+
+    max_depth: int = 1
+    max_children: int = 200
+
 
 class VMRay:
     """
@@ -48,17 +64,17 @@ class VMRay:
     Import this class to submit samples and retrieve reports.
     """
 
-    def __init__(self, log, config):
+    def __init__(self, log: SiemplifyLogger, config: type[VMRayConfig]) -> None:
         """
         Initialize, authenticate and healthcheck the VMRay instance, use VMRayConfig as configuration
         :param log: logger instance
         :return void
         """
-        self.api = None
+        self.api: VMRayRESTAPI | None = None
         self.log = log
         self.config = config
 
-    def healthcheck(self):
+    def healthcheck(self) -> bool:
         """
         Healtcheck for VMRay REST API, uses system_info endpoint
         :raise: When healtcheck error occured during the connection wih REST API
@@ -77,7 +93,7 @@ class VMRay:
             self.log.error(f"Healthcheck failed. Error: {err}")
             raise
 
-    def authenticate(self):
+    def authenticate(self) -> None:
         """
         Authenticate the VMRay REST API
         :raise: When API Key is not properly configured
@@ -94,7 +110,7 @@ class VMRay:
             self.log.error(f"Authentication failed. Error: {err}")
             raise
 
-    def get_sample(self, identifier, sample_id=False):
+    def get_sample(self, identifier: str | int, sample_id: bool = False) -> list[SingleJson] | None:
         """
         Retrieve sample summary from VMRay database with sample_id or hash value
         :param identifier: sample_id or hash value to identify submitted sample
@@ -122,7 +138,7 @@ class VMRay:
             self.log.error(f"Sample {identifier} couldn't find in VMRay database. Error: {err}")
             return None
 
-    def get_sample_by_hash(self, hash_type, hash_value):
+    def get_sample_by_hash(self, hash_type: str, hash_value: str) -> list[SingleJson]:
         """
         Retrieve sample summary from VMRay for an explicit hash type.
         API Call: GET /rest/sample/<hash_type>/<hash_value>
@@ -140,7 +156,7 @@ class VMRay:
         self.log.info(f"get_sample_by_hash({hash_type}, {hash_value}) returned {len(response)} sample(s)")
         return response
 
-    def parse_sample_data(self, sample):
+    def parse_sample_data(self, sample: list[SingleJson] | SingleJson | None) -> SingleJson:
         """
         Parse and extract summary data about the sample with keys below
         :param sample: dict object which contains raw data about the sample
@@ -148,7 +164,7 @@ class VMRay:
         """
         self.log.info("parse_sample_data function is invoked")
 
-        sample_data = {}
+        sample_data: SingleJson = {}
         keys = [
             "sample_id",
             "sample_verdict",
@@ -169,7 +185,7 @@ class VMRay:
                     sample_data[key] = sample[key]
         return sample_data
 
-    def get_sample_iocs(self, sample_id):
+    def get_sample_iocs(self, sample_id: str | int) -> SingleJson | None:
         """
         Retrieve IOC values from VMRay
         :param sample_id: str value to identify submitted sample
@@ -180,7 +196,7 @@ class VMRay:
         method = "GET"
         url = "/rest/sample/%s/iocs/verdict/%s"
 
-        iocs = {}
+        iocs: SingleJson = {}
 
         for key in self.config.SELECTED_IOC_VERDICTS:
             try:
@@ -195,7 +211,7 @@ class VMRay:
 
         return iocs
 
-    def parse_sample_iocs(self, sample_iocs):
+    def parse_sample_iocs(self, sample_iocs: SingleJson) -> dict[str, dict[str, list[SingleJson]]]:
         """
         Parse and extract IOC values about the sample
         :param sample_iocs: dict object which contains raw IOC data about the sample
@@ -203,10 +219,10 @@ class VMRay:
         """
         self.log.info("parse_sample_iocs function is invoked")
 
-        parsed_sample_iocs = {}
+        parsed_sample_iocs: dict[str, dict[str, list[SingleJson]]] = {}
 
         for verdict in sample_iocs:
-            iocs_by_verdict = {}
+            iocs_by_verdict: dict[str, list[SingleJson]] = {}
 
             for ioc_type in self.config.SELECTED_IOC_TYPES:
                 if ioc_type in IOC_KEY_MAPPINGS:
@@ -218,7 +234,7 @@ class VMRay:
 
         return parsed_sample_iocs
 
-    def parse_ioc_dict(self, iocs, ioc_type):
+    def parse_ioc_dict(self, iocs: list[SingleJson], ioc_type: str) -> list[SingleJson]:
         """
         Parse and extract IOC values from specific raw IOC dict based on ioc_type and ioc_key_mappings
         :param iocs: dict object which contains specific raw IOC data about the sample
@@ -226,10 +242,10 @@ class VMRay:
         """
         self.log.info(f"parse_sample_iocs function is invoked with parameter {ioc_type}")
 
-        parsed_iocs = []
+        parsed_iocs: list[SingleJson] = []
 
         for ioc in iocs:
-            ioc_dict = {}
+            ioc_dict: SingleJson = {}
             for key in IOC_KEY_MAPPINGS[ioc_type]:
                 if key in ioc:
                     ioc_dict[key] = ioc[key]
@@ -237,7 +253,8 @@ class VMRay:
 
         return parsed_iocs
 
-    def dedup_flatten_iocs(self, parsed_sample_iocs):
+    @staticmethod
+    def dedup_flatten_iocs(parsed_sample_iocs: SingleJson) -> dict[str, dict[str, list[object]]]:
         """
         Reduce the (verbose, nested) parsed IOC data down to plain, deduplicated
         lists of actionable values per verdict/type - e.g. a list of IP strings,
@@ -247,17 +264,17 @@ class VMRay:
         :param parsed_sample_iocs: dict object as returned by parse_sample_iocs()
         :return: dict of {verdict: {"ips": [...], "domains": [...], "urls": [...], "hashes": [...]}}
         """
-        flattened = {}
+        flattened: dict[str, dict[str, list[Any]]] = {}
 
         for verdict, iocs_by_type in parsed_sample_iocs.items():
-            values_by_type = {}
+            values_by_type: dict[str, list[Any]] = {}
 
             for ioc_type, field_name in IOC_VALUE_FIELDS.items():
                 iocs = iocs_by_type.get(ioc_type, [])
                 values = [ioc[field_name] for ioc in iocs if ioc.get(field_name)]
                 values_by_type[ioc_type] = dedupe_preserve_order(values)
 
-            hashes = []
+            hashes: list[Any] = []
             for ioc in iocs_by_type.get(IOC_TYPES.FILES, []):
                 for hash_entry in ioc.get("hashes", []):
                     for key in HASH_ALGORITHM_KEYS:
@@ -269,7 +286,7 @@ class VMRay:
 
         return flattened
 
-    def get_sample_vtis(self, sample_id):
+    def get_sample_vtis(self, sample_id: str | int) -> SingleJson | None:
         """
         Retrieve VTI's (VMRay Threat Identifier) values about the sample
         :param sample_id: id value of the sample
@@ -288,7 +305,7 @@ class VMRay:
             self.log.error(f"Sample {sample_id} VTI's couldn't retrieved from VMRay database. Error: {err}")
             return None
 
-    def parse_sample_vtis(self, vtis):
+    def parse_sample_vtis(self, vtis: SingleJson) -> dict[str, list[SingleJson]]:
         """
         Parse and extract VTI details about the sample with keys below
         :param vtis: dict object which contains raw VTI data about the sample
@@ -296,15 +313,14 @@ class VMRay:
         """
         self.log.info("parse_sample_vtis function is invoked")
 
-        parsed_vtis = {}
+        parsed_vtis: dict[str, list[SingleJson]] = {}
 
         for vti in vtis["threat_indicators"]:
             if vti["score"] >= self.config.MIN_VTI_SCORE:
                 category = vti.get("category", "uncategorized")
-                if category not in parsed_vtis:
-                    parsed_vtis[category] = []
+                parsed_vtis.setdefault(category, [])
 
-                vti_dict = {}
+                vti_dict: SingleJson = {}
                 for key in VTI_KEY_MAPPINGS:
                     if key in vti:
                         vti_dict[key] = vti[key]
@@ -313,13 +329,13 @@ class VMRay:
 
         return parsed_vtis
 
-    def get_sample_mitre_attack_techniques(self, sample_id):
+    def get_sample_mitre_techniques(self, sample_id: str | int) -> SingleJson | None:
         """
         Retrieve Mitre Att&ck Techniques and related VTI values about the sample
         :param sample_id: id value of the sample
         :return: dict object which contains raw techniques about the sample
         """
-        self.log.info("get_sample_mitre_attack_techniques function is invoked")
+        self.log.info("get_sample_mitre_techniques function is invoked")
 
         method = "GET"
         url = "/rest/sample/%s/mitre_attack" % str(sample_id)
@@ -335,7 +351,7 @@ class VMRay:
 
         return None
 
-    def parse_sample_mitre_attack_techniques(self, techniques):
+    def parse_sample_mitre_attack_techniques(self, techniques: SingleJson) -> list[SingleJson]:
         """
         Parse and extract Mitre Att&ck techniques about the sample
         :param techniques: dict object which contains raw Mitre Att&ck Technique data about the sample
@@ -343,22 +359,21 @@ class VMRay:
         """
         self.log.info("parse_sample_mitre_attack_techniques function is invoked")
 
-        parsed_attack_techniques = []
+        parsed_attack_techniques: list[SingleJson] = []
 
         for technique in techniques["mitre_attack_techniques"]:
-            parsed_technique = {}
+            parsed_technique: SingleJson = {}
 
             for key in MITRE_ATTACK_KEY_MAPPINGS:
                 parsed_technique[key] = technique[key]
 
             if len(technique["threat_indicators"]) > 0:
-                parsed_technique["vtis"] = {}
+                parsed_technique["vtis"]: SingleJson = {}
 
                 for vti in technique["threat_indicators"]:
-                    if vti["category"] not in parsed_technique["vtis"]:
-                        parsed_technique["vtis"][vti["category"]] = []
+                    parsed_technique["vtis"].setdefault(vti["category"], [])
 
-                    vti_dict = {}
+                    vti_dict: SingleJson = {}
                     for key in VTI_KEY_MAPPINGS:
                         vti_dict[key] = vti[key]
 
@@ -368,7 +383,7 @@ class VMRay:
 
         return parsed_attack_techniques
 
-    def get_sample_report(self, sample_id):
+    def get_sample_report(self, sample_id: str | int) -> bytes | None:
         """
         Retrieve PDF report for given sample
         :param sample_id: id value of the sample
@@ -388,7 +403,7 @@ class VMRay:
 
         return None
 
-    def get_sample_submissions(self, sample_id):
+    def get_sample_submissions(self, sample_id: str | int) -> list[SingleJson] | None:
         """
         Retrieve submissions of the given sample id
         :param sample_id: id value of the sample
@@ -408,7 +423,7 @@ class VMRay:
 
         return None
 
-    def get_submission_analyses(self, submission_id):
+    def get_submission_analyses(self, submission_id: str | int | None) -> list[SingleJson] | None:
         """
         Retrieve analysis' details of submission
         :param submission_id: id value of the submission
@@ -427,7 +442,7 @@ class VMRay:
 
         return None
 
-    def get_analysis_archive(self, analysis_id):
+    def get_analysis_archive(self, analysis_id: str | int) -> bytes | None:
         """
         Retrieve the archive file of given analysis
         :param analysis_id: id value of the analysis
@@ -447,7 +462,7 @@ class VMRay:
 
         return None
 
-    def get_analysis(self, analysis_id):
+    def get_analysis(self, analysis_id: str | int) -> SingleJson:
         """
         Retrieve a single analysis' details.
         API Call: GET /rest/analysis/{analysis_id}
@@ -464,7 +479,7 @@ class VMRay:
                 raise AnalysisNotFoundException("No analysis could be found for Analysis ID %s." % analysis_id) from err
             raise
 
-    def get_analysis_screenshots(self, analysis_id):
+    def get_analysis_screenshots(self, analysis_id: str | int) -> bytes:
         """
         Retrieve the screenshots archive (zip) of a given analysis.
         API Call: GET /rest/analysis/{analysis_id}/archive?filename=screenshots
@@ -507,7 +522,7 @@ class VMRay:
         self.log.info(f"Analysis {analysis_id} screenshots successfully retrieved from VMRay")
         return response.data
 
-    def add_submission_tag(self, submission_id, tag_name):
+    def add_submission_tag(self, submission_id: str | int, tag_name: str) -> SingleJson:
         """
         Add a tag to a submission.
         API Call: POST /rest/submission/{submission_id}/tag?tag_name=<tag_name>
@@ -531,7 +546,7 @@ class VMRay:
         self.log.info(f"Tag '{tag_name}' added to submission {submission_id}")
         return response
 
-    def delete_submission_tag(self, submission_id, tag_name):
+    def delete_submission_tag(self, submission_id: str | int, tag_name: str) -> SingleJson:
         """
         Remove a tag from a submission.
         API Call: DELETE /rest/submission/{submission_id}/tag?tag_name=<tag_name>
@@ -569,7 +584,7 @@ class VMRay:
         self.log.info(f"Tag '{tag_name}' removed from submission {submission_id}")
         return response
 
-    def submit_url(self, sample_url):
+    def submit_url(self, sample_url: str) -> SingleJson | None:
         """
         Submit given url to VMRay
         :param sample_url: url to be analyzed
@@ -580,7 +595,7 @@ class VMRay:
         method = "POST"
         url = "/rest/sample/submit"
 
-        params = {}
+        params: SingleJson = {}
         params["sample_url"] = sample_url
         params["comment"] = self.config.SUBMISSION_COMMENT
         params["tags"] = ",".join(self.config.SUBMISSION_TAGS)
@@ -602,7 +617,7 @@ class VMRay:
         return None
 
     @staticmethod
-    def _format_submission_errors(errors):
+    def _format_submission_errors(errors: list[object]) -> str:
         """
         Turn the VMRay submit endpoint's per-file "errors" list into one
         readable message (e.g. "Incorrect archive password"), instead of the
@@ -612,7 +627,7 @@ class VMRay:
             (each either a dict - typically with an "error_msg" key - or a string)
         :return: str combined, human-readable error message
         """
-        messages = []
+        messages: list[str] = []
         for error in errors:
             if isinstance(error, dict):
                 messages.append(str(error.get("error_msg") or error.get("error") or error))
@@ -620,7 +635,7 @@ class VMRay:
                 messages.append(str(error))
         return "; ".join(messages) if messages else "Submission was rejected by VMRay."
 
-    def submit_sample(self, sample_file_path, archive_password):
+    def submit_sample(self, sample_file_path: str, archive_password: str | None) -> SingleJson:
         """
         Submit given sample to VMRay
         :param sample_file_path: file to be analyzed
@@ -635,7 +650,7 @@ class VMRay:
         method = "POST"
         url = "/rest/sample/submit"
 
-        params = {}
+        params: SingleJson = {}
         params["comment"] = self.config.SUBMISSION_COMMENT
         params["tags"] = ",".join(self.config.SUBMISSION_TAGS)
         params["user_config"] = """{"timeout":%d}""" % self.config.ANALYSIS_TIMEOUT
@@ -667,7 +682,7 @@ class VMRay:
             self.log.error(err)
             return {"error": str(err)}
 
-    def get_submission(self, submission_id):
+    def get_submission(self, submission_id: str | int) -> SingleJson | None:
         """
         Retrieve the result of the sumission
         :param submission_id: identifier value of the submission
@@ -686,7 +701,7 @@ class VMRay:
 
         return None
 
-    def parse_submission(self, submission):
+    def parse_submission(self, submission: SingleJson) -> SingleJson:
         """
         Parse and extract fields from submission result
         :param submission: dict object which contains info about submission
@@ -694,7 +709,7 @@ class VMRay:
         """
         self.log.info("parse_submission_result function is invoked")
 
-        parsed_submission_result = {}
+        parsed_submission_result: SingleJson = {}
 
         for key in SUBMISSION_KEY_MAPPINGS:
             if key in submission:
@@ -702,7 +717,8 @@ class VMRay:
 
         return parsed_submission_result
 
-    def _parse_analyses(self, analyses):
+    @staticmethod
+    def _parse_analyses(analyses: list[SingleJson] | None) -> list[SingleJson]:
         """
         Parse the (raw) list of analysis dicts into the compact
         {analysis_id, sample_id, status, verdict} shape used throughout
@@ -711,7 +727,7 @@ class VMRay:
             get_submission_analyses()), or None
         :return: list of parsed analysis dicts
         """
-        parsed = []
+        parsed: list[SingleJson] = []
         for analysis in analyses or []:
             parsed.append({
                 "analysis_id": analysis.get("analysis_id"),
@@ -721,7 +737,7 @@ class VMRay:
             })
         return parsed
 
-    def _build_sample_node(self, sample_id):
+    def _build_sample_node(self, sample_id: str | int) -> SingleJson:
         """
         Build one consistent {sample, submissions: [...]} node for the given
         sample_id: the sample's summary data plus every submission of that
@@ -732,7 +748,7 @@ class VMRay:
         sample = self.get_sample(sample_id, sample_id=True)
         submissions = self.get_sample_submissions(sample_id) or []
 
-        parsed_submissions = []
+        parsed_submissions: list[SingleJson] = []
         for submission in submissions:
             parsed = self.parse_submission(submission)
             parsed["analyses"] = self._parse_analyses(self.get_submission_analyses(parsed.get("submission_id")))
@@ -743,7 +759,7 @@ class VMRay:
             "submissions": parsed_submissions,
         }
 
-    def get_submission_hierarchy(self, submission_id):
+    def get_submission_hierarchy(self, submission_id: str | int) -> SingleJson | None:
         """
         Retrieve the complete result hierarchy for a submission: the submission
         itself, its sample, every child sample produced when the submission is
@@ -769,7 +785,7 @@ class VMRay:
         sample_id = parsed_submission.get("submission_sample_id")
         sample = self.get_sample(sample_id, sample_id=True) if sample_id else None
 
-        children = []
+        children: list[SingleJson] = []
         if sample_id:
             for child in self.get_child_samples(sample_id, include_details=False) or []:
                 children.append(self._build_sample_node(child["sample_id"]))
@@ -780,7 +796,7 @@ class VMRay:
             "children": children,
         }
 
-    def is_submission_finished(self, submission_id):
+    def is_submission_finished(self, submission_id: str | int) -> tuple[bool | None, SingleJson | None]:
         """
         Check status of the sumission
         :param submission_id: identifier value of the submission
@@ -804,7 +820,7 @@ class VMRay:
 
         return None, None
 
-    def unlock_reports(self, sample_id):
+    def unlock_reports(self, sample_id: str | int) -> bool:
         """
         Unlock reports for Verdict Api Keys
         :param sample_id: id value of the sample
@@ -828,16 +844,21 @@ class VMRay:
 
         return False
 
-    def get_child_samples(self, sample_id, include_details=True, max_depth=1, max_children=200):
+    def get_child_samples(
+        self,
+        sample_id: str | int,
+        include_details: bool = True,
+        limits: ChildLimits | None = None,
+    ) -> list[SingleJson] | None:
         """
         Retrieve the child samples of the given sample (files found inside an archive / dropped files).
         :param sample_id: id value of the sample
         :param include_details: when True, fetch every child (GET /rest/sample/<child id>) and add its filename,
             type, sha256 and VMRay web link. This is one extra API call per child: VMRay's relation record only
             carries the child's id, score and verdict. Set False to keep only the relation data and skip the calls.
-        :param max_depth: 1 = direct children only; 2 or more also follows the children of children (archives
-            inside archives). Each entry carries its "depth" and "parent_sample_id".
-        :param max_children: safety cap on the number of returned child samples
+        :param limits: max_depth (1 = direct children only; 2 or more also follows the children of children,
+            i.e. archives inside archives; each entry carries its "depth" and "parent_sample_id") and
+            max_children (safety cap on the number of returned child samples). Defaults to ChildLimits().
         :return child_samples: list of dicts (sample_id, verdict, relation_type, depth, parent_sample_id and, with
             include_details, filename / type / sha256 / web_url); None when the lookup failed
         """
@@ -850,51 +871,66 @@ class VMRay:
         except (TypeError, ValueError):
             pass
 
-        child_samples = []
-        seen = {sample_id}  # the parent is never reported as its own child; VMRay repeats a child once per relation
-
         try:
-            response = self.api.call("GET", "/rest/sample/%s" % sample_id)
-            queue = [(sample_id, 1, response)]  # (parent sample id, depth of its children, its raw sample data)
-
-            while queue:
-                parent_id, depth, parent_response = queue.pop(0)
-
-                for relation in parent_response["sample_child_relations"]:
-                    child_id = relation["relation_child_sample_id"]
-                    if child_id in seen:
-                        continue
-                    if len(child_samples) >= max_children:
-                        self.log.warn(f"Child sample limit ({max_children}) reached; remaining children skipped.")
-                        return child_samples
-                    seen.add(child_id)
-
-                    child = {
-                        "sample_id": child_id,
-                        "verdict": relation["relation_child_sample_verdict"],
-                        "relation_type": relation["relation_type"],
-                        "depth": depth,
-                        "parent_sample_id": parent_id,
-                    }
-                    child_samples.append(child)
-
-                    # The child's own sample data gives its filename/type/hash/link and, for deeper levels, its
-                    # own children. A failed lookup (get_sample returns None) keeps the basic entry.
-                    child_data = None
-                    if include_details or depth < max_depth:
-                        child_data = self.get_sample(child_id, sample_id=True)
-
-                    if include_details:
-                        details = child_data or {}
-                        child["filename"] = details.get("sample_filename")
-                        child["type"] = details.get("sample_type")
-                        child["sha256"] = details.get("sample_sha256hash")
-                        child["web_url"] = details.get("sample_webif_url")
-
-                    if depth < max_depth and child_data:
-                        queue.append((child_id, depth + 1, child_data))
-            return child_samples
+            return self._walk_child_samples(sample_id, include_details, limits or ChildLimits())
         except Exception as err:
             self.log.error(err)
 
         return None
+
+    def _walk_child_samples(self, sample_id: str | int, include_details: bool, limits: ChildLimits) -> list[SingleJson]:
+        """Breadth-first walk of the sample's child relations, bounded by the given limits."""
+        max_depth, max_children = limits.max_depth, limits.max_children
+        child_samples: list[SingleJson] = []
+        seen = {sample_id}  # the parent is never reported as its own child; VMRay repeats a child once per relation
+
+        response = self.api.call("GET", "/rest/sample/%s" % sample_id)
+        queue = [(sample_id, 1, response)]  # (parent sample id, depth of its children, its raw sample data)
+
+        while queue:
+            parent_id, depth, parent_response = queue.pop(0)
+
+            for relation in parent_response["sample_child_relations"]:
+                child_id = relation["relation_child_sample_id"]
+                if child_id in seen:
+                    continue
+                if len(child_samples) >= max_children:
+                    self.log.warn(f"Child sample limit ({max_children}) reached; remaining children skipped.")
+                    return child_samples
+                seen.add(child_id)
+
+                child = self._basic_child_entry(relation, depth, parent_id)
+                child_samples.append(child)
+
+                # The child's own sample data gives its filename/type/hash/link and, for deeper levels, its
+                # own children. A failed lookup (get_sample returns None) keeps the basic entry.
+                child_data = None
+                if include_details or depth < max_depth:
+                    child_data = self.get_sample(child_id, sample_id=True)
+
+                if include_details:
+                    self._add_child_details(child, child_data)
+
+                if depth < max_depth and child_data:
+                    queue.append((child_id, depth + 1, child_data))
+        return child_samples
+
+    @staticmethod
+    def _basic_child_entry(relation: SingleJson, depth: int, parent_id: int | str) -> SingleJson:
+        """Build the relation-only entry (ids, verdict, relation type, depth) for one child sample."""
+        return {
+            "sample_id": relation["relation_child_sample_id"],
+            "verdict": relation["relation_child_sample_verdict"],
+            "relation_type": relation["relation_type"],
+            "depth": depth,
+            "parent_sample_id": parent_id,
+        }
+
+    @staticmethod
+    def _add_child_details(child: SingleJson, child_data: SingleJson | list[SingleJson] | None) -> None:
+        """Add filename/type/sha256/web_url from the child's sample data (blank when the lookup failed)."""
+        details = child_data or {}
+        child["filename"] = details.get("sample_filename")
+        child["type"] = details.get("sample_type")
+        child["sha256"] = details.get("sample_sha256hash")
+        child["web_url"] = details.get("sample_webif_url")

@@ -33,18 +33,25 @@ exclusively out of this module's helpers).
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from html import escape
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable, Sequence
+
+    from TIPCommon.types import SingleJson
 
 # --------------------------------------------------------------------------- #
 # Palette
 # --------------------------------------------------------------------------- #
-COLOR_MALICIOUS = "#cc3333"
-COLOR_SUSPICIOUS = "#f39c12"
-COLOR_CLEAN = "#27ae60"
-COLOR_UNKNOWN = "#95a5a6"
-COLOR_INFO = "#3498db"
+COLOR_MALICIOUS: str = "#cc3333"
+COLOR_SUSPICIOUS: str = "#f39c12"
+COLOR_CLEAN: str = "#27ae60"
+COLOR_UNKNOWN: str = "#95a5a6"
+COLOR_INFO: str = "#3498db"
 
-VERDICT_COLORS = {
+VERDICT_COLORS: dict[str, str] = {
     "malicious": COLOR_MALICIOUS,
     "blacklisted": COLOR_MALICIOUS,
     "failed": COLOR_MALICIOUS,
@@ -55,21 +62,21 @@ VERDICT_COLORS = {
     "whitelisted": COLOR_CLEAN,
     "not_suspicious": COLOR_CLEAN,
 }
-DEFAULT_COLOR = COLOR_UNKNOWN
-DANGER_COLOR = COLOR_MALICIOUS
+DEFAULT_COLOR: str = COLOR_UNKNOWN
+DANGER_COLOR: str = COLOR_MALICIOUS
 
 # Case insight severity: 0 = info, 1 = warning, 2 = error
-_SEVERITY = {"malicious": 2, "blacklisted": 2, "failed": 2, "timed_out": 2, "suspicious": 1}
+_SEVERITY: dict[str, int] = {"malicious": 2, "blacklisted": 2, "failed": 2, "timed_out": 2, "suspicious": 1}
 
-_SURFACE = "rgba(128,128,128,0.1)"
-_BORDER = "rgba(128,128,128,0.2)"
+_SURFACE: str = "rgba(128,128,128,0.1)"
+_BORDER: str = "rgba(128,128,128,0.2)"
 # Font stacks. Web fonts cannot be loaded inside a Case Wall insight (no <style>/<link>), so these are stacks
 # of fonts the viewer already has: Roboto first (the SecOps UI font), then the platform system font.
-_SANS = "Roboto,system-ui,-apple-system,BlinkMacSystemFont,Arial,sans-serif"
-_MONO = "ui-monospace,Menlo,Consolas,monospace"
-_NUM = "font-variant-numeric:tabular-nums;"  # digits keep the same width, so columns of numbers line up
-_LABEL = "font-size:11px; text-transform:uppercase; letter-spacing:0.04em; opacity:0.7;"
-_CHIP_TONES = {
+_SANS: str = "Roboto,system-ui,-apple-system,BlinkMacSystemFont,Arial,sans-serif"
+_MONO: str = "ui-monospace,Menlo,Consolas,monospace"
+_NUM: str = "font-variant-numeric:tabular-nums;"  # digits keep the same width, so columns of numbers line up
+_LABEL: str = "font-size:11px; text-transform:uppercase; letter-spacing:0.04em; opacity:0.7;"
+_CHIP_TONES: dict[str, tuple[str, str]] = {
     # tone: (background, border)
     "danger": ("rgba(204,51,51,0.2)", COLOR_MALICIOUS),
     "warn": ("rgba(243,156,18,0.2)", COLOR_SUSPICIOUS),
@@ -80,22 +87,22 @@ _CHIP_TONES = {
 # --------------------------------------------------------------------------- #
 # Small pure helpers
 # --------------------------------------------------------------------------- #
-def esc(value):
+def esc(value: object) -> str:
     """HTML-escape any value; None becomes an empty string."""
     return escape("" if value is None else str(value), quote=True)
 
 
-def join_values(values, sep=", "):
+def join_values(values: Iterable[object] | None, sep: str = ", ") -> str:
     """Join the truthy items of a list into one string ('' for an empty/None list)."""
     return sep.join(str(v) for v in values if v) if values else ""
 
 
-def count_summary(items, key_func):
+def count_summary(items: Sequence[SingleJson] | None, key_func: Callable[[SingleJson], str | None]) -> str | None:
     """
     Group `items` by key_func(item) and return 'total (k1: n1, k2: n2)', just the
     total when there is a single group, or None for no items.
     """
-    counts = {}
+    counts: dict[str, int] = {}
     for item in items or []:
         key = key_func(item) or "unknown"
         counts[key] = counts.get(key, 0) + 1
@@ -106,16 +113,17 @@ def count_summary(items, key_func):
     return "%d (%s)" % (len(items), ", ".join("%s: %d" % (k, v) for k, v in counts.items()))
 
 
-def verdict_color(verdict):
+def verdict_color(verdict: object) -> str:
+    """Colour for a verdict / status string (grey when unknown)."""
     return VERDICT_COLORS.get(str(verdict or "").lower(), DEFAULT_COLOR)
 
 
-def insight_severity(verdict):
+def insight_severity(verdict: object) -> int:
     """Map a verdict (or failure state) to the case insight severity integer."""
     return _SEVERITY.get(str(verdict or "").lower(), 0)
 
 
-def score_color(score, maximum=5):
+def score_color(score: object, maximum: float = 5) -> str:
     """Colour for a threat-identifier score on a 0..maximum scale: top = red, middle = amber, low = grey."""
     try:
         ratio = float(score) / float(maximum)
@@ -128,11 +136,12 @@ def score_color(score, maximum=5):
     return COLOR_UNKNOWN
 
 
-def _pretty(verdict):
+def _pretty(verdict: object) -> str:
+    """Escaped, upper-cased, space-separated verdict label."""
     return esc(str(verdict or "unknown").replace("_", " ").upper())
 
 
-def sample_facts(raw_sample):
+def sample_facts(raw_sample: list[SingleJson] | SingleJson | None) -> SingleJson:
     """
     Pull the display fields out of a raw VMRay sample record (as returned by
     VMRay.get_sample()). Works on a missing sample too, returning empty values, so
@@ -154,7 +163,7 @@ def sample_facts(raw_sample):
 # --------------------------------------------------------------------------- #
 # Inline fragments (used inside cells / lines)
 # --------------------------------------------------------------------------- #
-def badge(text, color=COLOR_UNKNOWN, min_width=None):
+def badge(text: object, color: str = COLOR_UNKNOWN, min_width: int | None = None) -> str:
     """Small solid badge, used for severity / score / type / status."""
     width = "min-width:%dpx; text-align:center; display:inline-block; " % min_width if min_width else ""
     return (
@@ -163,12 +172,12 @@ def badge(text, color=COLOR_UNKNOWN, min_width=None):
     )
 
 
-def code(value):
+def code(value: object) -> str:
     """Inline monospace text."""
     return "<code style='font-family:%s; font-size:12px; font-variant-ligatures:none;'>%s</code>" % (_MONO, esc(value))
 
 
-def count_pill(count):
+def count_pill(count: int | None) -> str:
     """'x3' marker for a value that was reported several times; '' for 1."""
     if not count or count < 2:
         return ""
@@ -178,7 +187,7 @@ def count_pill(count):
     )
 
 
-def inline_chips(values):
+def inline_chips(values: Iterable[object] | None) -> str:
     """Tiny neutral chips for use inside a table cell; an em dash when empty."""
     if not values:
         return "<span style='opacity:0.5;'>&mdash;</span>"
@@ -189,7 +198,7 @@ def inline_chips(values):
     )
 
 
-def sub_lines(pairs):
+def sub_lines(pairs: Iterable[tuple[object, object]]) -> str:
     """Muted 'LABEL value' detail lines under a table value. `pairs` is a list of (label, value)."""
     lines = "".join(
         "<div style='font-size:11px; opacity:0.6;'><span style='text-transform:uppercase; font-weight:bold; "
@@ -200,7 +209,7 @@ def sub_lines(pairs):
     return "<div style='margin-top:4px;'>%s</div>" % lines if lines else ""
 
 
-def verdict_text(verdict):
+def verdict_text(verdict: object) -> str:
     """Small coloured, bold verdict label for lists and tables."""
     return "<span style='font-weight:bold; font-size:12px; color:%s;'>%s</span>" % (
         verdict_color(verdict),
@@ -208,7 +217,7 @@ def verdict_text(verdict):
     )
 
 
-def link(url, text):
+def link(url: object, text: object) -> str:
     """Inline link (http/https only); falls back to plain escaped text."""
     if not url or not str(url).lower().startswith(("http://", "https://")):
         return esc(text)
@@ -218,7 +227,7 @@ def link(url, text):
 # --------------------------------------------------------------------------- #
 # Blocks
 # --------------------------------------------------------------------------- #
-def title(text, subtitle=None):
+def title(text: object, subtitle: object = None) -> str:
     """Bold card title with an optional muted subtitle (e.g. the hash, the URL or an item count)."""
     sub = (
         (
@@ -231,11 +240,33 @@ def title(text, subtitle=None):
     return "<p style='margin:0 0 12px 0; font-size:16px; font-weight:bold;'>%s%s</p>" % (esc(text), sub)
 
 
-def hero(verdict, score=None, score_label="Score", maximum=100, badges=None, verdict_label="VMRay Verdict"):
+@dataclass(frozen=True)
+class HeroOptions:
+    """Optional presentation settings of :func:`hero`."""
+
+    score_label: str = "Score"
+    maximum: float = 100
+    badges: Iterable[tuple[object, str]] | None = None
+    verdict_label: str = "VMRay Verdict"
+
+
+@dataclass(frozen=True)
+class DownloadFile:
+    """A small file embedded in the insight as a data URI."""
+
+    filename: object
+    mime_type: object
+    base64_data: object
+
+
+def hero(verdict: object, score: object = None, options: HeroOptions | None = None) -> str:
     """
     Top row: a verdict card and (when there is a score) a score card, each with a
-    coloured left edge. `badges` is a list of (text, color) shown under the verdict.
+    coloured left edge. `options.badges` is a list of (text, color) shown under the verdict.
     """
+    options = options or HeroOptions()
+    score_label, maximum = options.score_label, options.maximum
+    badges, verdict_label = options.badges, options.verdict_label
     color = verdict_color(verdict)
     left = (
         "<div style='padding:15px; background:%s; border-left:4px solid %s; border-radius:4px;'>"
@@ -271,7 +302,7 @@ def hero(verdict, score=None, score_label="Score", maximum=100, badges=None, ver
     )
 
 
-def tiles(items, min_width=150):
+def tiles(items: Iterable[tuple[object, object]], min_width: int = 150) -> str:
     """Grid of small label/value tiles. `items` is a list of (label, value); empty values are skipped."""
     cells = "".join(
         "<div style='padding:8px; background:%s; border-radius:4px;'>"
@@ -289,7 +320,7 @@ def tiles(items, min_width=150):
     )
 
 
-def chips(label, values, tone="neutral"):
+def chips(label: object, values: Iterable[object] | None, tone: str = "neutral") -> str:
     """Titled row of translucent chips (danger / warn / neutral). Empty input renders 'None reported'."""
     html = "<div style='margin-bottom:15px;'>%s" % section_title(label)
     if not values:
@@ -304,7 +335,7 @@ def chips(label, values, tone="neutral"):
     return html + "</div></div>"
 
 
-def hash_block(items):
+def hash_block(items: Iterable[tuple[object, object]]) -> str:
     """Monospace block for hashes / long identifiers. `items` is a list of (label, value)."""
     rows = "".join(
         "<div style='margin-bottom:6px;'><span style='%s'>%s</span><br>"
@@ -320,7 +351,7 @@ def hash_block(items):
     )
 
 
-def kv_row(label, value, mono=False):
+def kv_row(label: object, value: object, mono: bool = False) -> str:
     """One key/value row; '' for empty values so callers can pass optional fields freely."""
     if value is None or value == "":
         return ""
@@ -331,20 +362,21 @@ def kv_row(label, value, mono=False):
     )
 
 
-def kv_table(rows):
+def kv_table(rows: Iterable[str]) -> str:
+    """Table wrapping pre-built kv_row() rows; '' when every row is empty."""
     body = "".join(rows)
     if not body:
         return ""
     return "<table style='width:100%%; border-collapse:collapse; font-size:13px; margin-bottom:15px;'>%s</table>" % body
 
 
-def section_title(text, suffix=None):
+def section_title(text: object, suffix: object = None) -> str:
     """Small bold heading; `suffix` (e.g. '3 indicators') is shown muted next to it."""
     extra = " <span style='font-size:12px; font-weight:normal; opacity:0.6;'>%s</span>" % esc(suffix) if suffix else ""
     return "<p style='margin:0 0 8px 0; font-size:14px; font-weight:bold;'>%s%s</p>" % (esc(text), extra)
 
 
-def data_table(headers, rows, nowrap_cols=()):
+def data_table(headers: Iterable[object], rows: Sequence[Sequence[object]], nowrap_cols: Iterable[int] = ()) -> str:
     """
     Bordered table with a tinted header row. `rows` is a list of lists of ready-made
     HTML cells (build them with esc()/code()/verdict_text()/link()/badge()).
@@ -368,7 +400,7 @@ def data_table(headers, rows, nowrap_cols=()):
     )
 
 
-def error_banner(heading, reason):
+def error_banner(heading: object, reason: object) -> str:
     """Tinted alert block with a red left edge, for failed or timed-out submissions."""
     return (
         "<div style='margin-bottom:15px; padding:10px; background:rgba(204,51,51,0.15); "
@@ -379,17 +411,17 @@ def error_banner(heading, reason):
     )
 
 
-def empty_state(text):
+def empty_state(text: object) -> str:
     """Muted one-line message for 'nothing to show'."""
     return "<div style='padding:15px; font-size:13px; opacity:0.65;'>%s</div>" % esc(text)
 
 
-def note(text):
+def note(text: object) -> str:
     """Muted small remark shown above or below a block."""
     return "<p style='margin:0 0 12px 0; font-size:12px; opacity:0.7;'>%s</p>" % esc(text)
 
 
-def collapsible_image(label, mime_type, base64_data):
+def collapsible_image(label: object, mime_type: object, base64_data: object) -> str:
     """
     One screenshot as a collapsed row (native <details>/<summary>, no JavaScript): the caption and an
     arrow are always visible and the inline (data URI) image only shows once the row is expanded.
@@ -407,12 +439,12 @@ def collapsible_image(label, mime_type, base64_data):
     )
 
 
-def scroll_box(content, max_height=480):
+def scroll_box(content: str, max_height: int = 480) -> str:
     """Vertically scrolling strip, so a long list does not blow out the Case Wall."""
     return "<div style='max-height:%dpx; overflow-y:auto; padding-right:4px;'>%s</div>" % (max_height, content)
 
 
-def more_info(url, text="View in VMRay"):
+def more_info(url: object, text: object = "View in VMRay") -> str:
     """'More Info' link line; '' unless the URL is http(s)."""
     if not url or not str(url).lower().startswith(("http://", "https://")):
         return ""
@@ -422,16 +454,16 @@ def more_info(url, text="View in VMRay"):
     )
 
 
-def download_link(text, mime_type, base64_data, filename):
+def download_link(text: object, file: DownloadFile) -> str:
     """Download link for a small in-page file (data URI)."""
     return (
         "<p style='margin-top:15px;'><strong>Download: <a download='%s' href='data:%s;base64,%s' "
         "style='color:%s;'>%s</a></strong></p>"
-        % (esc(filename), esc(mime_type), esc(base64_data), COLOR_INFO, esc(text))
+        % (esc(file.filename), esc(file.mime_type), esc(file.base64_data), COLOR_INFO, esc(text))
     )
 
 
-def card(*parts):
+def card(*parts: str) -> str:
     """Outer container every VMRay insight is wrapped in. Fluid width: it fills the Case Wall pane."""
     return (
         "<div style='padding:15px; border-radius:6px; font-family:%s; font-size:13px; line-height:1.45; "
