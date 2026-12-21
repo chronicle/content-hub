@@ -25,6 +25,11 @@ from . import api_utils
 from . import constants
 from .UtilsManager import save_certificate_file
 from .exceptions import HTTPV2AuthException
+from .ssrf_protection import (
+    is_restricted_header,
+    sanitize_headers,
+    send_safe_request,
+)
 
 
 @dataclasses.dataclass
@@ -66,7 +71,9 @@ def get_authenticated_session(
     access_token = None
 
     if auth_method == constants.AUTH_METHOD.get("ACCESS_TOKEN"):
-        session.headers.update(auth_params.auth_api_request_headers)
+        sanitized_auth_headers = sanitize_headers(auth_params.auth_api_request_headers)
+        if sanitized_auth_headers:
+            session.headers.update(sanitized_auth_headers)
         access_token = generate_access_token(session, auth_params)
 
         if not access_token:
@@ -82,9 +89,10 @@ def get_authenticated_session(
             auth_params.basic_auth_password,
         )
     elif auth_method == constants.AUTH_METHOD.get("API_KEY"):
-        session.headers.update(
-            {auth_params.api_key_field_name: auth_params.api_key_secret}
-        )
+        if not is_restricted_header(auth_params.api_key_field_name):
+            session.headers.update(
+                {auth_params.api_key_field_name: auth_params.api_key_secret}
+            )
 
     return session, access_token
 
@@ -101,10 +109,12 @@ def generate_access_token(
     Returns:
         str: access token
     """
-    response = session.request(
+    response = send_safe_request(
+        session=session,
         method=auth_params.auth_api_request_method,
         url=auth_params.auth_api_request_url,
         data=auth_params.auth_api_request_body,
+        follow_redirects=True,
     )
 
     api_utils.validate_response(response)

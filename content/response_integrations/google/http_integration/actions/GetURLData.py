@@ -13,9 +13,7 @@
 # limitations under the License.
 
 from __future__ import annotations
-import urllib.parse
 
-import requests
 from TIPCommon import extract_action_param
 
 from soar_sdk.ScriptResult import (
@@ -31,6 +29,7 @@ from soar_sdk.SiemplifyUtils import (
     convert_unixtime_to_datetime,
     convert_dict_to_json_result_dict,
 )
+from ..core.ssrf_protection import send_safe_request
 
 SCRIPT_NAME = "Get URL Data"
 INTEGRATION_NAME = "HTTP"
@@ -90,30 +89,23 @@ def main():
                 siemplify.LOGGER.info(f"Started processing entity: {entity.identifier}")
 
                 try:
-                    if not urllib.parse.urlparse(entity.identifier).scheme:
+                    if "://" not in entity.identifier:
                         siemplify.LOGGER.info("No schema in the URL. Prepending http://")
                         url = "http://" + entity.identifier
-
                     else:
                         url = entity.identifier
 
                     siemplify.LOGGER.info(f"Sending GET request to {url}")
 
                     if username and password:
-                        try:
-                            response = requests.get(url, auth=(username, password), verify=ssl_verify)
-                        except requests.exceptions.InvalidSchema:
-                            siemplify.LOGGER.info("No schema in the URL. Prepending http://")
-                            url = "http://" + entity.identifier
-                            response = requests.get(url, auth=(username, password), verify=ssl_verify)
-
+                        response = send_safe_request(
+                            "GET",
+                            url,
+                            auth=(username, password),
+                            verify=ssl_verify,
+                        )
                     else:
-                        try:
-                            response = requests.get(url, verify=ssl_verify)
-                        except requests.exceptions.InvalidSchema:
-                            siemplify.LOGGER.info("No schema in the URL. Prepending http://")
-                            url = "http://" + entity.identifier
-                            response = requests.get(url, verify=ssl_verify)
+                        response = send_safe_request("GET", url, verify=ssl_verify)
 
                     siemplify.LOGGER.info(f"Response Code: {response.status_code}")
                     response.raise_for_status()

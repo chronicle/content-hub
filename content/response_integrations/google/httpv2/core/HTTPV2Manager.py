@@ -23,6 +23,7 @@ from TIPCommon.base.interfaces import ScriptLogger
 from . import api_utils
 from . import constants
 from .exceptions import HTTPV2DomainMismatchException
+from .ssrf_protection import send_safe_request
 
 
 @dataclasses.dataclass
@@ -60,9 +61,11 @@ class ApiManager:
             self.test_url is not None
             and self.auth_method != constants.AUTH_METHOD.get("ACCESS_TOKEN")
         ):
-            response = self.session.request(
+            response = send_safe_request(
+                session=self.session,
                 method=constants.API_REQUEST_METHODS_MAPPING.get("GET"),
                 url=self.test_url,
+                follow_redirects=True,
             )
             api_utils.validate_response(response)
 
@@ -95,20 +98,18 @@ class ApiManager:
         if headers and headers.get("Cookie") and cookies:
             del headers["Cookie"]
 
+        allowed_host = None
         if self.restrict_domain:
+            allowed_host = parse_url(self.test_url).host
             url_domain = parse_url(url_path).host
-            test_url_domain = parse_url(self.test_url).host
-            if url_domain != test_url_domain:
+            if url_domain != allowed_host:
                 raise HTTPV2DomainMismatchException
 
         args = {
-            "method": method,
-            "url": url_path,
             "params": params,
             "headers": headers,
             "cookies": cookies,
             "timeout": timeout,
-            "allow_redirects": follow_redirects,
             **(
                 api_utils.prepare_body_payload(body_payload, headers)
                 if body_payload
@@ -116,4 +117,12 @@ class ApiManager:
             ),
         }
 
-        return self.session.request(**args)
+        return send_safe_request(
+            session=self.session,
+            method=method,
+            url=url_path,
+            follow_redirects=follow_redirects,
+            allowed_host=allowed_host,
+            domain_mismatch_exc=HTTPV2DomainMismatchException,
+            **args,
+        )
