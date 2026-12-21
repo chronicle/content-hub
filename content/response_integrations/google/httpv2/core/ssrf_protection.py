@@ -33,6 +33,7 @@ DEFAULT_HTTPS_PORT: int = 443
 
 BLOCKED_HOSTNAMES: frozenset[str] = frozenset(
     {
+        "localhost",
         "metadata.google.internal",
         "metadata.goog",
         "metadata",
@@ -41,6 +42,7 @@ BLOCKED_HOSTNAMES: frozenset[str] = frozenset(
     }
 )
 BLOCKED_HOSTNAME_SUFFIXES: tuple[str, ...] = (
+    ".localhost",
     ".metadata.google.internal",
     ".metadata.goog",
     ".internal.cloudapp.net",
@@ -253,6 +255,11 @@ def _strip_session_restricted_headers(session: requests.Session) -> None:
                 del session.headers[hdr]
 
 
+def _noop_auth(req: requests.PreparedRequest) -> requests.PreparedRequest:
+    """No-op auth callable to suppress session.auth on cross-origin redirects."""
+    return req
+
+
 def _update_redirect_kwargs(
     status_code: int,
     current_method: str,
@@ -277,14 +284,18 @@ def _update_redirect_kwargs(
             }
 
     if _url_origin(current_url) != _url_origin(next_url):
-        current_kwargs.pop("auth", None)
+        current_kwargs["auth"] = _noop_auth
         current_kwargs.pop("cookies", None)
+        hdrs: dict[str, Any] = {}
         if current_kwargs.get("headers"):
-            current_kwargs["headers"] = {
+            hdrs = {
                 k: v
                 for k, v in current_kwargs["headers"].items()
                 if str(k).strip().lower() not in _CROSS_ORIGIN_SENSITIVE_HEADERS
             }
+        for sensitive in _CROSS_ORIGIN_SENSITIVE_HEADERS:
+            hdrs[sensitive] = None
+        current_kwargs["headers"] = hdrs
 
     return current_method
 

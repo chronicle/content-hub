@@ -45,6 +45,8 @@ class TestHTTPV2SSRFProtection:
             "http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/token",
             "http://metadata.google.internal/computeMetadata/v1/",
             "http://metadata.goog/computeMetadata/v1/",
+            "http://localhost/internal",
+            "http://sub.localhost/internal",
             "http://127.0.0.1:8080/internal",
             "http://[::1]/internal",
             "http://[::ffff:169.254.169.254]/computeMetadata/v1/",
@@ -162,3 +164,42 @@ class TestHTTPV2SSRFProtection:
         _, kwargs = session.request.call_args
         assert kwargs["allow_redirects"] is False
         assert kwargs["headers"] == {"X-Custom": "value"}
+
+    def test_execute_http_request_suppresses_session_auth_on_cross_origin_redirect(
+        self,
+    ) -> None:
+        session = requests.Session()
+        session.auth = ("user", "secret-pass")
+        hop1 = _make_response(
+            302,
+            "https://93.184.216.34/start",
+            headers={"location": "https://93.184.216.35/final"},
+        )
+        hop2 = _make_response(200, "https://93.184.216.35/final", body=b"done")
+        sent_requests: list[requests.PreparedRequest] = []
+
+        def fake_send(
+            prepared: requests.PreparedRequest, **_kwargs: object
+        ) -> requests.Response:
+            sent_requests.append(prepared)
+            return hop1 if len(sent_requests) == 1 else hop2
+
+        manager = HTTPV2Manager.ApiManager(
+            session=session,
+            api_params=HTTPV2Manager.ApiParameters(
+                test_url="https://93.184.216.34",
+                restrict_domain=False,
+            ),
+            logger=mock.MagicMock(),
+        )
+
+        with mock.patch.object(session, "send", side_effect=fake_send):
+            resp = manager.execute_http_request(
+                method="GET",
+                url_path="https://93.184.216.34/start",
+                follow_redirects=True,
+            )
+
+        assert resp.status_code == 200
+        assert "Authorization" in sent_requests[0].headers
+        assert "Authorization" not in sent_requests[1].headers
