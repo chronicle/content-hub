@@ -53,8 +53,9 @@ if TYPE_CHECKING:
 _OPEN, _CLOSED = "open", "closed"
 
 
-# Syncs that wait for SecOps to say how a case was closed before its incident is resolved without that.
+# Syncs that wait for SecOps to say how a case was closed before its incident is resolved without a verdict.
 _CLOSURE_READ_RETRIES = 2
+_OWED_VERDICT = "owed_verdict"
 
 
 def _note_earlier(copied: list[str], texts: list[str]) -> None:
@@ -320,32 +321,68 @@ def close_reason_mapping(run: SyncRun) -> dict[str, str]:
     return run.close_mapping
 
 
-def secops_closure(run: SyncRun, job_case: JobCase) -> tuple[str, str, str]:
-    """Reason, root cause and closing comment of a closed SecOps case."""
-    case_id = job_case.case_detail.id_
-    reason = root_cause = comment = ""
-    try:
-        details = run.soar.get_case_closure_details([str(case_id)]) or []
-    except Exception as exc:
-        # The close reason is the analyst's verdict. Resolving the incident without it would lose the verdict
-        # for good, so the sync is repeated first. Where SecOps never answers, the incident is still resolved.
-        entry = run.index["retry"].setdefault(str(case_id), {"f": 0})
-        entry["cr"] = int(entry.get("cr") or 0) + 1
-        if entry["cr"] <= _CLOSURE_READ_RETRIES:
-            raise
-        run.log.warn(f"Unable to read how case {case_id} was closed; its incident is resolved without a verdict: {exc}")
-        details = []
-    if details and isinstance(details[0], dict):
-        row = details[0]
-        reason = str(row.get("reason") or row.get("closeReason") or "").strip()
-        root_cause = str(row.get("rootCause") or row.get("root_cause") or "").strip()
-        comment = str(row.get("comment") or row.get("closingComment") or "").strip()
+def _closure_row(run: SyncRun, case_id: int | str) -> SingleJson:
+    details = run.soar.get_case_closure_details([str(case_id)]) or []
+    return details[0] if details and isinstance(details[0], dict) else {}
+
+
+def _closure_texts(run: SyncRun, case_id: int | str, row: SingleJson) -> tuple[str, str, str]:
+    reason = str(row.get("reason") or row.get("closeReason") or "").strip()
+    root_cause = str(row.get("rootCause") or row.get("root_cause") or "").strip()
+    comment = str(row.get("comment") or row.get("closingComment") or "").strip()
     if not comment:
         try:
             comment = str(get_case_close_comment(run.soar, case_id) or "").strip()
         except Exception as exc:
             run.log.warn(f"Unable to read the closing comment of case {case_id}: {exc}")
     return reason, root_cause, comment
+
+
+def secops_closure(run: SyncRun, job_case: JobCase) -> tuple[str, str, str, bool]:
+    """Reason, root cause and closing comment of a closed SecOps case, and whether SecOps told how it was closed."""
+    case_id = job_case.case_detail.id_
+    try:
+        return (*_closure_texts(run, case_id, _closure_row(run, case_id)), True)
+    except Exception as exc:
+        # The close reason is the analyst's verdict, so the sync is repeated first. Where SecOps still does not
+        # answer, the incident is resolved now and gets the verdict on the run that can read the reason.
+        entry = run.index["retry"].setdefault(str(case_id), {"f": 0})
+        entry["cr"] = int(entry.get("cr") or 0) + 1
+        if entry["cr"] <= _CLOSURE_READ_RETRIES:
+            raise
+        run.log.warn(
+            f"Unable to read how case {case_id} was closed; its incident is resolved now and gets the verdict "
+            f"once SecOps answers: {exc}"
+        )
+        return (*_closure_texts(run, case_id, {}), False)
+
+
+def _send_owed_verdict(
+    run: SyncRun, case_id: int, state: CaseSyncState, incident: SingleJson, owed: SingleJson
+) -> None:
+    """Give a resolved incident the verdict of a close whose reason SecOps could not tell at the time."""
+    if str(incident.get("verdict") or "") != str(owed.get("v") or ""):
+        # Someone gave the incident a verdict in Vega after the close: that decision is the newer one.
+        return
+    state.fields[_OWED_VERDICT] = owed
+    try:
+        row = _closure_row(run, case_id)
+    except Exception as exc:
+        run.log.warn(f"Still unable to read how case {case_id} was closed; its verdict is owed to Vega: {exc}")
+        run.failed_writes.append("verdict")
+        return
+    reason, root_cause, comment = _closure_texts(run, case_id, row)
+    verdict = map_secops_close_reason_to_vega(reason)
+    if verdict:
+        reasoning = secops_closure_summary(reason=reason, root_cause=root_cause, comment=comment)
+        run.vega.update_incidents({
+            "incidentIds": [str(incident["id"])],
+            "verdict": {"value": verdict, "reasoning": reasoning},
+        })
+        run.log.info(f"Case {case_id}: Vega incident got the verdict of the close, {reason}.")
+        if state.insight:
+            state.insight = insight_fingerprint({**incident, "verdict": verdict, "verdictReasoning": reasoning})
+    del state.fields[_OWED_VERDICT]
 
 
 def sync_status(run: SyncRun, job_case: JobCase, state: CaseSyncState, incident: SingleJson, adopted: bool) -> bool:
@@ -378,8 +415,11 @@ def sync_status(run: SyncRun, job_case: JobCase, state: CaseSyncState, incident:
             else f"Out of step since before this job: case {case_id} is open and Vega incident {name} is "
             "resolved. The job changes neither. Close the case, or reopen the incident in Vega."
         )
+    owed = state.fields.pop(_OWED_VERDICT, None)
     try:
-        if direction == TO_SECOPS and vega == _CLOSED:
+        if owed and direction is None and vega == secops == _CLOSED:
+            _send_owed_verdict(run, case_id, state, incident, owed)
+        elif direction == TO_SECOPS and vega == _CLOSED:
             reason, root_cause = map_vega_verdict_to_secops_close(
                 str(incident.get("verdict") or ""),
                 close_reason_mapping(
@@ -402,7 +442,7 @@ def sync_status(run: SyncRun, job_case: JobCase, state: CaseSyncState, incident:
             run.log.info(f"Case {case_id}: reopened, the Vega incident was reopened.")
             secops = _OPEN
         elif direction == TO_VEGA and secops == _CLOSED:
-            reason, root_cause, comment = secops_closure(run, job_case)
+            reason, root_cause, comment, told = secops_closure(run, job_case)
             payload: SingleJson = {
                 "incidentIds": [str(incident["id"])],
                 "userStatus": constants.SYNC_RESOLVED_STATUS,
@@ -417,6 +457,9 @@ def sync_status(run: SyncRun, job_case: JobCase, state: CaseSyncState, incident:
             run.vega.update_incidents(payload)
             run.log.info(f"Case {case_id}: Vega incident resolved, the case was closed as {reason or 'unknown'}.")
             vega = _CLOSED
+            if not told:
+                state.fields[_OWED_VERDICT] = {"v": str(incident.get("verdict") or "")}
+                run.failed_writes.append("verdict")
             if verdict and state.insight:
                 # The verdict Vega now shows is this case's own closure: no insight repeats it if the case reopens.
                 state.insight = insight_fingerprint({

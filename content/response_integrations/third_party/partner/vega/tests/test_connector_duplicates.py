@@ -25,14 +25,12 @@ def _tickets_in_secops(world, *, signals: bool) -> list[str]:
 # ---------------------------------------------------------------- upgrade from 1.0
 
 
-def _version_one_install(world, incident):
-    """What 1.0 (the only version on Content Hub main) left behind for one incident.
+def _version_one_alerts(world, incident):
+    """The alerts 1.0 (the only version on Content Hub main) sent for one incident.
 
-    1.0 sent an incident alert (ticket ``Vega:<incident id>``, grouping
+    An incident alert (ticket ``Vega:<incident id>``, grouping
     ``Vega:incident:<id>``) and each signal as ``Vega:<alert id>`` grouped by
-    ``Vega:incident:<id>:related:cluster:1``. Its checkpoint kept
-    ``incident:<id>`` and the PLAIN alert id of each signal
-    (upstream/main core/case_emission.py: _append_related_alert marks ``identifier``).
+    ``Vega:incident:<id>:related:cluster:1``.
     """
     infos = [
         SimpleNamespace(
@@ -62,6 +60,12 @@ def _version_one_install(world, incident):
             )
         )
     world.secops.ingest(infos)
+
+
+def _version_one_install(world, incident):
+    """What 1.0 left behind for one incident. Its checkpoint kept ``incident:<id>`` and the PLAIN alert id of
+    each signal (upstream/main core/case_emission.py: _append_related_alert marks ``identifier``)."""
+    _version_one_alerts(world, incident)
     legacy = {
         "ingested_ids": [f"incident:{incident.id}", *incident.signal_ids],
         "watermark": iso(world.vega.now_ms)[:19] + "Z",
@@ -70,6 +74,20 @@ def _version_one_install(world, incident):
         "query_mode": "updated",
     }
     world.secops.connector_context[CONTEXT_KEY] = json.dumps(legacy)
+
+
+def _version_one_run_after_a_rollback(world, incident):
+    """1.0 ingests one incident on top of the checkpoint this version saved.
+
+    1.0 copies the saved checkpoint as it is (upstream/main
+    core/IngestionPipeline.py: ``state = dict(checkpoint)``), so this
+    version's keys stay, and it moves only its own id list and watermark.
+    """
+    _version_one_alerts(world, incident)
+    checkpoint = world.checkpoint()
+    checkpoint["ingested_ids"] += [f"incident:{incident.id}", *incident.signal_ids]
+    checkpoint["watermark"] = iso(world.vega.now_ms)[:19] + "Z"
+    world.secops.connector_context[CONTEXT_KEY] = json.dumps(checkpoint)
 
 
 def test_upgrading_from_version_one_sends_no_signal_a_second_time(world):
@@ -83,6 +101,24 @@ def test_upgrading_from_version_one_sends_no_signal_a_second_time(world):
         signal_id for signal_id in incident.signal_ids if _signal_ids_in_secops(world).count(signal_id) > 1
     )
     assert not sent_twice, f"{len(sent_twice)} of 3 signals that 1.0 had already sent were sent again"
+
+
+def test_upgrading_again_after_a_rollback_sends_nothing_version_one_ingested_meanwhile(world):
+    before = world.vega.add_incident("Before the upgrade", signals=2)
+    _version_one_install(world, before)
+    world.cycle(3, job=False)
+    world.wait(600)
+    meanwhile = world.vega.add_incident("While rolled back", signals=2)
+    _version_one_run_after_a_rollback(world, meanwhile)
+    world.wait(600)
+    late = world.vega.add_signal("Joined after the second upgrade")
+    meanwhile.signal_ids.append(late.id)
+    world.vega.touch(meanwhile)
+    world.cycle(4, job=False)
+    sent = _signal_ids_in_secops(world)
+    twice = sorted({signal_id for signal_id in sent if sent.count(signal_id) > 1})
+    assert not twice, f"{len(twice)} alert(s) that 1.0 sent during the rollback were sent again"
+    assert sent.count(late.id) == 1, "a signal that joined after the second upgrade never reached its case"
 
 
 # ---------------------------------------------------------------- upgrade with a trimmed id list

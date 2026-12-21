@@ -202,7 +202,9 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
                     break
                 stopped = self._sync_chunk(batch[start : start + _CHUNK], modified_times)
             run.index["pending"] = [
-                case_id for case_id in run.index["pending"] if case_id not in run.done or case_id in run.requeued
+                case_id
+                for case_id in run.index["pending"]
+                if case_id not in run.done or case_id in run.requeued or run.is_parked(case_id)
             ]
             self._set_watermark(modified, (run.done | settled) - run.requeued)
             if not stopped and not run.out_of_time():
@@ -302,7 +304,7 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
         probes = 0
         for case_id, modified_ms, tagged in modified:
             modified_times[case_id] = modified_ms
-            if case_id in waiting:
+            if case_id in waiting and not self.run.is_parked(case_id):
                 continue
             if int((cases.get(case_id) or {}).get("w") or 0) == modified_ms:
                 # Already synced at this exact modification time.
@@ -314,7 +316,7 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
             elif probes < PROBE_LIMIT:
                 probes += 1
                 changed.append(case_id)
-        due = [case_id for case_id in pending if self.run.is_due(case_id)]
+        due = [case_id for case_id in pending if self.run.is_due(case_id) and case_id not in changed]
         retry = self.run.index["retry"]
         # Closed cases seen for the first time come last, the oldest first: the case an alert was closed out
         # of is older than the case SecOps made for that alert.
@@ -381,8 +383,9 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
                     self.logger.error(f"Sync of case {case_id} failed (attempt {attempt}); it is tried again: {exc}")
                     continue
                 self.logger.error(
-                    f"Sync of case {case_id} failed {attempt} times; it syncs again when it or its incident changes: "
-                    f"{exc}"
+                    f"Sync of case {case_id} failed {attempt} times; it is tried again "
+                    f"{'in a few hours, or sooner' if self.run.is_parked(case_id) else 'only'} when it or its "
+                    f"incident changes: {exc}"
                 )
             else:
                 self.run.index["retry"].pop(case_id, None)

@@ -54,6 +54,10 @@ EVIDENCE_MS = 24 * 3_600_000
 # SecOps limits a job context value to 3,000,000 characters.
 _INDEX_MAX_CHARS = 2_400_000
 _RETRY_MAX_MINUTES = 30
+# After the first attempts a case is not given up: a closed case never changes again, so an outage longer
+# than those attempts left its Vega incident open for good. It is tried every few hours for about a month.
+_SLOW_RETRY_MINUTES = 360
+_SLOW_RETRY_ATTEMPTS = 120
 # Cases without the "Vega" tag that one run opens to see whether they hold Vega alerts.
 PROBE_LIMIT = 25
 _PROBED_MEMORY = 5000
@@ -411,18 +415,34 @@ class SyncRun:
         limit: int | None = _MAX_CASE_FAILURES,
         max_minutes: int = _RETRY_MAX_MINUTES,
     ) -> bool:
-        """Schedule another attempt after a pause that doubles each time. False when the attempts are used up."""
+        """Schedule another attempt after a pause that doubles each time. False when the attempts are used up.
+
+        A case whose attempts are used up counts as handled for this run and
+        stays in the queue for a slow attempt (see ``is_parked``), until
+        those are used up as well.
+        """
         retry = self.index["retry"]
         entry = retry.setdefault(case_id, {"f": 0})
         entry["f"] = int(entry.get("f") or 0) + 1
-        if limit is not None and entry["f"] >= limit:
+        parked = limit is not None and entry["f"] >= limit
+        if parked and entry["f"] >= limit + _SLOW_RETRY_ATTEMPTS:
             retry.pop(case_id, None)
             return False
-        minutes = min(2 ** (entry["f"] - 1), max_minutes)
+        minutes = min(2 ** (entry["f"] - 1), _SLOW_RETRY_MINUTES if parked else max_minutes)
         # A few seconds short of whole minutes, so the run scheduled at that minute already takes the case.
         entry["n"] = int(self.now_ms) + minutes * 60_000 - 10_000
+        if parked:
+            entry["p"] = 1
+            if case_id not in self.index["pending"]:
+                self.index["pending"].append(case_id)
+            return False
+        entry.pop("p", None)
         self.queue(case_id)
         return True
+
+    def is_parked(self, case_id: str) -> bool:
+        """True for a case that failed on every quick attempt and now waits for a slow one."""
+        return bool((self.index["retry"].get(case_id) or {}).get("p"))
 
     def is_due(self, case_id: str) -> bool:
         return int((self.index["retry"].get(case_id) or {}).get("n") or 0) <= int(self.now_ms)

@@ -89,6 +89,89 @@ def test_a_close_is_still_sent_after_vega_failed_for_longer_than_the_first_retri
     assert incident.user_status == "RESOLVED"
 
 
+def _runs_45_minutes_apart(world, runs):
+    for _ in range(runs):
+        world.cycle(1, connector=False)
+        world.wait(45 * 60)
+
+
+def test_a_close_is_sent_after_vega_refused_writes_for_two_days(world):
+    """A closed case never changes again: once the job stops trying, its Vega incident stays open for good."""
+    incident, case = _one_case(world)
+    world.vega.failing_operations["updateIncidents"] = "Internal server error"
+    world.secops.analyst_close(case, "Malicious")
+    _runs_45_minutes_apart(world, 70)
+    assert incident.user_status == "OPEN"
+    del world.vega.failing_operations["updateIncidents"]
+    _runs_45_minutes_apart(world, 16)
+    assert incident.user_status == "RESOLVED"
+
+
+def test_a_close_made_while_vega_could_not_be_read_for_twenty_minutes_is_sent_afterwards(world, monkeypatch):
+    incident, case = _one_case(world)
+    served = world.vega._getIncidents
+
+    def fails_by_id(query, variables):
+        if variables.get("incidentIds") or variables.get("vegaIncidentIds"):
+            return _error("Internal server error", error_code_name="INTERNAL_SERVER_ERROR")
+        return served(query, variables)
+
+    monkeypatch.setattr(world.vega, "_getIncidents", fails_by_id)
+    world.secops.analyst_close(case, "Malicious")
+    world.cycle(20, connector=False)
+    assert incident.user_status == "OPEN"
+    monkeypatch.setattr(world.vega, "_getIncidents", served)
+    world.cycle(25, connector=False)
+    assert incident.user_status == "RESOLVED"
+
+
+def test_a_case_that_waits_for_a_slow_retry_does_not_hold_back_the_listing_of_changed_cases(world):
+    """The job lists the cases modified after its saved time. A case that waits for weeks must not pin it."""
+    _incident, case = _one_case(world)
+    world.vega.failing_operations["updateIncidents"] = "Internal server error"
+    world.secops.analyst_close(case, "Malicious")
+    _runs_45_minutes_apart(world, 70)
+    assert int(world.secops.job_context[(JOB_ID, world._soar_job.TIMESTAMP_KEY)]) >= case.updated_ms
+
+
+def _closure_unreadable(world):
+    served = world._soar_job.get_case_closure_details
+    outage = {"on": True}
+
+    def get_case_closure_details(case_ids):
+        if outage["on"]:
+            raise RuntimeError("502 Server Error: Bad Gateway")
+        return served(case_ids)
+
+    world._soar_job.get_case_closure_details = get_case_closure_details
+    return outage
+
+
+def test_the_verdict_of_a_close_reaches_vega_once_secops_tells_how_the_case_was_closed(world):
+    """The close reason is the analyst's verdict. SecOps could not tell it for ten minutes."""
+    incident, case = _one_case(world, ai_verdict="SUSPICIOUS")
+    world.secops.analyst_close(case, "NotMalicious", "Legit action", "Confirmed with the user.")
+    outage = _closure_unreadable(world)
+    world.cycle(10, connector=False)
+    assert incident.user_status == "RESOLVED"
+    assert incident.analyst_verdict is None
+    outage["on"] = False
+    world.cycle(35, connector=False)
+    assert incident.analyst_verdict == "BENIGN"
+    assert incident.user_status == "RESOLVED"
+
+
+def test_a_verdict_given_in_vega_after_the_close_is_not_replaced_by_the_late_close_reason(world):
+    incident, case = _one_case(world, ai_verdict="SUSPICIOUS")
+    world.secops.analyst_close(case, "NotMalicious", "Legit action", "Confirmed with the user.")
+    outage = _closure_unreadable(world)
+    world.cycle(10, connector=False)
+    world.vega.edit(incident, analyst_verdict="MALICIOUS")
+    outage["on"] = False
+    world.cycle(35, connector=False)
+    assert incident.analyst_verdict == "MALICIOUS"
+
+
 def test_an_assignment_vega_refused_once_is_sent_again_when_the_case_changes(world):
     incident, case = _one_case(world)
     world.vega.refused_incident_ids.add(incident.id)

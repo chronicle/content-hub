@@ -93,6 +93,7 @@ class ConnectorState:
             state._load_legacy(raw)
         else:
             state._load_current(raw)
+            state._merge_rollback(raw)
         if state.legacy_ids:
             state._legacy_set = set(state.legacy_ids)
             # A signal is listed by its own id, as version 1.0 did, or as "<incident id>:<signal id>".
@@ -190,6 +191,30 @@ class ConnectorState:
         # A list that was never cut names everything the earlier version ingested: no incident is in doubt.
         self.legacy_cut = len(self.legacy_ids) >= _LEGACY_LIST_FULL
         self.legacy_floor = max(first_incidents, default="") if self.legacy_cut else ""
+
+    def _merge_rollback(self, raw: SingleJson) -> None:
+        """Take in what version 1.0 ingested when the integration was rolled back and then upgraded again.
+
+        Version 1.0 keeps this version's keys untouched and moves only its
+        own, so its watermark no longer matches the position saved here.
+        Without this, every incident it ingested in between is sent again.
+        The position stays where this version left it: what changed since is
+        read again, and only what neither version sent goes out.
+        """
+        watermark = str(raw.get("watermark") or "").strip()
+        if not watermark or not self.position or watermark == self.position.updated_from:
+            return
+        earlier = ConnectorState()
+        earlier._load_legacy(raw)
+        for incident_id, theirs in earlier.incidents.items():
+            mine = self.incidents.get(incident_id)
+            if mine is not None:
+                mine["s"].extend(key for key in theirs["s"] if key not in mine["s"])
+            elif not self.forgot(incident_id):
+                self.incidents[incident_id] = theirs
+        known = {key for entry in self.incidents.values() for key in entry["s"]}.union(self.legacy_signals)
+        self.legacy_signals.extend(key for key in earlier.legacy_signals if key not in known)
+        self.legacy_through = max(self.legacy_through, earlier.legacy_through)
 
     def dump(self) -> SingleJson:
         data: SingleJson = {
