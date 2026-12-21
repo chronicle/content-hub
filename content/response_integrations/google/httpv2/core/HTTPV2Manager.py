@@ -100,8 +100,8 @@ class ApiManager:
 
         allowed_host = None
         if self.restrict_domain:
-            allowed_host = parse_url(self.test_url).host
-            url_domain = parse_url(url_path).host
+            allowed_host = (parse_url(self.test_url).host or "").strip("[]").rstrip(".").lower()
+            url_domain = (parse_url(url_path).host or "").strip("[]").rstrip(".").lower()
             if url_domain != allowed_host:
                 raise HTTPV2DomainMismatchException
 

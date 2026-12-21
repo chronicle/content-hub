@@ -16,14 +16,12 @@ from __future__ import annotations
 
 import ipaddress
 import socket
-from typing import TYPE_CHECKING, Any
+from collections.abc import Mapping
+from typing import Any
 from urllib.parse import urljoin, urlparse
 
 import requests
 from urllib3.util import parse_url
-
-if TYPE_CHECKING:
-    from collections.abc import Mapping
 
 ALLOWED_SCHEMES: frozenset[str] = frozenset({"http", "https"})
 MAX_REDIRECTS: int = 10
@@ -274,9 +272,10 @@ def _url_origin(url: str) -> tuple[str, str, int]:
 
 def _strip_session_restricted_headers(session: requests.Session) -> None:
     """Remove restricted cloud metadata headers from a requests.Session."""
-    for hdr in list(session.headers.keys()):
-        if str(hdr).strip().lower() in RESTRICTED_HEADERS:
-            del session.headers[hdr]
+    if hasattr(session, "headers") and isinstance(session.headers, Mapping):
+        for hdr in list(session.headers.keys()):
+            if str(hdr).strip().lower() in RESTRICTED_HEADERS:
+                del session.headers[hdr]
 
 
 def _update_redirect_kwargs(
@@ -355,9 +354,10 @@ def send_safe_request(
     """
     current_method = method.upper()
     current_url = url
-    current_kwargs = dict(request_kwargs)
-    if current_kwargs.get("headers") is not None:
-        current_kwargs["headers"] = sanitize_headers(current_kwargs["headers"])
+    current_kwargs: dict[str, Any] = dict(request_kwargs)
+    raw_headers = current_kwargs.get("headers")
+    if isinstance(raw_headers, Mapping):
+        current_kwargs["headers"] = sanitize_headers(raw_headers)
 
     owns_session = session is None
     active_session = session if session is not None else requests.Session()

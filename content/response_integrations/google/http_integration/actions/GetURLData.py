@@ -14,6 +14,8 @@
 
 from __future__ import annotations
 
+import re
+
 from TIPCommon import extract_action_param
 
 from soar_sdk.ScriptResult import (
@@ -33,6 +35,7 @@ from ..core.ssrf_protection import send_safe_request
 
 SCRIPT_NAME = "Get URL Data"
 INTEGRATION_NAME = "HTTP"
+SCHEME_PREFIX_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
 
 
 @output_handler
@@ -89,7 +92,7 @@ def main():
                 siemplify.LOGGER.info(f"Started processing entity: {entity.identifier}")
 
                 try:
-                    if "://" not in entity.identifier:
+                    if not SCHEME_PREFIX_RE.match(entity.identifier):
                         siemplify.LOGGER.info("No schema in the URL. Prepending http://")
                         url = "http://" + entity.identifier
                     else:

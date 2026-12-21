@@ -331,8 +331,9 @@ def send_safe_request(
         validate_url(current_url)
 
         if allowed_host is not None:
-            current_host = (parse_url(current_url).host or "").lower()
-            if current_host != allowed_host.lower():
+            current_host = (parse_url(current_url).host or "").strip("[]").rstrip(".").lower()
+            normalized_allowed = allowed_host.strip("[]").rstrip(".").lower()
+            if current_host != normalized_allowed:
                 exc_cls = domain_mismatch_exc or ValueError
                 raise exc_cls
 
