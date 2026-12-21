@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from TIPCommon.base.action import Action
-
+from ..core.base_action import VegaApiAction
+from ..core.case_context import current_incident_id
 from ..core.case_events import case_events
 from ..core.constants import EXTRACT_RESET_PASSWORD_USER_SCRIPT_NAME
 from ..core.mapping import reset_password_users_from_payload
@@ -17,13 +17,7 @@ def _event_payload(event: Any) -> dict[str, Any]:
         extra = getattr(event, "additional_properties", None)
         if isinstance(extra, dict):
             payload.update(extra)
-        for key in (
-            "recommended_actions",
-            "recommendedActions",
-            "vega_reset_password_user",
-            "details",
-            "user",
-        ):
+        for key in ("recommended_actions", "recommendedActions", "vega_reset_password_user", "details", "user"):
             value = getattr(event, key, None)
             if value not in (None, ""):
                 payload.setdefault(key, value)
@@ -35,17 +29,19 @@ def _event_payload(event: Any) -> dict[str, Any]:
     return payload
 
 
-class ExtractResetPasswordUser(Action):
-    """Read Okta reset target emails from case recommendedActions."""
+class ExtractResetPasswordUser(VegaApiAction):
+    """Return the users Vega recommends a password reset for on this case's incident."""
 
     def __init__(self) -> None:
         super().__init__(EXTRACT_RESET_PASSWORD_USER_SCRIPT_NAME)
 
-    def _init_api_clients(self) -> None:
-        """No remote API client."""
-
     def _perform_action(self, _=None) -> None:
         users: list[str] = []
+        incident_id = current_incident_id(self.soar_action)
+        if incident_id:
+            # Vega's recommended actions belong to the incident. The case's
+            # events are the signals' raw events and do not carry them.
+            users.extend(reset_password_users_from_payload(self.api_client.get_incident(incident_id) or {}))
         for event in case_events(self.soar_action):
             for user in reset_password_users_from_payload(_event_payload(event)):
                 if user not in users:
@@ -53,9 +49,9 @@ class ExtractResetPasswordUser(Action):
         self.json_results = {"user_id": ",".join(users), "users": users}
         if not users:
             self.result_value = False
-            self.output_message = "No reset_user_password target email was found on this case."
+            self.output_message = "Vega recommends no password reset on this case's incident."
             return
-        self.output_message = f"Found Okta reset target(s): {', '.join(users)}."
+        self.output_message = f"Vega recommends a password reset for: {', '.join(users)}."
 
 
 def main() -> None:

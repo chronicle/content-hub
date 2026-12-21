@@ -51,7 +51,11 @@ def _case_alerts(siemplify: Any) -> list[Any]:
                 for alert in group:
                     _add(alert)
                 break
-    _add(getattr(siemplify, "current_alert", None))
+    try:
+        _add(getattr(siemplify, "current_alert", None))
+    except Exception:
+        # An action that runs on a whole case has no current alert, and some SDK versions raise there.
+        pass
     return alerts
 
 

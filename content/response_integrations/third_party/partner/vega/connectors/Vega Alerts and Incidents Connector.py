@@ -1,19 +1,10 @@
 """
 Vega Alerts and Incidents Connector.
 
-1. Read connector configuration (API, entities, filters, Has Related Incidents).
-2. IngestionPipeline applies those filters:
-   - Incidents+Alerts+Yes: one incident-only case, plus related Vega alerts
-     that share one source grouping identifier. SecOps groups them up to
-     the tenant maxAlertsInCase.
-   - Incidents+Alerts+No: incident-only case plus standalone unrelated alerts.
-   - Incidents only: Vega Incident cases only (no related or unrelated alerts).
-   - Alerts+Yes: one case per related Vega alert (no incident case).
-   - Alerts+No: one case per unrelated Vega alert.
-   Each packaged record is a SOAR alert inside its case.
-3. Packager turns records into SOAR AlertInfo objects. Optional outbound
-   sync sets Vega userStatus to RESOLVED when the matching SOAR case closes
-   (incident case → incident only; related-alert or alert case → those alerts only).
+Reads the Vega incidents that changed since the last run and sends each
+incident's signals as SecOps alerts that share the grouping identifier
+``Vega:incident:<id>``, so one incident is one case and one signal is one
+alert. The Sync Cases job maintains the case itself.
 """
 
 from __future__ import annotations
@@ -28,38 +19,52 @@ from soar_sdk.SiemplifyConnectors import SiemplifyConnectorExecution
 from soar_sdk.SiemplifyUtils import output_handler
 
 from ..core.AlertPackager import create_alerts
+from ..core.connection import resolve_connection
 from ..core.constants import (
+    ALERT_LIMIT_PROPERTY_KEY,
     CHECKPOINT_PROPERTY_KEY,
     CONNECTOR_NAME,
+    CONNECTOR_REQUESTS_PER_MINUTE,
+    DEVICE_PRODUCT,
+    GROUPING_CHECK_GRACE_RUNS,
+    GROUPING_CHECK_PROPERTY_KEY,
     INGEST_STOP_BUFFER_SECONDS,
+    LEGACY_FILTERS_PROPERTY_KEY,
+    MAX_ALERTS_IN_CASE_DEFAULT,
+    MAX_ALERTS_IN_CASE_MAX,
+    MAX_ALERTS_IN_CASE_MIN,
+    MAX_EVENTS_PER_ALERT_DEFAULT,
+    MAX_EVENTS_PER_ALERT_MAX,
+    MAX_EVENTS_PER_ALERT_MIN,
     PARAM_ACCESS_KEY,
     PARAM_ACCESS_KEY_ID,
-    PARAM_ALERT_SEVERITIES,
-    PARAM_ALERT_STATUSES,
-    PARAM_ALERT_VERDICTS,
     PARAM_API_ROOT,
     PARAM_BACKFILL,
-    PARAM_ENTITIES,
-    PARAM_FETCH_RELATED_ALERT_METADATA,
-    PARAM_HAS_RELATED,
+    PARAM_GROUPING_VERIFIED,
     PARAM_INCIDENT_INVESTIGATION_STATUSES,
     PARAM_INCIDENT_SEVERITIES,
     PARAM_INCIDENT_USER_STATUSES,
     PARAM_INCIDENT_VERDICTS,
+    PARAM_INCLUDE_BENIGN,
     PARAM_LOOKBACK,
+    PARAM_MAX_ALERTS_IN_CASE,
+    PARAM_MAX_EVENTS_IN_ALERT,
     PARAM_PYTHON_TIMEOUT,
-    PARAM_SYNC,
     PARAM_VERIFY_SSL,
+    PARAM_WAIT_FOR_VERDICT,
     PYTHON_PROCESS_TIMEOUT_DEFAULT,
     PYTHON_TIMEOUT_MAX,
     PYTHON_TIMEOUT_MIN,
-    REMEDIATION_PROPERTY_KEY,
+    SECOPS_DEFAULT_ALERTS_PER_CASE,
     TEST_RUN_MAX_FETCH,
+    TRIAGED_INVESTIGATION_STATUSES,
+    VERDICTS_WITHOUT_BENIGN,
 )
 from ..core.IngestionPipeline import IngestionPipeline
-from ..core.Remediator import SoarRemediator, ingest_skip_ids, ingest_sync_refs
+from ..core.secops_cases import alert_grouping_limit, grouping_rule_problem
 from ..core.utils import (
     ConnectorConfig,
+    coerce_int_in_range,
     format_test_connection_summary,
     format_user_facing_error,
     parse_int_in_range,
@@ -142,39 +147,126 @@ def _clear_captured_output(siemplify: SiemplifyConnectorExecution) -> None:
             stderr.seek(0)
 
 
+def _environment(siemplify: SiemplifyConnectorExecution) -> str:
+    try:
+        return str(siemplify.context.connector_info.environment or "")
+    except Exception:
+        return ""
+
+
 def _read_params(siemplify: SiemplifyConnectorExecution) -> dict[str, Any]:
-    """Read connector configuration parameters into a plain dict."""
+    """Read connector configuration parameters into a plain dict.
+
+    The Vega key is the connector's own when its two key fields are filled,
+    else the key of the Vega integration instance of the connector's
+    environment, with that instance's API Root and Verify SSL.
+    """
+    connection = resolve_connection(
+        siemplify,
+        {
+            PARAM_API_ROOT: siemplify.extract_connector_param(param_name=PARAM_API_ROOT),
+            PARAM_ACCESS_KEY_ID: siemplify.extract_connector_param(param_name=PARAM_ACCESS_KEY_ID),
+            PARAM_ACCESS_KEY: siemplify.extract_connector_param(param_name=PARAM_ACCESS_KEY),
+            PARAM_VERIFY_SSL: siemplify.extract_connector_param(param_name=PARAM_VERIFY_SSL),
+        },
+        _environment(siemplify),
+        "connector",
+    )
     return {
-        "api_root": siemplify.extract_connector_param(param_name=PARAM_API_ROOT),
-        "access_key_id": siemplify.extract_connector_param(param_name=PARAM_ACCESS_KEY_ID),
-        "access_key": siemplify.extract_connector_param(param_name=PARAM_ACCESS_KEY),
-        "verify_ssl": siemplify.extract_connector_param(param_name=PARAM_VERIFY_SSL, default_value="true"),
-        "entities_raw": siemplify.extract_connector_param(param_name=PARAM_ENTITIES, default_value="Alerts,Incidents"),
+        "api_root": connection.api_root,
+        "access_key_id": connection.access_key_id,
+        "access_key": connection.access_key,
+        "verify_ssl": "true" if connection.verify_ssl else "false",
+        "key_source": connection.source,
         "lookback_minutes": siemplify.extract_connector_param(param_name=PARAM_LOOKBACK, default_value="5"),
-        "backfill_days": siemplify.extract_connector_param(param_name=PARAM_BACKFILL, default_value="30"),
-        "alert_severities": siemplify.extract_connector_param(param_name=PARAM_ALERT_SEVERITIES, default_value=""),
-        "alert_statuses": siemplify.extract_connector_param(param_name=PARAM_ALERT_STATUSES, default_value=""),
-        "alert_verdicts": siemplify.extract_connector_param(param_name=PARAM_ALERT_VERDICTS, default_value=""),
-        "has_related": siemplify.extract_connector_param(param_name=PARAM_HAS_RELATED, default_value="Yes,No"),
+        "backfill_days": siemplify.extract_connector_param(param_name=PARAM_BACKFILL, default_value="1"),
+        "max_alerts_in_case": siemplify.extract_connector_param(
+            param_name=PARAM_MAX_ALERTS_IN_CASE,
+            is_mandatory=False,
+            default_value="",
+        )
+        or str(MAX_ALERTS_IN_CASE_DEFAULT),
+        "max_events_in_alert": siemplify.extract_connector_param(
+            param_name=PARAM_MAX_EVENTS_IN_ALERT,
+            is_mandatory=False,
+            default_value=str(MAX_EVENTS_PER_ALERT_DEFAULT),
+        ),
+        "grouping_verified": siemplify.extract_connector_param(
+            param_name=PARAM_GROUPING_VERIFIED, is_mandatory=False, default_value="false"
+        ),
         "incident_severities": siemplify.extract_connector_param(
             param_name=PARAM_INCIDENT_SEVERITIES, default_value=""
         ),
         "incident_user_statuses": siemplify.extract_connector_param(
             param_name=PARAM_INCIDENT_USER_STATUSES, default_value=""
         ),
-        "incident_investigation_statuses": siemplify.extract_connector_param(
-            param_name=PARAM_INCIDENT_INVESTIGATION_STATUSES, default_value=""
-        ),
-        "incident_verdicts": siemplify.extract_connector_param(param_name=PARAM_INCIDENT_VERDICTS, default_value=""),
+        **_triage_filters(siemplify),
         "python_timeout": siemplify.extract_connector_param(
             param_name=PARAM_PYTHON_TIMEOUT,
             default_value=PYTHON_PROCESS_TIMEOUT_DEFAULT,
         ),
-        "fetch_related_alert_metadata": siemplify.extract_connector_param(
-            param_name=PARAM_FETCH_RELATED_ALERT_METADATA, default_value="false"
-        ),
-        "sync_close": siemplify.extract_connector_param(param_name=PARAM_SYNC, default_value="true"),
     }
+
+
+def _triage_filters(siemplify: SiemplifyConnectorExecution) -> dict[str, str]:
+    """Which investigation states and verdicts let an incident get its case, from Wait for Vega Verdict and
+    Include Benign Incidents.
+
+    A connector instance saved by an earlier build, and not updated since,
+    has the two lists those switches replaced. Its lists stand as they are.
+    """
+    saved = getattr(siemplify, "parameters", None) or {}
+    if PARAM_INCIDENT_INVESTIGATION_STATUSES in saved or PARAM_INCIDENT_VERDICTS in saved:
+        legacy = {
+            "incident_investigation_statuses": str(saved.get(PARAM_INCIDENT_INVESTIGATION_STATUSES) or ""),
+            "incident_verdicts": str(saved.get(PARAM_INCIDENT_VERDICTS) or ""),
+        }
+        # Kept so that, once the instance is updated, the connector can say what its two switches changed.
+        with suppress(Exception):
+            _write_json(siemplify, _connector_id(siemplify), LEGACY_FILTERS_PROPERTY_KEY, legacy)
+        return legacy
+    wait = truthy(siemplify.extract_connector_param(param_name=PARAM_WAIT_FOR_VERDICT, default_value="true"))
+    benign = truthy(siemplify.extract_connector_param(param_name=PARAM_INCLUDE_BENIGN, default_value="false"))
+    chosen = {
+        "incident_investigation_statuses": TRIAGED_INVESTIGATION_STATUSES if wait else "",
+        "incident_verdicts": "" if benign else VERDICTS_WITHOUT_BENIGN,
+    }
+    _tell_what_the_update_changed(siemplify, wait=wait, benign=benign)
+    return chosen
+
+
+def _tell_what_the_update_changed(siemplify: SiemplifyConnectorExecution, *, wait: bool, benign: bool) -> None:
+    """Once, after an instance of an earlier build was updated: where the two switches differ from its lists."""
+    try:
+        legacy = _read_json(siemplify, _connector_id(siemplify), LEGACY_FILTERS_PROPERTY_KEY)
+    except Exception:
+        return
+    if not legacy or legacy.get("told"):
+        return
+    statuses = {item.strip().upper() for item in str(legacy.get("incident_investigation_statuses") or "").split(",")}
+    verdicts = {item.strip().upper() for item in str(legacy.get("incident_verdicts") or "").split(",")}
+    waited = bool(statuses - {""}) and not statuses & {"NEW", "INVESTIGATING"}
+    took_benign = not (verdicts - {""}) or "BENIGN" in verdicts
+    changes = []
+    if waited != wait:
+        changes.append(
+            f"{PARAM_WAIT_FOR_VERDICT} is {'on' if wait else 'off'}: a new incident's case now opens "
+            + ("when Vega's investigation ends, at most 15 minutes later." if wait else "at once.")
+        )
+    if took_benign != benign:
+        changes.append(
+            f"{PARAM_INCLUDE_BENIGN} is {'on' if benign else 'off'}: incidents Vega found benign "
+            + ("now get a case." if benign else "now get no case.")
+        )
+    if changes:
+        siemplify.LOGGER.warn(
+            "This connector instance was updated, and two switches replaced its lists "
+            f"{PARAM_INCIDENT_INVESTIGATION_STATUSES} and {PARAM_INCIDENT_VERDICTS}. "
+            + " ".join(changes)
+            + " Change the switches in the connector to go back to how it worked."
+        )
+    with suppress(Exception):
+        _write_json(siemplify, _connector_id(siemplify), LEGACY_FILTERS_PROPERTY_KEY, {**legacy, "told": 1})
 
 
 def _validate_params(params: dict[str, Any]) -> None:
@@ -184,13 +276,8 @@ def _validate_params(params: dict[str, Any]) -> None:
             api_root=params["api_root"],
             access_key_id=params["access_key_id"],
             access_key=params["access_key"],
-            entities_raw=params["entities_raw"],
             lookback_minutes=params["lookback_minutes"],
             backfill_days=params["backfill_days"],
-            alert_severities=params["alert_severities"],
-            alert_statuses=params["alert_statuses"],
-            alert_verdicts=params["alert_verdicts"],
-            has_related=params["has_related"],
             incident_severities=params["incident_severities"],
             incident_user_statuses=params["incident_user_statuses"],
             incident_investigation_statuses=params["incident_investigation_statuses"],
@@ -200,38 +287,181 @@ def _validate_params(params: dict[str, Any]) -> None:
     )
 
 
+def _resolve_max_limits(
+    params: dict[str, Any],
+) -> tuple[int, int, list[str]]:
+    """Resolve Max Alerts / Max Events, falling back to defaults when invalid."""
+    notes: list[str] = []
+    max_alerts, alert_note = coerce_int_in_range(
+        params.get("max_alerts_in_case"),
+        PARAM_MAX_ALERTS_IN_CASE,
+        -(10**9),
+        10**9,
+        MAX_ALERTS_IN_CASE_DEFAULT,
+    )
+    if alert_note:
+        notes.append(alert_note)
+    elif not MAX_ALERTS_IN_CASE_MIN <= max_alerts <= MAX_ALERTS_IN_CASE_MAX:
+        # A value outside the range becomes the nearest allowed one: 0 becomes 1.
+        nearest = min(max(max_alerts, MAX_ALERTS_IN_CASE_MIN), MAX_ALERTS_IN_CASE_MAX)
+        notes.append(
+            f"{PARAM_MAX_ALERTS_IN_CASE} {max_alerts} is outside {MAX_ALERTS_IN_CASE_MIN}-{MAX_ALERTS_IN_CASE_MAX}; "
+            f"using {nearest}."
+        )
+        max_alerts = nearest
+    max_events, event_note = coerce_int_in_range(
+        params.get("max_events_in_alert"),
+        PARAM_MAX_EVENTS_IN_ALERT,
+        MAX_EVENTS_PER_ALERT_MIN,
+        MAX_EVENTS_PER_ALERT_MAX,
+        MAX_EVENTS_PER_ALERT_DEFAULT,
+    )
+    if event_note:
+        notes.append(event_note)
+    return max_alerts, max_events, notes
+
+
+_GROUPING_PROBLEMS = {
+    "missing": (
+        "SecOps has no alert grouping rule for product Vega, and without it the signals of one incident would not "
+        "arrive in one case. The Sync Cases job creates the rule on its first run, once. To add it by hand: "
+        "Settings, Alert Grouping, a rule with Category Product, Product Vega, Group By Source Grouping Identifier."
+    ),
+    "other": (
+        "The alert grouping rule for product Vega does not group by Source Grouping Identifier, so the signals of "
+        "one incident would not arrive in one case. Change the rule under Settings, Alert Grouping: Group By "
+        "Source Grouping Identifier."
+    ),
+}
+
+
+_GROUPING_UNVERIFIED = (
+    "The connector could not check how SecOps groups the alerts of product Vega. One incident is one case only "
+    "while a rule groups product Vega by Source Grouping Identifier. Confirm that under Settings, Alert Grouping, "
+    "then turn on the connector parameter Alert Grouping Verified."
+)
+
+
+def _grouping_block(siemplify: SiemplifyConnectorExecution, params: dict[str, Any], *, remember: bool = True) -> str:
+    """Why the connector must not send now, or "" when it may.
+
+    It sends when SecOps says that a rule groups product Vega by source
+    grouping identifier. Where SecOps cannot be asked, an administrator
+    says so with Alert Grouping Verified. A check that worked and then
+    stops answering does not stop the connector at once: it goes on for
+    about an hour of runs.
+    """
+    problem = grouping_rule_problem(siemplify, DEVICE_PRODUCT)
+    identifier = _connector_id(siemplify)
+    try:
+        seen = _read_json(siemplify, identifier, GROUPING_CHECK_PROPERTY_KEY)
+    except Exception:
+        seen = {}
+    if problem in _GROUPING_PROBLEMS:
+        if remember and seen.get("ok"):
+            # The rule is gone or wrong now: an earlier good check no longer counts for anything.
+            try:
+                _write_json(siemplify, identifier, GROUPING_CHECK_PROPERTY_KEY, {"ok": 0, "misses": 0})
+            except Exception:
+                pass
+        return _GROUPING_PROBLEMS[problem]
+    misses = int(seen.get("misses") or 0) + 1 if problem else 0
+    allowed = (
+        not problem
+        or truthy(params.get("grouping_verified"))
+        or (bool(seen.get("ok")) and misses <= GROUPING_CHECK_GRACE_RUNS)
+    )
+    if remember and (problem or not seen.get("ok") or seen.get("misses")):
+        try:
+            _write_json(
+                siemplify,
+                identifier,
+                GROUPING_CHECK_PROPERTY_KEY,
+                {"ok": 1 if not problem else seen.get("ok") or 0, "misses": misses},
+            )
+        except Exception:
+            pass
+    if allowed and problem:
+        siemplify.LOGGER.info(
+            "SecOps did not let the connector check the alert grouping rule for product Vega; it goes by "
+            + ("Alert Grouping Verified." if truthy(params.get("grouping_verified")) else "its last check.")
+        )
+    return "" if allowed else _GROUPING_UNVERIFIED
+
+
+def _secops_alert_limit(siemplify: SiemplifyConnectorExecution) -> int | None:
+    """SecOps's own limit of alerts per case, or None when it cannot be read.
+
+    Above it SecOps starts a second case for the same incident. The Sync
+    Alerts job merges such cases again, but a case that never splits is
+    better, so the connector stays within the limit where it can read it.
+    """
+    identifier = _connector_id(siemplify)
+    try:
+        limit = alert_grouping_limit(siemplify)
+    except Exception:
+        limit = None
+    try:
+        known = _read_json(siemplify, identifier, ALERT_LIMIT_PROPERTY_KEY).get("limit")
+        if limit is None:
+            # One failed read must not change how many signals a case gets: the last answer stands.
+            return int(known) if known else None
+        if limit != known:
+            _write_json(siemplify, identifier, ALERT_LIMIT_PROPERTY_KEY, {"limit": limit})
+    except Exception:
+        pass
+    return limit
+
+
 def _build_manager_and_pipeline(
     siemplify: SiemplifyConnectorExecution,
     params: dict[str, Any],
-) -> tuple[VegaManager, IngestionPipeline]:
+) -> tuple[VegaManager, IngestionPipeline, int, list[str]]:
     """Construct VegaManager and IngestionPipeline from connector params."""
+    max_alerts, max_events, notes = _resolve_max_limits(params)
+    limit = None if params.get("is_test_run") else _secops_alert_limit(siemplify)
+    if limit is not None and limit < max_alerts:
+        siemplify.LOGGER.info(
+            f"SecOps groups at most {limit} alerts into one case (Settings, Alert Grouping), so a case gets the "
+            f"{limit} highest-ranked signals of its incident, not {max_alerts}."
+        )
+        max_alerts = limit
+    elif limit is None and not params.get("is_test_run") and max_alerts == MAX_ALERTS_IN_CASE_DEFAULT:
+        # The default means "as many as SecOps allows". Where that cannot be read, SecOps's own default is the
+        # safe number: above the real limit SecOps would start a second case for the same incident.
+        siemplify.LOGGER.info(
+            f"SecOps's limit of alerts per case cannot be read here, so a case gets the "
+            f"{SECOPS_DEFAULT_ALERTS_PER_CASE} highest-ranked signals of its incident. To change that, set "
+            f"{PARAM_MAX_ALERTS_IN_CASE} to the value of Max. alerts grouped into a case in SecOps."
+        )
+        max_alerts = SECOPS_DEFAULT_ALERTS_PER_CASE
+    for note in notes:
+        siemplify.LOGGER.warn(note)
     manager = VegaManager(
         VegaClientConfig(
             api_root=params["api_root"],
             access_key_id=params["access_key_id"],
             access_key=params["access_key"],
             verify_ssl=truthy(params.get("verify_ssl", True)),
+            requests_per_minute=CONNECTOR_REQUESTS_PER_MINUTE,
         ),
         logger_instance=siemplify.LOGGER,
+        soar=siemplify,
     )
     pipeline = IngestionPipeline(
         manager=manager,
-        entities_raw=params["entities_raw"],
         lookback_minutes=params["lookback_minutes"],
         backfill_days=params["backfill_days"],
-        alert_severities=params["alert_severities"],
-        alert_statuses=params["alert_statuses"],
-        alert_verdicts=params["alert_verdicts"],
-        has_related=params["has_related"],
         incident_severities=params["incident_severities"],
         incident_user_statuses=params["incident_user_statuses"],
         incident_investigation_statuses=params["incident_investigation_statuses"],
         incident_verdicts=params["incident_verdicts"],
-        fetch_related_alert_metadata=truthy(params.get("fetch_related_alert_metadata")),
+        max_alerts_in_case=max_alerts,
+        max_events_in_alert=max_events,
         max_fetch=TEST_RUN_MAX_FETCH if params.get("is_test_run") else None,
         logger_instance=siemplify.LOGGER,
     )
-    return manager, pipeline
+    return manager, pipeline, max_events, notes
 
 
 def _compute_deadline(python_timeout: Any) -> float:
@@ -243,91 +473,55 @@ def _compute_deadline(python_timeout: Any) -> float:
         PYTHON_TIMEOUT_MAX,
         default=int(PYTHON_PROCESS_TIMEOUT_DEFAULT),
     )
-    budget = max(timeout_seconds - INGEST_STOP_BUFFER_SECONDS, 15)
-    return time.monotonic() + budget
-
-
-def _run_close_sync(
-    siemplify: SiemplifyConnectorExecution,
-    manager: VegaManager,
-    records: list[tuple[str, SingleJson]],
-) -> None:
-    """Resolve matching Vega entities when tracked SOAR cases have closed."""
-    rem_state = _read_json(siemplify, _connector_id(siemplify), REMEDIATION_PROPERTY_KEY)
-    remediator = SoarRemediator(
-        manager=manager,
-        siemplify=siemplify,
-        logger_instance=siemplify.LOGGER,
-    )
-    rem_result = remediator.run_once(
-        rem_state,
-        skip_ids=ingest_skip_ids(records),
-        ingest_refs=ingest_sync_refs(records),
-    )
-    if rem_result.get("message"):
-        siemplify.LOGGER.info(rem_result["message"])
-    if rem_result.get("state"):
-        _write_json(
-            siemplify,
-            _connector_id(siemplify),
-            REMEDIATION_PROPERTY_KEY,
-            rem_result["state"],
-        )
+    # Stop early enough to hand the alerts over and save the position, also when the timeout is short.
+    buffer = min(INGEST_STOP_BUFFER_SECONDS, timeout_seconds * 0.4)
+    return time.monotonic() + (timeout_seconds - buffer)
 
 
 def _run_test_connection(siemplify: SiemplifyConnectorExecution, params: dict[str, Any]) -> tuple[list[Any], str]:
     """Ping Vega, preview matching records, and return sample AlertInfo packages."""
     _validate_params(params)
-    manager, pipeline = _build_manager_and_pipeline(siemplify, params)
-    manager.test_connection()
+    _manager, pipeline, _max_events, notes = _build_manager_and_pipeline(siemplify, params)
+    _manager.test_connection()
+    blocked = _grouping_block(siemplify, params, remember=False)
+    if blocked:
+        notes = [*notes, f"The connector sends nothing yet. {blocked}"]
     preview = pipeline.preview()
-    alerts = create_alerts(preview.get("records") or [], siemplify, None)
+    # Test UI: keep packages light so up to TEST_RUN_MAX_FETCH samples return.
+    alerts = create_alerts(preview.get("records") or [], siemplify, None, max_events_in_alert=0)
     summary = format_test_connection_summary(
         incident_count=preview.get("incident_count") or 0,
-        related_alert_count=preview.get("related_alert_count") or 0,
-        unrelated_alert_count=preview.get("unrelated_alert_count") or 0,
-        total_alert_count=preview.get("total_alert_count") or 0,
         sample_count=len(alerts),
-        include_incidents=bool(preview.get("include_incidents")),
-        include_related=bool(preview.get("include_related")),
-        include_unrelated=bool(preview.get("include_unrelated")),
+        notes=notes,
     )
     return alerts, summary
 
 
 def _run_ingest(siemplify: SiemplifyConnectorExecution, params: dict[str, Any]) -> list[Any]:
-    """Run one ingest cycle, update checkpoint, and optionally close-sync to Vega."""
+    """Run one ingest cycle and update the checkpoint."""
     _validate_params(params)
-    manager, pipeline = _build_manager_and_pipeline(siemplify, params)
-    manager.test_connection()
+    blocked = _grouping_block(siemplify, params)
+    if blocked:
+        # Nothing is read and the position stays where it is: the next run starts from the same place.
+        siemplify.LOGGER.error(f"Nothing is sent yet: {blocked}")
+        if not _read_json(siemplify, _connector_id(siemplify), CHECKPOINT_PROPERTY_KEY):
+            # A connector that waits from its first run starts later from where it would have started now.
+            _manager, pipeline, _max_events, _notes = _build_manager_and_pipeline(siemplify, params)
+            _write_json(siemplify, _connector_id(siemplify), CHECKPOINT_PROPERTY_KEY, pipeline.first_position())
+        return []
+    _manager, pipeline, max_events, _notes = _build_manager_and_pipeline(siemplify, params)
     checkpoint = _read_json(siemplify, _connector_id(siemplify), CHECKPOINT_PROPERTY_KEY)
     deadline = _compute_deadline(params["python_timeout"])
     summary = pipeline.run(checkpoint=checkpoint, deadline_monotonic=deadline)
     records = summary.get("records") or []
-    alerts = create_alerts(records, siemplify, siemplify.LOGGER)
-    incident_packages = sum(1 for kind, _record in records if kind == "Incident")
-    alert_packages = sum(1 for kind, _record in records if kind == "Alert")
-    siemplify.LOGGER.info(
-        f"Step 7 — handing {len(alerts)} alert package(s) to SecOps "
-        f"({incident_packages} incident, {alert_packages} alert). "
-        "This is the full list. The connector does not trim it to 250. "
-        "SecOps creates the cases after this handoff. "
-        f"If the case queue total is lower than {len(alerts)}, SecOps kept "
-        "fewer packages than this run returned."
-    )
-    if summary.get("incomplete"):
-        siemplify.LOGGER.info(
-            "Cycle stopped early to avoid connector timeout; next run resumes "
-            f"from watermark {(summary.get('checkpoint') or {}).get('watermark')}."
-        )
+    alerts = create_alerts(records, siemplify, siemplify.LOGGER, max_events_in_alert=max_events)
+    siemplify.LOGGER.info(f"Handing {len(alerts)} alert(s) to SecOps.")
     _write_json(
         siemplify,
         _connector_id(siemplify),
         CHECKPOINT_PROPERTY_KEY,
         summary.get("checkpoint") or {},
     )
-    if (not summary.get("incomplete")) and truthy(params.get("sync_close")):
-        _run_close_sync(siemplify, manager, records)
     return alerts
 
 

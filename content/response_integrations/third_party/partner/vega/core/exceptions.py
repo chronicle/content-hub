@@ -31,5 +31,17 @@ class VegaRateLimitException(VegaException):
     """HTTP 429 after bounded retries."""
 
 
-class VegaTimeoutException(VegaException):
+class VegaUnavailableException(VegaException):
+    """Vega could not be reached or answered with a server error. Nothing is wrong with the request itself."""
+
+
+class VegaTimeoutException(VegaUnavailableException):
     """Connect or read timeout."""
+
+
+class VegaConnectionException(VegaValidationException, VegaUnavailableException):
+    """No connection to the API root: a wrong address, or Vega is unreachable."""
+
+
+class VegaDeadlineException(VegaException):
+    """The script's own time limit was reached before the request could be sent."""

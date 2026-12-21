@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from core.constants import ALERT_EVENTS_ID_BATCH, GET_ALERT_EVENTS_QUERY
-from core.rate_limit import RateLimitController
-from core.VegaManager import VegaClientConfig, VegaManager, events_for_alert_bucket
+from vega.core.alert_events_parse import events_for_alert_bucket
+from vega.core.constants import ALERT_EVENTS_ID_BATCH, GET_ALERT_EVENTS_QUERY
+from vega.core.rate_limit import RateLimitController
+from vega.core.VegaManager import VegaClientConfig, VegaManager
 
 
 class _DummySession:

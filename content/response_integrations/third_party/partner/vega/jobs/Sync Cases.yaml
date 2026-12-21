@@ -1,0 +1,96 @@
+name: Sync Cases
+parameters:
+-   name: Environment Name
+    default_value: Default Environment
+    type: string
+    description: 'The SecOps environment whose Vega cases this job maintains: the environment
+        of the connector. Create one job instance per environment.'
+    is_mandatory: true
+-   name: API Root
+    default_value: ''
+    type: string
+    description: 'Leave empty to use the Vega integration instance of the environment. Only with
+        the job''s own Access Key: https://api.vega.io, or https://api.eu.vega.io for an EU
+        organization.'
+    is_mandatory: false
+-   name: Access Key
+    default_value: ''
+    type: password
+    description: Leave empty to use the Vega integration instance of the environment.
+    is_mandatory: false
+-   name: Access Key ID
+    default_value: ''
+    type: password
+    description: Leave empty to use the Vega integration instance of the environment.
+    is_mandatory: false
+-   name: Verify SSL
+    default_value: true
+    type: boolean
+    description: Only with the job's own Access Key. Verify the TLS certificate of the Vega API.
+    is_mandatory: false
+-   name: Max Hours Backwards
+    default_value: 24
+    type: integer
+    description: 'First run only: how many hours back to look for Vega cases that need syncing.
+        Later runs continue where the last one stopped, however long ago that was.'
+    is_mandatory: true
+-   name: Sync Assignee Both Ways
+    default_value: true
+    type: boolean
+    description: 'Case owner and Vega assignees, matched by email. On: a change on either side
+        is copied to the other. A new case owner takes the previous owner''s place among the
+        assignees, and a case given to a role takes the previous owner off the incident. An
+        assignee added in Vega becomes the case owner. Off: only Vega''s changes are copied.'
+    is_mandatory: false
+-   name: Sync Comments Both Ways
+    default_value: true
+    type: boolean
+    description: 'Incident comments and case comments. On: a comment on either side is copied to
+        the other. Off: only Vega''s comments are copied. Copied comments start with [Vega] or
+        [SecOps] and are never copied back.'
+    is_mandatory: false
+-   name: Sync Status Both Ways
+    default_value: true
+    type: boolean
+    description: 'Resolved in Vega and closed in SecOps, and reopening. On: a change on either
+        side is copied to the other. Closing a case sets the analyst''s verdict on the incident:
+        Malicious, Benign for Not Malicious, or Inconclusive; Maintenance leaves the verdict as
+        it is. Off: only Vega''s changes are copied.'
+    is_mandatory: false
+-   name: Sync Tags Both Ways
+    default_value: true
+    type: boolean
+    description: 'Case tags and Vega labels. On: a tag added or removed on the case is added to
+        or removed from the incident''s labels, and the other way round. Off: only Vega''s labels
+        are copied. The tags Vega and Vega Verdict are the integration''s and stay in SecOps. Needs
+        the LabelsRead and LabelsWrite permissions on the Vega access key.'
+    is_mandatory: false
+-   name: Merge Vega Incidents
+    default_value: false
+    type: boolean
+    description: 'What happens in Vega when analysts merge two Vega cases in SecOps. On: the job
+        merges their incidents in Vega too, once SecOps has recorded the case merge. A merge in
+        Vega cannot be undone. Off: the incidents stay separate in Vega, and the job says so in
+        a comment on the case, and on the incident while Sync Comments Both Ways is on. A merge
+        made in Vega always merges the cases, whatever this is set to.'
+    is_mandatory: false
+-   name: Create Vega Settings
+    default_value: true
+    type: boolean
+    description: 'On: the job creates in SecOps what the integration needs and does not find,
+        once: the alert grouping rule and the tag rule for product Vega, and the case custom fields
+        Vega Incident ID, Vega Verdict, Vega Severity, Vega Data Sources and Vega Created, plus
+        Vega Scope once an incident outside the Global scope arrives. Off: the job only says in its
+        log what is missing. Custom fields are filled wherever they exist.'
+    is_mandatory: false
+description: Maintains the SecOps case of every Vega incident and keeps the two in step. Gives
+    the case the incident's title with Vega's verdict in front, its description, priority, tags
+    and custom fields, and posts Vega's investigation as an insight when it completes and again
+    when the verdict changes. Copies owner, comments, tags and status both ways, and merges the
+    cases of incidents that were merged in Vega. A name or description an analyst wrote stays. A
+    priority someone sets in SecOps stays unless Vega's own priority later rises above it, and
+    never changes Vega's severity or verdict. Run it every minute.
+documentation_link: https://docs.vega.io/
+integration: Vega
+creator: admin
+run_interval_in_seconds: 60

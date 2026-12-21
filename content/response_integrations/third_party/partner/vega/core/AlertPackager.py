@@ -1,30 +1,96 @@
-"""Build SOAR AlertInfo packages from Vega alerts and incidents."""
+"""Build SOAR AlertInfo packages from Vega signals (incident-linked alerts)."""
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 if TYPE_CHECKING:
     from TIPCommon.types import SingleJson
 
-from .alert_event_mapping import build_vega_alert_event_dict
+from .alert_event_mapping import (
+    build_signal_summary_event_dict,
+    build_vega_alert_event_dict,
+)
 from .constants import (
+    CASE_DESCRIPTION_MAX_CHARS,
     DEVICE_PRODUCT,
     ENTITY_TYPE_ALERT,
-    MAX_EVENTS_PER_ALERT,
+    MAX_EVENTS_PER_ALERT_DEFAULT,
+    PRIORITY_NAMES,
+    SOAR_ALERT_TYPE_ALERT,
     VENDOR_NAME,
 )
 from .mapping import (
-    alert_grouping_id,
     alert_priority,
-    build_event_dict,
-    case_display_name,
+    incident_grouping_id,
     normalize_alert_event,
+    record_display_id,
     record_id,
+    record_name,
     record_severity,
+    related_incident_ids,
+    signal_alert_name,
+    signal_ticket_id,
     soar_meta,
 )
 from .utils import parse_iso_timestamp, safe_log
+
+
+def _source_url(link: str) -> str:
+    """The link as SecOps can show it.
+
+    SecOps builds an alert's source link by appending its own path
+    (``/alert?alertId=...``) to this value. After a ``#`` that addition is a
+    fragment, and the link still opens the incident or signal in Vega.
+    """
+    return f"{link}#" if link and "#" not in link else link
+
+
+def _signal_link(record: SingleJson, incident_link: str) -> str:
+    """Absolute link to the signal. Vega returns a path for signals and a full URL for incidents."""
+    link = str(record.get("link") or record.get("href") or "").strip()
+    if not link.startswith("/"):
+        return link
+    origin = urlsplit(incident_link)
+    if not origin.scheme or not origin.netloc:
+        return ""
+    return f"{origin.scheme}://{origin.netloc}{link}"
+
+
+def _also_in_incidents(record: SingleJson, current_incident_id: str) -> str:
+    others = [
+        incident_id
+        for incident_id in related_incident_ids(record)
+        if incident_id and incident_id != current_incident_id
+    ]
+    return ",".join(others)
+
+
+_DETECTION_SOURCE_LABELS = {"builtin": "Built-in", "custom": "Custom"}
+
+
+def _detection_source_label(value: Any) -> str:
+    raw = str(value or "").strip()
+    return _DETECTION_SOURCE_LABELS.get(raw.casefold(), raw)
+
+
+def _mitre_list(value: Any, key: str) -> str:
+    items = value.get(key) if isinstance(value, dict) else None
+    return ", ".join(str(item).strip() for item in items or [] if str(item).strip())
+
+
+def _mitre_text(value: Any) -> str:
+    if value in (None, "", [], {}):
+        return ""
+    if isinstance(value, str):
+        return value.strip()
+    try:
+        return json.dumps(value, default=str)
+    except Exception:
+        return str(value)
+
 
 # Reject epoch-0 / 1970 timestamps and values that are not real event times.
 _MIN_VALID_EVENT_MS = 946684800000  # 2000-01-01
@@ -74,11 +140,7 @@ def _field_ms(record: SingleJson, *keys: str) -> int | None:
 
 
 def record_start_end(record: SingleJson, fallback: int) -> tuple[int, int]:
-    """Incident and alert window: start is createdAt, end is last update.
-
-    Incidents send lastUpdated. Alerts send updatedAt for the same moment.
-    A missing end uses the start so SecOps does not get an empty end time.
-    """
+    """Incident and alert window: start is createdAt, end is last update."""
     start = _field_ms(record, "createdAt")
     end = _field_ms(record, "lastUpdated", "updatedAt")
     if start is None:
@@ -88,8 +150,21 @@ def record_start_end(record: SingleJson, fallback: int) -> tuple[int, int]:
     return start, end
 
 
+# Fields that say when an event happened. Other times in a raw event (a
+# password age, a token expiry) say nothing about the event's own window.
+_EVENT_TIME_FIELDS = frozenset({
+    "time",
+    "timestamp",
+    "eventtime",
+    "eventtimestamp",
+    "starttime",
+    "endtime",
+    "timegenerated",
+    "datetime",
+})
+
+
 def _time_values(payload: SingleJson) -> list[int]:
-    """Valid timestamps from keys whose name contains 'time'."""
     found: list[int] = []
     if not isinstance(payload, dict):
         return found
@@ -97,7 +172,7 @@ def _time_values(payload: SingleJson) -> list[int]:
         if isinstance(value, dict):
             found.extend(_time_values(value))
             continue
-        if "time" not in str(key).lower():
+        if "".join(char for char in str(key).lower() if char.isalnum()) not in _EVENT_TIME_FIELDS:
             continue
         coerced = _coerce_unix_ms(value)
         if coerced is not None:
@@ -106,32 +181,41 @@ def _time_values(payload: SingleJson) -> list[int]:
 
 
 def event_start_end(payload: SingleJson, parent_start: int, parent_end: int) -> tuple[int, int]:
-    """Alert-event window from any time field, otherwise the parent alert."""
     times = _time_values(payload if isinstance(payload, dict) else {})
     if not times:
         return parent_start, parent_end
     return min(times), max(times)
 
 
-def _attach_child_events(
+def _attach_vega_alert_events(
     alert: Any,
     record: SingleJson,
     parent_start: int,
     parent_end: int,
+    max_events: int,
     logger_instance: Any = None,
 ) -> None:
+    """Attach the signal's raw Vega events as SecOps events.
+
+    SecOps builds a case's entities from events, and an alert without any
+    event shows nothing to investigate, so a signal that comes without raw
+    events gets one event that describes the signal itself.
+    """
     identifier = record_id(record, ENTITY_TYPE_ALERT)
-    child_events = list(record.get("alert_events") or [])
-    if len(child_events) > MAX_EVENTS_PER_ALERT:
+    cap = max(0, int(max_events))
+    child_events = list(record.get("alert_events") or [])[:cap] if cap else []
+    if not child_events:
+        alert.events.append(build_signal_summary_event_dict(record, parent_start, parent_end))
+        return
+    if len(record.get("alert_events") or []) > cap:
         safe_log(
             logger_instance,
             "info",
-            "Vega alert %s has %s events; attaching the first %s (SOAR per-alert cap).",
+            "Vega signal %s has %s raw events; attaching the first %s (Max Events in Alert).",
             identifier,
-            len(child_events),
-            MAX_EVENTS_PER_ALERT,
+            len(record.get("alert_events") or []),
+            cap,
         )
-        child_events = child_events[:MAX_EVENTS_PER_ALERT]
     for index, vega_event in enumerate(child_events):
         payload = vega_event if isinstance(vega_event, dict) else {}
         normalized = normalize_alert_event(payload) if payload else {}
@@ -140,18 +224,31 @@ def _attach_child_events(
         alert.events.append(child)
 
 
+# SecOps keeps 250 characters of an alert's rule generator.
+_RULE_GENERATOR_MAX_CHARS = 250
+
+
+def _joined(values: Any) -> str:
+    """A list of names as one field value, in their order, each once."""
+    if isinstance(values, str):
+        values = [values]
+    return ", ".join(dict.fromkeys(str(item).strip() for item in values or [] if str(item or "").strip()))
+
+
 def create_alerts(
     records: list[tuple[str, SingleJson]],
     siemplify: Any,
     logger_instance: Any = None,
+    max_events_in_alert: int = MAX_EVENTS_PER_ALERT_DEFAULT,
 ) -> list[Any]:
-    """Turn pipeline records into SOAR AlertInfo packages.
+    """Turn the pipeline's records into SOAR AlertInfo packages: one alert per signal.
 
-    Incident case: one AlertInfo for the Vega incident. Related Vega alerts
-    are separate AlertInfo objects that share one source grouping identifier
-    so SecOps groups them up to the tenant maxAlertsInCase. Each alert keeps
-    its own Name, createdAt, and last update. Related alerts share Product
-    and Rule Generator. The incident case uses a different grouping id.
+    All alerts of an incident share the grouping identifier ``Vega:incident:<id>``,
+    which is what makes one incident one SecOps case. Each alert carries the
+    priority Vega gives the incident, because SecOps sets a case to the
+    highest priority among its alerts. The signal's own severity is in the
+    alert's fields. An alert's events are the signal's own raw events and
+    nothing else.
     """
     from soar_sdk.SiemplifyConnectorsDataModel import AlertInfo
     from soar_sdk.SiemplifyUtils import unix_now
@@ -165,70 +262,115 @@ def create_alerts(
     except Exception:
         environment = ""
     packages = []
+    max_events = max(0, int(max_events_in_alert))
     for entity_type, record in records:
+        if entity_type != ENTITY_TYPE_ALERT:
+            continue
         identifier = record_id(record, entity_type)
         if not identifier:
             continue
         meta = soar_meta(record)
         start_time, end_time = record_start_end(record, current_time)
         severity = record_severity(record)
-        ticket_suffix = str(meta.get("ticket_suffix") or "").strip()
-        ticket_key = f"{identifier}:{ticket_suffix}" if ticket_suffix else identifier
-        ticket_id = f"{VENDOR_NAME}:{ticket_key}"
-        display_name = case_display_name(record, entity_type)
-        grouping_id = str(
-            meta.get("grouping_id")
-            or (
-                alert_grouping_id(identifier)
-                if entity_type == ENTITY_TYPE_ALERT
-                else f"{VENDOR_NAME}:incident:{identifier}"
-            )
+        incident_id = str(meta.get("incident_id") or "").strip()
+        if not incident_id:
+            continue
+        ticket_id = signal_ticket_id(incident_id, identifier)
+        grouping_id = incident_grouping_id(str(meta.get("grouping_incident_id") or incident_id))
+        rank = int(meta.get("signal_rank") or 1)
+        signal_name = record_name(record)
+        incident_display_id = str(meta.get("incident_display_id") or "").strip()
+        incident_name = str(meta.get("incident_name") or "").strip()
+        case_title = str(meta.get("case_title") or "").strip() or (
+            f"{incident_display_id} - {incident_name}".strip(" -") or signal_name
         )
-        case_title = str(meta.get("case_title") or display_name)
-        # Name is what the analyst sees on the alert tab. Related alerts must
-        # keep "Vega Alert - <id> - <name>", not the incident case title.
-        # Rule Generator stays the case title so Case Name = Rule Generator
-        # names the case after the Vega incident.
-        alert_name = display_name
-        rule_generator = case_title if meta.get("is_incident_case") else display_name
+        case_description = str(meta.get("case_description") or "").strip()
+        incident_link = str(meta.get("incident_link") or "").strip()
+        signal_href = _signal_link(record if isinstance(record, dict) else {}, incident_link)
+        signal_id = record_display_id(record, ENTITY_TYPE_ALERT) or identifier
+        mitre = record.get("mitre") if isinstance(record, dict) else None
+        native = record.get("nativeDetails") if isinstance(record.get("nativeDetails"), dict) else {}
+        # SecOps gives a case its highest alert's priority, so every alert carries the case's: Vega's verdict and
+        # the incident's severity. The signal's own severity is the alert's Severity field.
+        priority = meta.get("case_priority")
+        priority = alert_priority(severity) if priority is None else int(priority)
+        lead = bool(meta.get("first_signal_of_incident"))
         alert = AlertInfo()
         alert.display_id = ticket_id
         alert.ticket_id = ticket_id
-        alert.rule_generator = rule_generator
-        alert.device_event_class_id = ticket_key
-        alert.name = alert_name
+        # The detection that raised the signal: SecOps shows it as the alert's detection rule and playbooks
+        # trigger on it (Alert Type). SecOps names a new case after it too; the Sync Cases job gives the case
+        # the incident's title on its first pass.
+        alert.rule_generator = (str(record.get("name") or "").strip() or case_title)[:_RULE_GENERATOR_MAX_CHARS]
+        alert.device_event_class_id = ticket_id
+        alert.name = signal_alert_name(record)
         alert.device_vendor = VENDOR_NAME
-        # Product must be the stable value "Vega" so an Alerts Grouping rule
-        # (Product = Vega → Source Grouping Identifier) can match. Case title
-        # stays on rule_generator; each alert keeps its own name.
         alert.device_product = DEVICE_PRODUCT
         alert.source_grouping_identifier = grouping_id
+        alert.source_system_url = _source_url(signal_href)
+        alert.source_rule_identifier = str(record.get("detectionId") or "").strip() or None
         alert.environment = environment
+        # The alert describes its own signal; the case description, which the Sync Cases job writes, describes the
+        # incident. Only a signal without any text of its own borrows the incident's.
         alert.description = str(
-            record.get("description") or record.get("incidentSummary") or record.get("incidentFindings") or alert.name
-        )
+            record.get("description")
+            or record.get("detectionDescription")
+            or native.get("description")
+            or case_description
+            or signal_name
+        )[:CASE_DESCRIPTION_MAX_CHARS]
         alert.start_time = start_time
         alert.end_time = end_time
-        alert.Severity = severity
-        alert.priority = alert_priority(severity)
-        incident_id = str(meta.get("incident_id") or "").strip()
+        alert.priority = priority
         alert.extensions = {
-            "vega_entity_type": entity_type,
+            "alert_type": SOAR_ALERT_TYPE_ALERT,
+            "vega_entity_type": SOAR_ALERT_TYPE_ALERT,
+            "alert_id": identifier,
             "vega_id": identifier,
+            "vega_signal_id": signal_id,
+            "vega_signal_severity": severity,
+            # Google's own connectors put the source's severity in this field.
+            "Severity": severity.capitalize(),
+            "vega_case_priority": PRIORITY_NAMES.get(priority, ""),
+            "vega_data_sources": _joined(record.get("dataSources")),
+            "vega_detection_source": _detection_source_label(record.get("detectionSource")),
+            "vega_signal_labels": _joined(
+                label.get("name") for label in record.get("labels") or [] if isinstance(label, dict)
+            ),
+            "vega_signal_link": signal_href,
+            "href": signal_href,
+            "signal_verdict": str(record.get("verdict") or "").strip(),
+            "signal_status": str(record.get("status") or "").strip(),
+            "mitre": _mitre_text(mitre),
+            "vega_mitre_tactics": _mitre_list(mitre, "mitreTactics"),
+            "vega_mitre_techniques": _mitre_list(mitre, "mitreTechniques"),
+            "also_in": _also_in_incidents(record if isinstance(record, dict) else {}, incident_id),
             "vega_incident_id": incident_id,
+            "vega_incident_display_id": incident_display_id,
+            "vega_incident_name": incident_name,
+            "vega_incident_severity": str(meta.get("incident_severity") or ""),
+            "vega_incident_verdict": str(meta.get("incident_verdict") or ""),
+            # The three fields above are the incident as it was when this alert was sent. A playbook that needs the
+            # current values calls the Get Incident Details action.
+            "vega_investigation_status": str(meta.get("incident_investigation_status") or ""),
+            # True on exactly one alert per incident: where case playbooks are not available, an alert playbook
+            # that must run once per incident triggers on it.
+            "vega_first_signal_of_incident": "true" if lead else "false",
+            "vega_signal_rank": rank,
+            "vega_total_signals": meta.get("total_signals"),
+            "vega_signals_in_case": meta.get("signals_in_case"),
+            # How many alerts the connector puts into one case at most: the job reads it to know a full case.
+            "vega_case_alert_limit": meta.get("case_alert_limit"),
+            "vega_incident_link": incident_link,
+            "SourceGroupingIdentifier": grouping_id,
         }
-        parent_event = build_event_dict(record, entity_type, start_time, end_time)
-        alert.events.append(parent_event)
-        if entity_type == ENTITY_TYPE_ALERT:
-            _attach_child_events(
-                alert,
-                record,
-                start_time,
-                end_time,
-                logger_instance,
-            )
-        # Do not set AlertInfo.case_tags here. SecOps treats each ingest
-        # write plus playbook add_tag as a new catalog tag, which duplicates
-        # names. Events still carry labels for Apply Vega Labels as Tags.
+        _attach_vega_alert_events(
+            alert,
+            record,
+            start_time,
+            end_time,
+            max_events,
+            logger_instance,
+        )
         packages.append(alert)
     return packages

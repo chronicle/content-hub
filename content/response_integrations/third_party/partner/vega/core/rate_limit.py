@@ -1,44 +1,165 @@
-"""Linear +2 second wait for consecutive Vega HTTP 429 responses."""
+"""Stay inside Vega's request limit: pace requests, and wait out a refusal."""
 
 from __future__ import annotations
 
 import time
+from collections import deque
+from typing import Any
 
 from .constants import (
     MAX_CONSECUTIVE_429,
     MSG_RATE_LIMIT,
-    RATE_LIMIT_INITIAL_WAIT_SECONDS,
-    RATE_LIMIT_STEP_SECONDS,
+    RATE_LIMIT_FALLBACK_WAIT_SECONDS,
 )
-from .exceptions import VegaRateLimitException
+from .exceptions import VegaDeadlineException, VegaRateLimitException
+
+_WINDOW_SECONDS = 60.0
+
+
+class RequestPacer:
+    """Spread requests so one script never sends more than its share per minute.
+
+    Vega counts requests per organization, across every access key, so a
+    script that bursts takes the budget of everything else that calls Vega.
+    """
+
+    def __init__(self, per_minute: int = 0, clock=time.monotonic, sleeper=time.sleep) -> None:
+        self._per_minute = max(int(per_minute or 0), 0)
+        self._clock = clock
+        self._sleeper = sleeper
+        self._sent: deque[float] = deque()
+
+    def wait(self, deadline: float | None = None) -> None:
+        if not self._per_minute:
+            return
+        now = self._clock()
+        self._forget_before(now - _WINDOW_SECONDS)
+        if len(self._sent) >= self._per_minute:
+            delay = max(self._sent[0] + _WINDOW_SECONDS - now, 0.0)
+            if deadline is not None and now + delay >= deadline:
+                raise VegaDeadlineException(
+                    "Stopped before the time limit of this run: the next Vega request had to wait for the request "
+                    "budget."
+                )
+            self._sleeper(delay)
+            now = max(self._clock(), now + delay)
+            self._forget_before(now - _WINDOW_SECONDS)
+        self._sent.append(now)
+
+    def _forget_before(self, horizon: float) -> None:
+        while self._sent and self._sent[0] <= horizon:
+            self._sent.popleft()
 
 
 class RateLimitController:
-    """Wait 2s, 4s, 6s... on consecutive 429s; give up on the 8th; reset after success."""
+    """Wait retryAfter (or fallback) on consecutive rate limits; give up after max hits."""
 
     def __init__(
         self,
         sleeper=time.sleep,
-        initial_wait: int = RATE_LIMIT_INITIAL_WAIT_SECONDS,
-        step: int = RATE_LIMIT_STEP_SECONDS,
+        fallback_wait: int = RATE_LIMIT_FALLBACK_WAIT_SECONDS,
         max_consecutive: int = MAX_CONSECUTIVE_429,
     ) -> None:
         self._sleeper = sleeper
-        self._initial_wait = initial_wait
-        self._step = step
+        self._fallback_wait = max(int(fallback_wait), 1)
         self._max_consecutive = max_consecutive
-        self.next_wait = initial_wait
         self.consecutive = 0
 
     def on_success(self) -> None:
-        self.next_wait = self._initial_wait
         self.consecutive = 0
 
-    def on_429(self) -> int:
+    def on_429(self, wait_seconds: int | None = None, remaining_seconds: float | None = None) -> int:
         self.consecutive += 1
         if self.consecutive >= self._max_consecutive:
             raise VegaRateLimitException(MSG_RATE_LIMIT)
-        wait_seconds = self.next_wait
-        self.next_wait += self._step
-        self._sleeper(wait_seconds)
-        return wait_seconds
+        try:
+            parsed = int(wait_seconds) if wait_seconds is not None else None
+        except (TypeError, ValueError):
+            parsed = None
+        wait = parsed if parsed is not None and parsed > 0 else self._fallback_wait
+        if remaining_seconds is not None and wait >= remaining_seconds:
+            raise VegaRateLimitException(MSG_RATE_LIMIT)
+        self._sleeper(wait)
+        return wait
+
+
+_RATE_LIMIT_CODES = frozenset({"toomanyrequests", "requestratelimited"})
+
+
+def is_rate_limit_message(value: Any) -> bool:
+    """True for Vega HTTP 429 text and GraphQL 'Rate limit exceeded' bodies."""
+    text = str(value or "").strip().lower()
+    if not text:
+        return False
+    return "rate limit" in text or "too many requests" in text
+
+
+def _rate_limit_code_token(value: Any) -> str:
+    return str(value or "").strip().lower().replace("-", "").replace("_", "")
+
+
+def is_rate_limit_error(error: Any) -> bool:
+    """True for Vega rate limits via stable codes or message text."""
+    if isinstance(error, dict):
+        extensions = error.get("extensions") if isinstance(error.get("extensions"), dict) else {}
+        for raw in (
+            error.get("code"),
+            error.get("error_code_name"),
+            extensions.get("code"),
+            extensions.get("error_code_name"),
+        ):
+            if _rate_limit_code_token(raw) in _RATE_LIMIT_CODES:
+                return True
+        return is_rate_limit_message(error.get("message") or error.get("code"))
+    return is_rate_limit_message(error)
+
+
+def parse_retry_after_seconds(value: Any) -> int | None:
+    """Parse a positive retry-after delay in seconds, or None if missing/invalid."""
+    try:
+        seconds = int(float(str(value).strip()))
+    except (TypeError, ValueError, AttributeError):
+        return None
+    return seconds if seconds > 0 else None
+
+
+def retry_after_from_error(error: Any) -> int | None:
+    """Read extensions.retryAfter (or close aliases) from a Vega error object."""
+    if not isinstance(error, dict):
+        return None
+    extensions = error.get("extensions") if isinstance(error.get("extensions"), dict) else {}
+    for value in (
+        extensions.get("retryAfter"),
+        extensions.get("retry_after"),
+        error.get("retryAfter"),
+        error.get("retry_after"),
+    ):
+        parsed = parse_retry_after_seconds(value)
+        if parsed is not None:
+            return parsed
+    return None
+
+
+def retry_after_from_response(response: Any) -> int | None:
+    """Read Retry-After from an HTTP 429 response header, then body fallbacks."""
+    headers = getattr(response, "headers", None) or {}
+    try:
+        header_value = headers.get("Retry-After") or headers.get("retry-after")
+    except Exception:
+        header_value = None
+    parsed = parse_retry_after_seconds(header_value)
+    if parsed is not None:
+        return parsed
+    try:
+        payload = response.json()
+    except Exception:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    error = payload.get("error")
+    if isinstance(error, dict):
+        return retry_after_from_error(error)
+    errors = payload.get("errors")
+    if isinstance(errors, list) and errors and isinstance(errors[0], dict):
+        return retry_after_from_error(errors[0])
+    return None
