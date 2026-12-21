@@ -1,0 +1,277 @@
+# Copyright 2026 VMRay GmbH
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""Utility helpers shared by the VMRay integration's action scripts."""
+
+from __future__ import annotations
+
+import base64
+import csv
+import io
+import re
+import zipfile
+
+# Import built-in libraries
+import hashid
+
+# Import Siemplify libraries
+from soar_sdk.SiemplifyDataModel import EntityTypes
+
+# Import conntector related libraries
+from .conf import HASH, TAG_ALLOWED_CHARS_PATTERN, TAG_MAX_LENGTH
+from .vmray_exceptions import InvalidIntegerException, InvalidTagException
+
+# Image file extensions recognized when extracting individual screenshots out of
+# the archive VMRay returns for an analysis.
+IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".gif", ".bmp")
+
+IMAGE_MIME_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".bmp": "image/bmp",
+}
+
+
+def get_hash_type_by_length(hash_value):
+    """
+    Determine the hash type (md5/sha1/sha256) from the length of the value.
+    This is deterministic (unlike heuristic detection) and is what VMRay's
+    Submit Hash action uses to pick the /rest/sample/<type>/<hash> endpoint.
+    :param hash_value: hash value (already trimmed/lowercased)
+    :return: HASH.MD5 / HASH.SHA1 / HASH.SHA256, or None if unsupported/unrecognized
+    """
+    if not hash_value or not re.match(r"^[a-f0-9]+$", hash_value):
+        return None
+
+    length = len(hash_value)
+    if length == 32:
+        return HASH.MD5
+    if length == 40:
+        return HASH.SHA1
+    if length == 64:
+        return HASH.SHA256
+
+    return None
+
+
+def get_type_of_hash(hash_value):
+    """
+    Get type of the given hash
+    :param hash_value: hash value
+    :return: type of hash (one of HASH.MD5 / HASH.SHA1 / HASH.SHA256) or None
+    """
+
+    # initializing instance of hashid
+    hash_object = hashid.HashID()
+
+    # identifying type of hash value
+    prop = hash_object.identifyHash(hash_value)
+
+    for i in prop:
+        type_of_hash = i[0]
+        if "SHA-1" in type_of_hash:
+            return HASH.SHA1
+        elif "MD" in type_of_hash:
+            return HASH.MD5
+        elif "256" in type_of_hash:
+            return HASH.SHA256
+
+    return None
+
+
+def csv_to_list(csv):
+    """
+    Convert comma separated string to a trimmed, non-empty list of strings
+    :param csv: comma separated string value
+    :return: list which contains parsed/trimmed strings (empty list if csv is empty)
+    """
+    if not csv:
+        return []
+
+    return [item.strip() for item in csv.split(",") if item.strip()]
+
+
+def binary_to_base64(data):
+    """
+    Encode given binary with base64
+    :param data: binary data
+    :return: base64 encoded string of given data
+    """
+    return base64.b64encode(data).decode()
+
+
+def build_analysis_archive_download_url(base_url, download_url):
+    """
+    Concat base url and download url to build analysis arcive download link
+    :param base_url: base url form VMRay API endpoint
+    :param download_url: url path to download analysis archive
+    :return: concatted download url string
+    """
+    if base_url[-1] == "/":
+        return base_url + download_url[1:]
+    else:
+        return base_url + download_url
+
+
+def validate_integer_param(value, param_name, allow_none=False, min_value=None):
+    """
+    Validate that the given value can be converted to an integer.
+    :param value: raw parameter value (str/int/None)
+    :param param_name: name of the parameter, used for error messages
+    :param allow_none: if True, None/empty values are allowed and return None
+    :param min_value: if given, the smallest value accepted (inclusive)
+    :raise InvalidIntegerException: when the value cannot be parsed as an integer,
+        or is below min_value
+    :return: int or None (if allow_none and value is empty)
+    """
+    if value is None or (isinstance(value, str) and len(value.strip()) == 0):
+        if allow_none:
+            return None
+        raise InvalidIntegerException("Please enter a valid integer value for '%s'." % param_name)
+
+    try:
+        int_value = int(str(value).strip())
+    except (ValueError, TypeError):
+        raise InvalidIntegerException("Please enter a valid integer value for '%s'." % param_name)
+
+    if min_value is not None and int_value < min_value:
+        raise InvalidIntegerException("'%s' must be greater than or equal to %s." % (param_name, min_value))
+
+    return int_value
+
+
+def validate_tag(tag_name):
+    """
+    Validate a single VMRay tag against VMRay's tag constraints:
+    max length of 255 characters, and only alphanumeric characters and the
+    special characters: _ . , ! ? ; : + - – = / $ @ % ^ & ) ( # \\.
+    :param tag_name: tag value to validate (already trimmed)
+    :raise InvalidTagException: when the tag does not meet the constraints
+    :return: void
+    """
+    if not tag_name:
+        raise InvalidTagException("Tag name cannot be empty.")
+
+    if len(tag_name) > TAG_MAX_LENGTH:
+        raise InvalidTagException("Tag '%s' exceeds the maximum length of %s characters." % (tag_name, TAG_MAX_LENGTH))
+
+    if not re.match(TAG_ALLOWED_CHARS_PATTERN, tag_name, re.UNICODE):
+        raise InvalidTagException(
+            "Tag '%s' contains characters that are not allowed. Allowed characters are "
+            "alphanumeric and: _ . , ! ? ; : + - – = / $ @ %% ^ & ) ( # \\." % tag_name
+        )
+
+
+def get_entities_by_type(siemplify, entity_type):
+    """
+    Get entities of the given type from the current scope (target_entities).
+    :param siemplify: SiemplifyAction instance
+    :param entity_type: SiemplifyDataModel.EntityTypes value to filter on
+    :return: list of matching entities
+    """
+    return [entity for entity in siemplify.target_entities if entity.entity_type == entity_type]
+
+
+def get_filehash_entities(siemplify):
+    """
+    Get FILEHASH entities from the current scope.
+    :param siemplify: SiemplifyAction instance
+    :return: list of FILEHASH entities
+    """
+    return get_entities_by_type(siemplify, EntityTypes.FILEHASH)
+
+
+def get_url_entities(siemplify):
+    """
+    Get URL (DestinationURL) entities from the current scope.
+    :param siemplify: SiemplifyAction instance
+    :return: list of URL entities
+    """
+    return get_entities_by_type(siemplify, EntityTypes.URL)
+
+
+def dedupe_preserve_order(values):
+    """
+    Remove duplicate values (and falsy/empty ones) while keeping first-seen order.
+    :param values: iterable of values (order matters)
+    :return: list of unique, non-empty values in first-seen order
+    """
+    seen = set()
+    result = []
+    for value in values:
+        if not value or value in seen:
+            continue
+        seen.add(value)
+        result.append(value)
+    return result
+
+
+def get_image_mime_type(filename):
+    """
+    Guess the MIME type of an image file from its extension, for building a
+    "data:<mime>;base64,<data>" URI.
+    :param filename: file name (or path) of the image
+    :return: str MIME type, defaulting to "application/octet-stream" when the
+        extension isn't a recognized image type
+    """
+    for extension in IMAGE_EXTENSIONS:
+        if filename and filename.lower().endswith(extension):
+            return IMAGE_MIME_TYPES[extension]
+    return "application/octet-stream"
+
+
+def extract_zip_images(zip_bytes):
+    """
+    Extract individual image entries out of a zip archive (e.g. the screenshots
+    archive VMRay returns for an analysis), skipping directories and non-image
+    entries.
+    :param zip_bytes: raw bytes of the zip archive
+    :return: list of (filename, image_bytes) tuples, in archive order
+    :raise zipfile.BadZipFile: when zip_bytes is not a valid zip archive
+    """
+    images = []
+    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as archive:
+        for info in archive.infolist():
+            if info.is_dir():
+                continue
+            name = info.filename
+            if not name.lower().endswith(IMAGE_EXTENSIONS):
+                continue
+            images.append((name, archive.read(info)))
+    return images
+
+
+def build_csv_content(rows, fieldnames):
+    """
+    Build CSV text content out of a list of dict rows.
+    :param rows: list of dicts
+    :param fieldnames: ordered column names to include
+    :return: str CSV content (including header row)
+    """
+    buffer = io.StringIO()
+    writer = csv.DictWriter(buffer, fieldnames=fieldnames, extrasaction="ignore")
+    writer.writeheader()
+    for row in rows:
+        writer.writerow(row)
+    return buffer.getvalue()
+
+
+def build_txt_content(values):
+    """
+    Build plain-text content out of a flat list of values, one per line.
+    :param values: list of str values
+    :return: str content
+    """
+    return "\n".join(str(value) for value in values) + ("\n" if values else "")

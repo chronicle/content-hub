@@ -1,0 +1,266 @@
+# Copyright 2026 VMRay GmbH
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""Shared configuration, constants and mappings for the VMRay Google SecOps
+SOAR integration.
+"""
+
+from __future__ import annotations
+
+INTEGRATION_NAME = "VMRayCustomIntegration"
+INTEGRATION_DISPLAY_NAME = "VMRay"
+
+# Common User-Agent for all VMRay REST API calls
+USER_AGENT = "VMRayPlatform/SiemplifyConnector-1.0"
+
+# Actions
+PING_SCRIPT_NAME = "%s - Ping" % INTEGRATION_DISPLAY_NAME
+SUBMIT_SAMPLE_SCRIPT_NAME = "%s - Submit Sample" % INTEGRATION_DISPLAY_NAME
+SUBMIT_URL_SCRIPT_NAME = "%s - Submit URL" % INTEGRATION_DISPLAY_NAME
+SUBMIT_HASH_SCRIPT_NAME = "%s - Submit Hash" % INTEGRATION_DISPLAY_NAME
+GET_SUBMISSION_RESULT_SCRIPT_NAME = "%s - Get Submission Result" % INTEGRATION_DISPLAY_NAME
+GET_SAMPLE_IOC_SCRIPT_NAME = "%s - Get Sample IOCs" % INTEGRATION_DISPLAY_NAME
+GET_SAMPLE_VTI_SCRIPT_NAME = "%s - Get Sample VTIs" % INTEGRATION_DISPLAY_NAME
+GET_SAMPLE_ATTACK_SCRIPT_NAME = "%s - Get Sample MITRE ATT&CK Techniques" % INTEGRATION_DISPLAY_NAME
+GET_SAMPLE_REPORT_SCRIPT_NAME = "%s - Get Sample Report" % INTEGRATION_DISPLAY_NAME
+GET_SAMPLE_REPORT_SCRIPT_NAME_1 = "%s - Get Sample Report_1" % INTEGRATION_DISPLAY_NAME
+GET_ANALYSIS_ARCHIVE_SCRIPT_NAME = "%s - Get Analysis Archive" % INTEGRATION_DISPLAY_NAME
+UNLOCK_REPORT_SCRIPT_NAME = "%s - Unlock Report" % INTEGRATION_DISPLAY_NAME
+GET_CHILD_SAMPLES_SCRIPT_NAME = "%s - Get Child Samples" % INTEGRATION_DISPLAY_NAME
+
+# New actions (enhancements)
+GET_SAMPLE_SCREENSHOTS_SCRIPT_NAME = "%s - Get Sample Screenshots" % INTEGRATION_DISPLAY_NAME
+ADD_TAG_SCRIPT_NAME = "%s - Add Tag to submission" % INTEGRATION_DISPLAY_NAME
+DELETE_TAG_SCRIPT_NAME = "%s - Delete Tag of submission" % INTEGRATION_DISPLAY_NAME
+
+# Common error message template used across actions
+COMMON_ACTION_ERROR_MESSAGE = "Error while executing action %s. Reason: %s"
+
+# Tag validation constraints (per VMRay REST API documentation)
+TAG_MAX_LENGTH = 255
+# Alphanumeric plus: _ . , ! ? ; : + - – = / $ @ % ^ & ) ( # \
+TAG_ALLOWED_CHARS_PATTERN = r"^[\w.,!?;:+\-–=/$@%^&)(#\\]+$"
+
+# Supported hash types that Submit Hash will process (others are skipped)
+SUPPORTED_HASH_TYPES = ("md5", "sha1", "sha256")
+
+
+# VMRay verdicts enum
+class VERDICT:
+    SUSPICIOUS = "suspicious"
+    MALICIOUS = "malicious"
+    CLEAN = "clean"
+
+
+# VMRay analyzer modes
+class ANALYZER_MODE:
+    REPUTATION = "reputation"
+    REPUTATION_STATIC = "reputation_static"
+    REPUTATION_STATIC_DYNAMIC = "reputation_static_dynamic"
+    STATIC_DYNAMIC = "static_dynamic"
+    STATIC = "static"
+
+
+# VMRay related hash types
+class HASH:
+    MD5 = "md5"
+    SHA1 = "sha1"
+    SHA256 = "sha256"
+
+
+# VMRay IOC types
+class IOC_TYPES:
+    DOMAINS = "domains"
+    EMAILS = "emails"
+    EMAIL_ADDRESSES = "email_addresses"
+    FILES = "files"
+    FILENAMES = "filenames"
+    IPS = "ips"
+    MUTEXES = "mutexes"
+    PROCESSES = "processes"
+    REGISTRY = "registry"
+    URLS = "urls"
+
+
+# VMRay IOC and field mappings to extract necessary fields
+IOC_KEY_MAPPINGS = {
+    IOC_TYPES.FILES: [
+        "categories",
+        "classifications",
+        "filenames",
+        "hashes",
+        "parent_files",
+        "parent_processes",
+        "parent_processes_names",
+        "threat_names",
+        "verdict",
+        "operations",
+    ],
+    IOC_TYPES.FILENAMES: ["categories", "classifications", "filename", "verdict", "operations", "threat_names"],
+    IOC_TYPES.PROCESSES: [
+        "classifications",
+        "verdict",
+        "cmd_line",
+        "image_names",
+        "parent_processes",
+        "parent_processes_names",
+        "process_names",
+        "threat_names",
+    ],
+    IOC_TYPES.REGISTRY: [
+        "classifications",
+        "verdict",
+        "operations",
+        "parent_processes",
+        "parent_processes_names",
+        "reg_key_name",
+        "threat_names",
+    ],
+    IOC_TYPES.URLS: [
+        "classifications",
+        "categories",
+        "countries",
+        "country_codes",
+        "ip_addresses",
+        "original_urls",
+        "parent_files",
+        "parent_processes",
+        "parent_processes_names",
+        "referrers",
+        "url",
+        "user_agents",
+        "verdict",
+    ],
+    IOC_TYPES.DOMAINS: [
+        "classifications",
+        "countries",
+        "country_codes",
+        "verdict",
+        "domain",
+        "ip_addresses",
+        "original_domains",
+        "parent_processes",
+        "parent_processes_names",
+        "protocols",
+    ],
+    IOC_TYPES.IPS: [
+        "classifications",
+        "country",
+        "country_code",
+        "domains",
+        "ip_address",
+        "parent_processes",
+        "parent_processes_names",
+        "protocols",
+        "verdict",
+    ],
+    IOC_TYPES.MUTEXES: [
+        "classifications",
+        "verdict",
+        "mutex_name",
+        "operations",
+        "parent_processes",
+        "parent_processes_names",
+        "threat_names",
+    ],
+}
+
+
+# Which raw field(s) of each IOC type hold the actual indicator *value(s)* that a
+# playbook would act on (block/enrich/etc), as opposed to contextual noise like
+# process command lines, parent processes or file paths. Used to build the
+# deduplicated, by-type/by-verdict value lists consumed by downstream playbook steps.
+# IOC_TYPES.FILES is handled separately (hashes are nested per-algorithm dicts).
+IOC_VALUE_FIELDS = {
+    IOC_TYPES.IPS: "ip_address",
+    IOC_TYPES.DOMAINS: "domain",
+    IOC_TYPES.URLS: "url",
+}
+
+# Hash algorithm keys (as returned under files[].hashes[]) included in the
+# deduplicated "hashes" value list.
+HASH_ALGORITHM_KEYS = ["md5_hash", "sha1_hash", "sha256_hash", "imp_hash", "ssdeep_hash"]
+
+
+# VMRay VTI field mappings to extract necessary fields
+VTI_KEY_MAPPINGS = ["category", "classifications", "operation", "score", "analysis_ids"]
+
+
+# VMRay MITRE ATTACK field mappings to extract necessary fields
+MITRE_ATTACK_KEY_MAPPINGS = ["tactics", "technique", "technique_id"]
+
+# VMRay submission field mappings to extract necessary fields
+SUBMISSION_KEY_MAPPINGS = [
+    "submission_created",
+    "submission_finished",
+    "submission_id",
+    "submission_sample_id",
+    "submission_original_url",
+    "submission_original_filename",
+    "submission_sample_sha256",
+    "submission_score",
+    "submission_severity",
+    "submission_verdict",
+    "submission_webif_url",
+]
+
+
+# VMRay Configuration
+class VMRayConfig:
+    # VMRay Report or Verdict API KEY
+    API_KEY = None
+
+    # VMRay REST API URL
+    URL = None
+
+    # User Agent string for VMRay Api requests
+    USER_AGENT = "VMRayPlatform/SiemplifyConnector-1.0"
+
+    # SSL Verification setting for self-signed certificates
+    SSL_VERIFY = True
+
+    # VMRay Submission Comment
+    SUBMISSION_COMMENT = "Sample from Siemplify Connector"
+
+    # VMRay submission tags (Can't contain space)
+    SUBMISSION_TAGS = ["Siemplify"]
+
+    # VMRay analysis timeout value (seconds)
+    ANALYSIS_TIMEOUT = 120
+
+    # Analyzer mode for normal samples
+    ANALYZER_MODE = ANALYZER_MODE.REPUTATION_STATIC_DYNAMIC
+
+    # Selected verdicts for processing samples and IOCs
+    SELECTED_VERDICTS = [VERDICT.MALICIOUS, VERDICT.SUSPICIOUS]
+
+    # Selected IOC verdicts
+    SELECTED_IOC_VERDICTS = [VERDICT.MALICIOUS, VERDICT.SUSPICIOUS]
+
+    # Selected IOC types
+    SELECTED_IOC_TYPES = [
+        IOC_TYPES.DOMAINS,
+        IOC_TYPES.FILES,
+        IOC_TYPES.FILENAMES,
+        IOC_TYPES.IPS,
+        IOC_TYPES.MUTEXES,
+        IOC_TYPES.PROCESSES,
+        IOC_TYPES.REGISTRY,
+        IOC_TYPES.URLS,
+    ]
+
+    # Minimum VTI score for filtering
+    MIN_VTI_SCORE = 3
+
+    # Download path for analysis archives
+    ANALYSIS_ARCHIVE_DOWNLOAD_URL = "/user/analysis/download?id=%s"
