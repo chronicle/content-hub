@@ -1,0 +1,56 @@
+name: Search Compromised Email
+description: 'Searches the tenant''s compromised data in Group-IB TI for each e-mail address (User entity). Group-IB /search names the collections with a hit, then each case-shaped one (compromised/*, darkweb/forums, osi/public_leak, osi/git_repository - or the Collections you list, pulled even when /search does not name them) is searched and only the records that carry the address itself are kept. Hunting rules are applied server-side on these feeds and cannot be switched off, so the search only finds what the tenant already monitors. A search, not a pivot: records plus a score derived from the records'' evaluation.severity (labelled derived). Records arrive as delivered unless Mask sensitive data is on (default off: plaintext passwords arrive in clear); osi/public_leak records always carry their raw leak body and matches. Marks the entity suspicious at or above the threshold and adds an insight. Set the action timeout to at least 900 s: /search can take about 50 s and a first query on compromised/breacheddb 48-60 s per address (a repeat answers in under a second), so about 2 such addresses fit one 900 s run; the rest are listed in summary.pending - re-run them. An incomplete search is never reported as "not found": with nothing found the entity stays pending, records found are written with a partial note, and an incomplete run normally leaves an earlier found verdict in place. A collection answering 404, a 5xx or dropping the connection is a note on the entity (pending when nothing matched), not a failed run. A /search answer without one usable hit, 401/403 on /search, 429, timeouts and TLS failures end the run FAILED with the verdicts so far written; a /search HTTP 400 leaves the entity pending. A collection whose pages hold no record carrying the whole address is left after 20 pages and noted as not fully searched. Very long strings in the result are cut with a marker.'
+integration_identifier: Group-IB-TI
+parameters:
+-   name: Suspicious threshold
+    default_value: '60'
+    type: string
+    description: 'Risk score (1-100) at or above which the entity is marked suspicious (the flag only;
+        every entity looked up gets an insight). Group-IB bands: 1-39 Low, 40-59 Suspicious, 60-79 High, 80-100 Malicious; 0 or no
+        score = Unknown (no data, never flagged). Well-known public infrastructure routinely scores
+        20-35, so 60 is the recommended boundary.'
+    is_mandatory: false
+-   name: Create insight
+    default_value: 'true'
+    type: boolean
+    description: One insight per entity looked up, whatever the outcome - the score, its source and
+        whether it is at or above the threshold, or that the value was not found or has no score. The
+        threshold decides only the suspicious flag (GIB_TI_*_is_suspicious); put conditions in the playbook.
+        A found address names up to 5 record ids per collection (the ids Get TI Record by ID takes;
+        compromised/breacheddb shows its count only).
+        An address whose lookup was started and stayed pending gets an insight saying so, with the reason;
+        no verdict and no property is written for it. Off - the properties and result JSON only.
+    is_mandatory: false
+-   name: Max records
+    default_value: '10'
+    type: string
+    description: Upper bound (1-500) on the records returned per entity and collection in the
+        result JSON.
+    is_mandatory: false
+-   name: Mask sensitive data
+    default_value: 'false'
+    type: boolean
+    description: 'Off (default): the compromised records reach the result unmasked - passwords, card data and raw stealer lines. On: they are replaced with placeholders. A public leak''s dump and its matches (osi/public_leak data and matches) are never masked: the leak is already public. The data is the customer''s own and has already been compromised, so it is not masked by default; it lands in the case (or the action result) and its run history, visible to everyone with access to the case. Turn this on if your compliance team requires masking - PCI DSS for card data, GDPR for personal data. Log lines never carry record values, whatever this says.'
+    is_mandatory: false
+-   name: Collections
+    default_value: ''
+    type: string
+    description: 'Comma-separated collections to search (compromised/account_group, compromised/breacheddb,
+        compromised/access, compromised/messenger, compromised/discord, darkweb/forums, osi/public_leak,
+        osi/git_repository, ...). Empty = every case-shaped collection /search names for the address. A
+        listed collection is pulled even when /search does not name it (darkweb/forums and compromised/access
+        are reached only this way; listing compromised/breacheddb adds about 50-180 s per address). A
+        cold query on compromised/breacheddb takes 48-60 s per address (the API caches it afterwards):
+        for fast triage list the cheap collections here. Every run - scoped or not - replaces the action''s
+        whole GIB_TI_email_* verdict, so to cover the slow feed as well run the action a second time
+        *sequentially* on the same entities (the second run is cheap: /search plus warm-cached queries);
+        never in parallel branches, where the last one to finish would overwrite the other.'
+    is_mandatory: false
+dynamic_results_metadata:
+-   result_example_path: resources/search_compromised_email_JsonResult_example.json
+    result_name: JsonResult
+    show_result: true
+default_result_value: 'false'
+creator: a27bf531-e234-4aff-b717-18a554a6a8b9
+simulation_data_json: '{"Entities": ["USERUNIQNAME"]}'
+script_result_name: is_success

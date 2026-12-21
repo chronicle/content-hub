@@ -1,0 +1,186 @@
+name: TI Collection Connector
+parameters:
+-   name: API login
+    default_value: analyst@example.com
+    type: email
+    description: API login - your email address used to enter the Group-IB TI Portal
+    is_mandatory: true
+    is_advanced: false
+    mode: script
+-   name: API key
+    type: password
+    description: API key - API key, generated at your Group-IB TI Profile
+    is_mandatory: true
+    is_advanced: false
+    mode: script
+-   name: API URL
+    default_value: https://tap.group-ib.com/api/v2/
+    type: string
+    description: API URL - Group-IB TI Portal URL
+    is_mandatory: true
+    is_advanced: false
+    mode: script
+-   name: Verify SSL
+    default_value: true
+    type: boolean
+    description: Whether to verify SSL certificates
+    is_mandatory: true
+    is_advanced: false
+    mode: regular
+-   name: Collection
+    default_value: compromised/account_group
+    type: string
+    description: 'The Group-IB TI collection this connector instance polls. One of: compromised/account_group,
+        compromised/bank_card_group, compromised/masked_card, compromised/access, compromised/breacheddb,
+        compromised/spd, compromised/messenger, compromised/discord, darkweb/forums, osi/public_leak,
+        osi/git_repository, osi/vulnerability (the advisories that match your hunting rules - always the
+        hunting-rule view; expect bursts on some days). Create one
+        connector instance per collection. IoC collections are not polled from SOAR.'
+    is_mandatory: true
+    is_advanced: false
+    mode: script
+-   name: Apply hunting rules
+    default_value: true
+    type: boolean
+    description: 'Only return records that match the hunting rules configured in the Group-IB TI
+        portal for this account (apply_hunting_rules=1). Switching it off omits the parameter and
+        returns the collection as the API serves it by default; on osi/public_leak and
+        compromised/discord that is still the hunting-rule view. On osi/vulnerability this switch is
+        ignored: the connector always sends apply_hunting_rules=1 there (the global view is far too large to ingest). Keep it on.'
+    is_mandatory: false
+    is_advanced: false
+    mode: script
+-   name: Start date
+    type: string
+    description: 'First run, or after a Collection / Apply hunting rules / collection filter change (at most
+        30 days back then; an older date is replaced by one day back): the date to start from, YYYY-MM-DD
+        (e.g. 2026-10-01). Resolved to the collection''s seqUpdate cursor via sequence_list. Default: one day
+        back. Later runs continue from the stored cursor; the connector remembers which collection,
+        hunting-rules setting and filters the cursor belongs to, so a changed Collection never resumes another
+        feed''s position. A filter change that only narrows (a filter added, Minimum CVSS raised, Only with
+        exploit switched on) resumes the stored cursor; any other filter change (removed, lowered, another SPD
+        type or Credential source) restarts from this date - so widening a filter brings back at most 30 days.
+        A first run that finds nothing (a narrow filter on a quiet feed) saves no cursor, and the next run is a
+        first run again until a record arrives.'
+    is_mandatory: false
+    is_advanced: true
+    mode: script
+-   name: Default case severity
+    default_value: Medium
+    type: string
+    description: 'Case priority for records that carry no evaluation.severity (compromised/messenger,
+        compromised/discord, darkweb/forums). One of: Informative, Low, Medium, High, Critical.
+        Records with a severity map red=Critical, orange=High, yellow=Medium, green=Low.'
+    is_mandatory: false
+    is_advanced: true
+    mode: script
+-   name: Max records per run
+    default_value: '200'
+    type: integer
+    description: 'Upper bound on records fetched in one run (stops on a portion boundary and saves
+        the cursor, so the next run continues). Lower it if runs hit PythonProcessTimeout. On
+        osi/public_leak a run reads at most 10 records (its pages are heavy). On
+        osi/vulnerability pages hold 25 records (they are heavy too) under a 32 MiB safety cap.'
+    is_mandatory: false
+    is_advanced: true
+    mode: script
+-   name: DeviceProductField
+    default_value: device_product
+    type: string
+    description: The field name used to determine the device product
+    is_mandatory: true
+    is_advanced: false
+    mode: regular
+-   name: EventClassId
+    default_value: event_type
+    type: string
+    description: The field name used to determine the event name (sub-type)
+    is_mandatory: true
+    is_advanced: false
+    mode: regular
+-   name: PythonProcessTimeout
+    default_value: '630'
+    type: string
+    description: The timeout limit (in seconds) for the python process running current
+        script
+    is_mandatory: true
+    is_advanced: false
+    mode: regular
+-   name: Mask sensitive data
+    default_value: false
+    type: boolean
+    description: 'Off (default): records reach the case unmasked - card numbers with CVV, PIN and track data, passwords, session cookies and tokens, raw stealer lines, forum and chat posts and git secrets. Whatever this says, exploit proof-of-concept bodies on osi/vulnerability (exploitList[].sourceData) never reach the case: they become [removed: proof-of-concept code, N chars] and the exploit link stays (Search CVE, Search TI and Get TI Record by ID still return the bodies with this switch off). On: they are replaced with placeholders before the case is built (card numbers keep BIN + last 4; on compromised/spd Bank Card records and any card-like value - 13-19 digits, Luhn-valid, first digit 2-6 or 9 - whatever its type). A public leak''s dump and its matches (osi/public_leak data and matches) are never masked: the leak is already public. Case titles always show a card number as BIN + last 4. The data is the customer''s own and has already been compromised, so it is not masked by default; it lands in the case (or the action result) and its run history, visible to everyone with access to the case. Turn this on if your compliance team requires masking - PCI DSS for card data, GDPR for personal data. Log lines never carry record values, whatever this says.'
+    is_mandatory: false
+    is_advanced: false
+    mode: script
+-   name: Account Credential Source
+    default_value: All
+    type: string
+    description: 'compromised/account_group only. All (default, nothing sent), Unique only (unique=1) or
+        Combo-list only (combolist=1). Not applied - and logged once at WARNING - on any other collection. A
+        change other than from All restarts the feed from Start date (see Start date).'
+    is_mandatory: false
+    is_advanced: true
+    mode: script
+-   name: Account Probable Corporate Access Only
+    default_value: false
+    type: boolean
+    description: 'compromised/account_group only. On: only credentials Group-IB rates as probable corporate
+        access (probable_corporate_access=1). Off (default): nothing
+        sent. Not applied - and logged once at WARNING - on any other collection.'
+    is_mandatory: false
+    is_advanced: true
+    mode: script
+-   name: Breached DB Only With Password
+    default_value: false
+    type: boolean
+    description: 'compromised/breacheddb only. On: only breached-database records that carry a password
+        (has_password=1; a minority of the records). Off
+        (default): nothing sent. These records land in the case with the password in clear unless Mask
+        sensitive data is on - turn masking on if your compliance team requires it. Not applied - and logged
+        once at WARNING - on any other collection.'
+    is_mandatory: false
+    is_advanced: true
+    mode: script
+-   name: SPD Type
+    type: string
+    description: 'compromised/spd only. Empty (default): every type. Else one of: QR Payment String, Bank
+        Account Number, Mobile Number, Cryptocurrency Wallet, Bank Card, IBAN, Email, Unknown (case and spaces
+        do not matter; Banking Account Number is read as Bank Account Number). Sent as type=<type>. Any other
+        value fails the run before any request. Not applied - and logged once at WARNING - on any other
+        collection.'
+    is_mandatory: false
+    is_advanced: true
+    mode: script
+-   name: Vulnerability Only With Exploit
+    default_value: true
+    type: boolean
+    description: 'osi/vulnerability only. On (default): only advisories with a known exploit
+        (apply_has_exploit=1). Off: the parameter is omitted -
+        never sent as 0, which would return only the advisories WITHOUT an exploit. Not applied on any other
+        collection; switching it off on an instance of another collection logs one WARNING per run.'
+    is_mandatory: false
+    is_advanced: true
+    mode: script
+-   name: Vulnerability Minimum CVSS
+    type: string
+    description: 'osi/vulnerability only. Empty (default): no CVSS filter. Else a number from 0.1 to 10 with a
+        dot as decimal separator (e.g. 7 or 7.5; a comma fails - use a dot: 7.5), sent as q=cvss_score:>=<n>.
+        Advisories without a CVSS score are scored 0 by Group-IB and are dropped by any minimum,
+        including advisories with an exploit. Any other value fails the run before any
+        request. Not applied - and logged once at WARNING - on any other collection.'
+    is_mandatory: false
+    is_advanced: true
+    mode: script
+description: 'Creates one case per record of a case-shaped Group-IB TI collection (compromised
+    credentials, cards, accesses, breached databases, suspicious payment details, Telegram and
+    Discord messages, dark web forum posts, public and git leaks), or per advisory of osi/vulnerability that
+    matches your hunting rules (proof-of-concept bodies never reach the case). Records reach the case as delivered
+    (Mask sensitive data, default off, masks secrets and raw text first); case titles show a card as BIN + last 4;
+    alerts group by record id. Optional per-collection filters (each names its collection) are sent server-side and
+    listed on every event as filters_applied.'
+integration: Group-IB-TI
+documentation_link: 'https://tap.group-ib.com/hc/api?scope=integrations&q=en%2FIntegrations%2FCustom%20and%20native%20integrations%2FGoogle%20SecOps%2FGoogle%20SecOps'
+rules: []
+is_connector_rules_supported: true
+creator: a27bf531-e234-4aff-b717-18a554a6a8b9

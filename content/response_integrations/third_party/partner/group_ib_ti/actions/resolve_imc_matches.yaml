@@ -1,0 +1,32 @@
+name: Resolve IMC Matches
+description: 'The TI records behind the match pointers of one Group-IB IMC incident. The action reads the incident, collects the match pointers of the selected collections (newest first, collections by match count) until Max records is reached, then looks each pointer up by id on its TI collection''s route. Requests are paced 1.5 s apart, so 10 records take about 15-20 s and 50 about 75-100 s. Every resolved record arrives as delivered, or with Mask sensitive data on masked with its TI collection''s own rules (passwords, raw stealer lines, forum posts, card data; a public leak''s dump and matches are never masked); long lists are bounded; nothing is written to entities. Each row is {collection, route, collection_item_id, status, record, note} with status resolved, gone (the record is no longer available: records age out while the incident lives on), failed (a server error or a dropped connection after retries, a wrong shape, a record whose id differs from the pointer, or an HTTP 403 on a collection that served no other record) or skipped (a pointer that cannot be requested, a collection the grant list does not name or that answered 403 three times with nothing read, or the time budget). The summary and the output message always carry requested, resolved, gone, failed, skipped, the cap and cap_reached. compromised/breached (breachedDb matches) is slow and unreliable, so it is attempted without retries, only with at least 130 s of the time budget left and at most once per run unless breachedDb is named alone in Collections; its failure is one row''s note and never fails the action (an incident whose only unresolved evidence is breached ends COMPLETED with result false). A collection that answers no matches against a non-zero count is noted as the evidence cutoff. 401, 429, timeouts and TLS failures end the run FAILED with the records resolved so far in the result. The result is size-guarded: records are dropped with a note, and very long strings are cut with a marker.'
+integration_identifier: Group-IB-TI
+parameters:
+-   name: Incident ID
+    default_value: ''
+    type: string
+    description: The incident UUID.
+    is_mandatory: true
+-   name: Collections
+    default_value: ''
+    type: string
+    description: 'Optional comma-separated IMC collection keys (vulnerability, compromisedAccount, compromisedCard, compromisedMaskedCard, compromisedShop, darkWeb, breachedDb, suspiciousPayment, publicLeak, threat, gitLeak). Empty = every collection with a non-zero match count, by count descending. Name breachedDb alone to resolve more than one compromised/breached pointer.'
+    is_mandatory: false
+-   name: Max records
+    default_value: '10'
+    type: string
+    description: 'How many match pointers to resolve, 1-50 (default 10): one paced request each, about 1.5-2 s per record. The cap is always reported in the summary and the output message.'
+    is_mandatory: false
+-   name: Mask sensitive data
+    default_value: 'false'
+    type: boolean
+    description: 'Off (default): the resolved TI records reach the result unmasked - passwords, raw stealer lines, forum posts, card data. On: each is masked with its TI collection''s rules. A public leak''s dump and its matches (osi/public_leak data and matches) are never masked: the leak is already public. The data is the customer''s own and has already been compromised, so it is not masked by default; it lands in the case (or the action result) and its run history, visible to everyone with access to the case. Turn this on if your compliance team requires masking - PCI DSS for card data, GDPR for personal data. Log lines never carry record values, whatever this says.'
+    is_mandatory: false
+dynamic_results_metadata:
+-   result_example_path: resources/resolve_imc_matches_JsonResult_example.json
+    result_name: JsonResult
+    show_result: true
+default_result_value: 'false'
+creator: a27bf531-e234-4aff-b717-18a554a6a8b9
+simulation_data_json: '{"Entities": []}'
+script_result_name: is_success

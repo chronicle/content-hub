@@ -1,191 +1,95 @@
 from __future__ import annotations
 
-import urllib.parse
-import uuid
-
-import validators
-from soar_sdk.SiemplifyDataModel import EntityTypes
-from TIPCommon.extraction import extract_configuration_param
-
 from .adapter import PlaybookAdapter
 from .config import Config
+from .errors import ParameterError
 from .mapping import mapping_config
 
 
-class EntityValidator(object):
-    def __init__(self):
-        pass
-
-    def get_entity_type(self, entity):
-        entity = entity.lower()
-
-        if validators.domain(entity):
-            return entity, "domain"
-
-        elif validators.ipv4(entity):
-            return entity, "ip"
-
-        elif validators.sha256(entity) or validators.sha1(entity) or validators.md5(entity):
-            return entity, "hash"
-
-        elif validators.url(entity):
-            _address = urllib.parse.urlsplit(entity).netloc
-
-            if validators.domain(_address):
-                return _address, "domain"
-
-            elif validators.ipv4(_address):
-                return _address, "ip"
-
-        elif validators.email(entity):
-            return entity, "email"
-
-        elif validators.card_number(entity):
-            return entity, "cardInfo.number"
-
-        else:
-            return None, None
-
-
 class GIBConnector:
-    def __init__(self, siemplify):
+    def __init__(self, siemplify) -> None:
         self.siemplify = siemplify
+        self.api_url = ""  # the configured API URL, once `credentials()` has read it
 
-    def entity_processor(self):
-        ev = EntityValidator()
+    def credentials(self, creds=None, verify_ssl=None) -> tuple[str, str, str, bool]:
+        """``(login, key, url, verify_ssl)`` - read, stripped and checked, from the integration configuration (actions)
+        or
+        from the connector-level parameters passed in (connectors). Shared by the TI poller below and the IMC poller
+        (core/imc.py), which cannot be built through ``PlaybookAdapter``."""
+        self.siemplify.LOGGER.info("──── GET USER PARAMS")
+        if creds:
+            username, api_key, api_url = creds[0], creds[1], creds[2]
+        else:
+            username = self.siemplify.extract_configuration_param(
+                provider_name=Config.PROVIDER_NAME, param_name="API login", print_value=False
+            )
+            api_key = self.siemplify.extract_configuration_param(
+                provider_name=Config.PROVIDER_NAME, param_name="API key", print_value=False
+            )
+            api_url = self.siemplify.extract_configuration_param(
+                provider_name=Config.PROVIDER_NAME, param_name="API URL", print_value=True
+            )
+            verify_ssl = self.siemplify.extract_configuration_param(
+                provider_name=Config.PROVIDER_NAME,
+                param_name="Verify SSL",
+                default_value=True,
+                input_type=bool,
+                print_value=True,
+            )
+        if verify_ssl is None:
+            verify_ssl = True
+        username = (username or "").strip()
+        api_key = (api_key or "").strip()
+        api_url = (api_url or "").strip()
+        self.api_url = api_url
+        missing = [
+            name for name, value in (("API login", username), ("API key", api_key), ("API URL", api_url)) if not value
+        ]
+        if missing:
+            raise ParameterError(
+                f"{', '.join(missing)} not set. The integration (or connector) parameters must be named exactly "
+                "'API login', 'API key' and 'API URL' and have a value."
+            )
+        self.siemplify.LOGGER.info(
+            f"API URL = {api_url}; API login set ({len(username)} characters); API key set ({len(api_key)} characters)"
+        )
+        return username, api_key, api_url, bool(verify_ssl)
 
-        # self.siemplify.LOGGER.info(self.siemplify.get_configuration(Config.PROVIDER_NAME))
-        self.siemplify.LOGGER.info(self.siemplify.target_entities)
-        self.siemplify.LOGGER.info(EntityTypes.__dict__)
-        self.siemplify.LOGGER.info(EntityTypes.ADDRESS)
+    def init_action_poller(self, creds=None, verify_ssl=None):
+        """Build the TI poller.
 
-        for entity in self.siemplify.target_entities:
-            input_type = ev.get_entity_type(entity.identifier)
-            self.siemplify.LOGGER.info("{}  {}".format(entity.identifier, input_type))
-            self.siemplify.LOGGER.info("{}  {}".format(entity.identifier, entity.entity_type))
-
-    def init_action_poller(self, creds=None):
+        Actions read the credentials and `Verify SSL` from the integration configuration.
+        Connectors cannot (the connector SDK has no access to it), so they pass their own
+        connector-level parameters in as ``creds=(login, key, url)`` and ``verify_ssl``.
+        """
         self.siemplify.LOGGER.info("Provider Name = " + Config.PROVIDER_NAME)
 
-        self.siemplify.LOGGER.info("──── GET USER PARAMS")
-
-        # # Get GIB credentials
-        if creds:
-            username = creds[0]
-            api_key = creds[1]
-            api_url = creds[2]
-        else:
-            username = extract_configuration_param(
-                self.siemplify,
-                provider_name=Config.PROVIDER_NAME,
-                param_name="API login",
-                print_value=True,
-            )
-            api_key = extract_configuration_param(
-                self.siemplify,
-                provider_name=Config.PROVIDER_NAME,
-                param_name="API key",
-                print_value=False,
-            )
-            api_url = extract_configuration_param(
-                self.siemplify,
-                provider_name=Config.PROVIDER_NAME,
-                param_name="API URL",
-                print_value=True,
-            )
+        # TIPCommon used to strip parameter values; the SDK does not. A trailing newline or space pasted with the
+        # key is an invisible 401/403, so `credentials()` strips on both paths, refuses a missing value by name
+        # (connector parameters are matched by exact name) and logs lengths only - the login is an e-mail.
+        username, api_key, api_url, verify_ssl = self.credentials(creds, verify_ssl)
 
         # Init set up
         gib_creds = {"creds": {"api_key": api_key, "username": username}}
 
         self.siemplify.LOGGER.info("──── API INITIALIZATION")
 
-        # Proxy initialization
-        proxies = {}
-
-        # Get list of available collections
+        # Get list of available collections, logged as one count line - the list read like a grant list, and it
+        # is not one (Ping lists the granted collections).
         collections = [col for col in mapping_config]
-        self.siemplify.LOGGER.info(collections)
+        self.siemplify.LOGGER.info("{} mapping-config collection(s) loaded".format(len(collections)))
 
         # Adapter API initialization
         gib_adapter = PlaybookAdapter(
             gib_creds_dict=gib_creds,
-            proxies=proxies,
             config_obj=Config,
             collections=collections,
             mapping_config=mapping_config,
             api_url=api_url,
+            verify_ssl=verify_ssl,
         )
 
         # Poller initialization
         poller = gib_adapter.get_poller_object()
 
         return poller
-
-
-class CaseProcessor:
-    entity_types = {
-        0: "SourceHostName",
-        1: "SourceAddress",
-        2: "SourceUserName",
-        3: "SourceProcessName",
-        4: "SourceMacAddress",
-        5: "DestinationHostName",
-        6: "DestinationAddress",
-        7: "DestinationUserName",
-        8: "DestinationProcessName",
-        9: "DestinationMacAddress",
-        "URL": "DestinationURL",  # 10
-        11: "Process",
-        12: "FileName",
-        "HASH": "FileHash",
-        14: "EmailSubject",
-        15: "ThreatSignature",
-        16: "USB",
-        17: "Deployment",
-        18: "CreditCard",
-        19: "PhoneNumber",
-        20: "CVE",
-        21: "ThreatActor",
-        22: "ThreatCampaign",
-        23: "GenericEntity",
-        24: "ParentProcess",
-        25: "ParentHash",
-        26: "ChildProcess",
-        27: "ChildHash",
-        28: "SourceDomain",
-        "DOMAIN": "DestinationDomain",  # 29
-        30: "IPSet",
-        "IP": "ADDRESS",
-    }
-
-    def __init__(self, siemplify):
-        self.siemplify = siemplify
-
-    def add_to_case(self, case_id, alert_id, entity, entity_type="URL", property_value="value2"):
-        case_id = str(case_id)
-        entity = str(entity)
-        entity_type = self.entity_types.get(entity_type)
-
-        if alert_id is None:
-            alert_id = str(uuid.uuid4())
-
-        # Property value - is Group-IB feed ID to use it in Approve or Reject actions
-        properties = {"property": property_value}
-
-        self.siemplify.add_entity_to_case(
-            # Case ID to apply
-            case_id=case_id,
-            # Entity
-            entity_identifier=entity,
-            entity_type=entity_type,
-            # Params
-            is_internal=True,
-            is_suspicous=True,
-            is_enriched=False,
-            is_vulnerable=False,
-            properties=properties,
-            # Group-IB ID
-            alert_identifier=alert_id,
-            # Environment
-            environment=None,
-        )
