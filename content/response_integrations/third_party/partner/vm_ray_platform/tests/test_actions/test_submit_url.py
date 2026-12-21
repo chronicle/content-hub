@@ -369,7 +369,7 @@ class TestSubmitUrl:
         submit_url.main(True)
 
         assert action_output.results.execution_state == ExecutionState.FAILED
-        assert action_output.results.output_message.startswith("Error while executing action VMRay - Submit URL.")
+        assert action_output.results.output_message.startswith('Error executing action "VMRay - Submit URL". Reason:')
         assert "Invalid API key" in action_output.results.output_message
 
     @set_metadata(

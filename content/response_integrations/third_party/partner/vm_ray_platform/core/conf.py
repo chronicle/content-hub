@@ -43,7 +43,7 @@ ADD_TAG_SCRIPT_NAME: str = "%s - Add Submission Tag" % INTEGRATION_DISPLAY_NAME
 DELETE_TAG_SCRIPT_NAME: str = "%s - Delete Submission Tag" % INTEGRATION_DISPLAY_NAME
 
 # Common error message template used across actions
-COMMON_ACTION_ERROR_MESSAGE: str = "Error while executing action %s. Reason: %s"
+COMMON_ACTION_ERROR_MESSAGE: str = 'Error executing action "%s". Reason: %s'
 
 # Tag validation constraints (per VMRay REST API documentation)
 TAG_MAX_LENGTH: int = 255

@@ -26,7 +26,13 @@ from TIPCommon.base.action import Action, ExecutionState
 from ..core import insight_utils as insight
 
 # Import conntector related libraries
-from ..core.conf import ANALYZER_MODE, INTEGRATION_NAME, SUBMIT_SAMPLE_SCRIPT_NAME, VMRayConfig
+from ..core.conf import (
+    ANALYZER_MODE,
+    COMMON_ACTION_ERROR_MESSAGE,
+    INTEGRATION_NAME,
+    SUBMIT_SAMPLE_SCRIPT_NAME,
+    VMRayConfig,
+)
 from ..core.utils_manager import csv_to_list, validate_optional_integer_param
 from ..core.vmray_api_manager import VMRay
 from ..core.vmray_exceptions import InvalidAnalyzerModeException, InvalidIntegerException
@@ -423,7 +429,7 @@ class SubmitSample(Action):
         except Exception as err:
             # we got an exception when doing API requests
             self.soar_action.LOGGER.exception(err)
-            message = f"Error executing action {SUBMIT_SAMPLE_SCRIPT_NAME}. Reason: {err}"
+            message = COMMON_ACTION_ERROR_MESSAGE % (SUBMIT_SAMPLE_SCRIPT_NAME, err)
             self._set_outcome((False, ExecutionState.FAILED, message))
 
     def _submit_and_poll(self) -> _Outcome:

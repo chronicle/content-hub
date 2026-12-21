@@ -384,7 +384,7 @@ class TestSubmitHash:
 
         assert action_output.results.execution_state == ExecutionState.FAILED
         assert action_output.results.result_value is False
-        assert action_output.results.output_message.startswith("Error while executing action VMRay - Submit Hash.")
+        assert action_output.results.output_message.startswith('Error executing action "VMRay - Submit Hash". Reason:')
         assert "Invalid API key" in action_output.results.output_message
 
     @set_metadata(

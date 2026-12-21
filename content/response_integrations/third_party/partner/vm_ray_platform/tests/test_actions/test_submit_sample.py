@@ -406,7 +406,9 @@ class TestSubmitSampleFilePath:
 
         assert action_output.results.execution_state == ExecutionState.FAILED
         assert action_output.results.result_value is False
-        assert action_output.results.output_message.startswith("Error executing action ")
+        assert action_output.results.output_message.startswith(
+            'Error executing action "VMRay - Submit Sample". Reason:'
+        )
         assert "Invalid API key" in action_output.results.output_message
 
 

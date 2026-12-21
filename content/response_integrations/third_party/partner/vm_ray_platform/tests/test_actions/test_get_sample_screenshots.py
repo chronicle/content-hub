@@ -288,7 +288,7 @@ class TestGetSampleScreenshotsByAnalysis:
         assert action_output.results.execution_state == ExecutionState.FAILED
         assert action_output.results.result_value is False
         assert action_output.results.output_message.startswith(
-            f"Error while executing action {GET_SAMPLE_SCREENSHOTS_SCRIPT_NAME}. Reason:"
+            f'Error executing action "{GET_SAMPLE_SCREENSHOTS_SCRIPT_NAME}". Reason:'
         )
 
     @set_metadata(integration_config_file_path=CONFIG_PATH, parameters={"Analysis ID": "77"})
@@ -305,7 +305,7 @@ class TestGetSampleScreenshotsByAnalysis:
         assert action_output.results.execution_state == ExecutionState.FAILED
         assert action_output.results.result_value is False
         assert action_output.results.output_message.startswith(
-            f"Error while executing action {GET_SAMPLE_SCREENSHOTS_SCRIPT_NAME}. Reason:"
+            f'Error executing action "{GET_SAMPLE_SCREENSHOTS_SCRIPT_NAME}". Reason:'
         )
         assert "Invalid API key" in action_output.results.output_message
 
