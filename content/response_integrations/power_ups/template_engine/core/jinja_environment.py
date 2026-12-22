@@ -38,59 +38,6 @@ JINJA_EXTENSIONS: tuple[str, ...] = (
 )
 
 
-def _get_module_functions(module: ModuleType) -> dict[str, Callable[..., object]]:
-    """Collect the functions defined in a module, keyed by name.
-
-    Args:
-        module: The module to collect the functions from.
-
-    Returns:
-        A mapping of function names to function objects.
-    """
-    return dict(getmembers(module, isfunction))
-
-
-def _is_custom_filters_missing(error: Exception) -> bool:
-    """Check whether an import error means the custom filters module is absent.
-
-    Args:
-        error: The error raised while importing the custom filters module.
-
-    Returns:
-        True if the module itself was not found, False for any other error,
-        such as a syntax error or a missing dependency inside the module.
-    """
-    if not isinstance(error, ModuleNotFoundError):
-        return False
-
-    return error.name == CUSTOM_FILTERS_MODULE
-
-
-def _load_custom_filters(
-    logger: SiemplifyLogger,
-) -> dict[str, Callable[..., object]]:
-    """Load the optional user-defined filters module.
-
-    Args:
-        logger: The logger used to report a missing or broken module.
-
-    Returns:
-        A mapping of custom filter names to functions, or an empty mapping
-        when the module cannot be imported.
-    """
-    try:
-        module = importlib.import_module(CUSTOM_FILTERS_MODULE)
-    except Exception as e:
-        if _is_custom_filters_missing(e):
-            logger.info("Unable to load CustomFilters")
-            logger.info(e)
-        else:
-            logger.exception("Unable to load CustomFilters")
-        return {}
-
-    return _get_module_functions(module)
-
-
 def build_jinja_environment(logger: SiemplifyLogger) -> SandboxedEnvironment:
     """Build a sandboxed Jinja environment with the integration filters.
 
@@ -113,3 +60,63 @@ def build_jinja_environment(logger: SiemplifyLogger) -> SandboxedEnvironment:
     environment.filters.update(_load_custom_filters(logger))
 
     return environment
+
+
+def _load_custom_filters(
+    logger: SiemplifyLogger,
+) -> dict[str, Callable[..., object]]:
+    """Load the optional user-defined filters module.
+
+    Args:
+        logger: The logger used to report a missing or broken module.
+
+    Returns:
+        A mapping of custom filter names to functions, or an empty mapping
+        when the module cannot be imported.
+    """
+    try:
+        module = importlib.import_module(CUSTOM_FILTERS_MODULE)
+
+    except Exception as e:
+        if _is_custom_filters_missing(e):
+            logger.info(f"Unable to load {CUSTOM_FILTERS_MODULE}: {e}")
+        else:
+            logger.exception(e)
+        return {}
+
+    return _get_module_functions(module)
+
+
+def _is_custom_filters_missing(error: Exception) -> bool:
+    """Check whether an import error means the custom filters module is absent.
+
+    Args:
+        error: The error raised while importing the custom filters module.
+
+    Returns:
+        True if the module itself was not found, False for any other error,
+        such as a syntax error or a missing dependency inside the module.
+    """
+    if not isinstance(error, ModuleNotFoundError):
+        return False
+
+    return error.name == CUSTOM_FILTERS_MODULE
+
+
+def _get_module_functions(module: ModuleType) -> dict[str, Callable[..., object]]:
+    """Collect public functions defined in a module, keyed by name.
+
+    Private helpers and functions imported from other modules are skipped,
+    so they are not exposed to templates as filters.
+
+    Args:
+        module: The module to collect the functions from.
+
+    Returns:
+        A mapping of function names to function objects.
+    """
+    return {
+        name: func
+        for name, func in getmembers(module, isfunction)
+        if not name.startswith("_") and func.__module__ == module.__name__
+    }

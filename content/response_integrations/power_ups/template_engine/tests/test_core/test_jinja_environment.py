@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import sys
 import types
+from inspect import getmembers
 
 import pytest
 from jinja2.exceptions import SecurityError
@@ -38,7 +39,42 @@ UNSAFE_LEAF_TEMPLATES: tuple[str, ...] = (
     "{{ self._TemplateReference__context }}",
     "{{ '{0.__class__}'.format(1) }}",
     "{{ cycler.__init__ }}",
+    "{{ '{0.__class__}'|attr('format')(1) }}",
+    "{{ '{x.__class__}'|attr('format_map')({'x': 1}) }}",
 )
+UNSAFE_ATTR_FORMAT_TEMPLATES: tuple[str, ...] = (
+    "{{ '{0.__init__.__globals__}'|attr('format')(cycler) }}",
+    "{{ '{x.__init__.__globals__}'|attr('format_map')({'x': cycler}) }}",
+)
+UNSAFE_FILTER_JSON_TEMPLATES: tuple[str, ...] = (
+    "{{ {'s': self} | filter_json('s._TemplateReference__context') }}",
+    "{{ {'s': self} | filter_json('s._TemplateReference__context.environment') }}",
+    "{{ {'c': cycler} | filter_json('c.__init__') }}",
+    "{{ {'j': joiner} | filter_json('j.sep') }}",
+)
+
+
+def _build_custom_filters_module() -> types.ModuleType:
+    """Build a fake custom filters module with public, private and imported functions.
+
+    Returns:
+        A module that defines a public `shout` filter, a private helper and
+        re-exports a function imported from another module.
+    """
+    module = types.ModuleType(CUSTOM_FILTERS_MODULE)
+
+    def shout(value: str) -> str:
+        return f"{value}!"
+
+    def _helper(value: str) -> str:
+        return value
+
+    for func in (shout, _helper):
+        func.__module__ = CUSTOM_FILTERS_MODULE
+        setattr(module, func.__name__, func)
+
+    module.getmembers = getmembers  # type: ignore[attr-defined]
+    return module
 
 
 class FakeLogger:
@@ -105,7 +141,7 @@ def test_unsafe_attributes_render_empty(logger: FakeLogger, source: str) -> None
     """Unsafe attributes at the end of an expression render as empty text."""
     template = build_jinja_environment(logger).from_string(source)
 
-    assert not template.render()
+    assert template.render() == ""
 
 
 @pytest.mark.usefixtures("no_custom_filters")
@@ -147,8 +183,7 @@ def test_custom_filters_are_registered(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Functions from the custom filters module are registered as filters."""
-    module = types.ModuleType(CUSTOM_FILTERS_MODULE)
-    module.shout = lambda value: f"{value}!"  # type: ignore[attr-defined]
+    module = _build_custom_filters_module()
     monkeypatch.setitem(sys.modules, CUSTOM_FILTERS_MODULE, module)
 
     template = build_jinja_environment(logger).from_string("{{ 'hi' | shout }}")
@@ -162,7 +197,7 @@ def test_missing_custom_filters_are_logged(logger: FakeLogger) -> None:
     """A missing custom filters module is logged and ignored."""
     build_jinja_environment(logger)
 
-    assert logger.messages[0] == "Unable to load CustomFilters"
+    assert logger.messages[0].startswith("Unable to load CustomFilters: ")
     assert not logger.exceptions
 
 
@@ -184,7 +219,7 @@ def test_broken_custom_filters_are_logged_with_traceback(
 
     environment = build_jinja_environment(logger)
 
-    assert logger.exceptions == ["Unable to load CustomFilters"]
+    assert logger.exceptions == [error]
     assert not logger.messages
     assert "regex_replace" in environment.filters
 
@@ -222,3 +257,69 @@ def test_filter_json_in_template_cannot_reach_globals(logger: FakeLogger) -> Non
 
     with pytest.raises(AttributeError):
         template.render(data={"a": 1})
+
+
+@pytest.mark.usefixtures("no_custom_filters")
+@pytest.mark.parametrize("source", UNSAFE_ATTR_FORMAT_TEMPLATES)
+def test_attr_format_bypass_is_blocked(logger: FakeLogger, source: str) -> None:
+    """The attr filter cannot reach str.format internals (CVE-2025-27516)."""
+    template = build_jinja_environment(logger).from_string(source)
+
+    with pytest.raises(SecurityError):
+        template.render()
+
+
+@pytest.mark.usefixtures("no_custom_filters")
+@pytest.mark.parametrize("source", UNSAFE_FILTER_JSON_TEMPLATES)
+def test_filter_json_cannot_traverse_non_dict_objects(
+    logger: FakeLogger,
+    source: str,
+) -> None:
+    """The filter_json filter cannot read attributes of non-dict objects."""
+    template = build_jinja_environment(logger).from_string(source)
+
+    with pytest.raises(AttributeError):
+        template.render()
+
+
+def test_filter_json_reads_plain_nested_dicts() -> None:
+    """Plain dict values stored in a DotAccessibleDict are readable by key."""
+    data = JinjaFilters.DotAccessibleDict().set("a", {"b": {"c": 1}})
+
+    assert data.get("a.b.c") == 1
+
+
+def test_set_replaces_non_dict_value_with_nested_fields() -> None:
+    """Setting a nested key path over a plain value replaces it."""
+    result = JinjaFilters.DotAccessibleDict().set("a", 1).set("a.b", 2)
+
+    assert result.to_dict() == {"a": {"b": 2}}
+
+
+@pytest.mark.usefixtures("no_custom_filters")
+def test_only_public_module_functions_are_registered(logger: FakeLogger) -> None:
+    """Private helpers and imported functions are not registered as filters."""
+    environment = build_jinja_environment(logger)
+
+    assert "regex_replace" in environment.filters
+    assert "_get_regex_flags" not in environment.filters
+    assert "_get_field" not in environment.filters
+    assert "convert" not in environment.filters
+
+
+def test_custom_filters_skip_private_and_imported_functions(
+    logger: FakeLogger,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only public functions defined in the custom filters module are registered."""
+    monkeypatch.setitem(
+        sys.modules,
+        CUSTOM_FILTERS_MODULE,
+        _build_custom_filters_module(),
+    )
+
+    environment = build_jinja_environment(logger)
+
+    assert "shout" in environment.filters
+    assert "_helper" not in environment.filters
+    assert "getmembers" not in environment.filters
