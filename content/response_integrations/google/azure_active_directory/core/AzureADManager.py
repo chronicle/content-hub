@@ -807,12 +807,15 @@ class AzureADManager:
         try:
             self.validate_response(response, err_msg, handle_404=True)
         except AzureADNotFoundError as error:
-            payload = response.json()
-            error_detail = (
-                payload.get("error", "No error message.")
-                if isinstance(payload, dict)
-                else payload
-            )
+            try:
+                payload = response.json()
+                error_detail = (
+                    payload.get("error", "No error message.")
+                    if isinstance(payload, dict)
+                    else payload
+                )
+            except ValueError:
+                error_detail = response.text or "No content."
             raise AzureADNotFoundError(f"{err_msg}: {error_detail}") from error
 
     def _paginate_user_groups_membership(

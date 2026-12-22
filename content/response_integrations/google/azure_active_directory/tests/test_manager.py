@@ -893,6 +893,25 @@ def test_get_user_groups_membership_404_with_non_dict_json_raises_not_found(
         )
 
 
+def test_get_user_groups_membership_404_falls_back_to_text_when_json_unreadable(
+    azure_ad_manager: AzureADManager,
+) -> None:
+    """Verify the 404 detail falls back to the response text if the body cannot be re-read as JSON."""
+    mock_response = MagicMock()
+    mock_response.status_code = 404
+    mock_response.text = "Not Found page"
+    # First json() call (inside validate_response) succeeds; the second one fails.
+    mock_response.json.side_effect = [{"error": "x"}, ValueError("No JSON")]
+    mock_response.raise_for_status.side_effect = HTTPError("404 Not Found")
+    azure_ad_manager.session.request.return_value = mock_response
+
+    with pytest.raises(AzureADNotFoundError, match="Not Found page"):
+        azure_ad_manager.get_user_groups_membership(
+            username=USER_IDENTIFIER,
+            query=GroupMembershipQuery(limit=10),
+        )
+
+
 def test_get_user_groups_membership_stops_on_repeated_next_link_and_logs_warning(
     azure_ad_manager: AzureADManager,
     caplog: pytest.LogCaptureFixture,

@@ -258,9 +258,7 @@ def main():
                 )
                 error_entities.append(f"{username}: {e}")
             except Exception as e:
-                siemplify.LOGGER.error(
-                    f"Failed processing entity: {username}: Error is: {e}"
-                )
+                siemplify.LOGGER.exception(e)
                 error_entities.append(f"{username}: {e}")
 
             siemplify.LOGGER.info(f"Finished processing entity {username}\n")
