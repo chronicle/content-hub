@@ -25,6 +25,12 @@ import typer
 import urllib3
 
 from mp.dev_env.interfaces import DevEnvClient, raise_for_failed_delete_response
+from mp.dev_env.internal_integrations import (
+    collect_internal_integration_identifiers,
+    is_internal_integration_zip,
+    is_internal_integration_zip_bytes,
+    raise_internal_integration_error,
+)
 
 logger: logging.Logger = logging.getLogger(__name__)
 
@@ -153,6 +159,9 @@ class BackendAPI(DevEnvClient):  # ruff:ignore[too-many-public-methods]
             dict: The backend response after uploading the integration.
 
         """
+        if is_internal_integration_zip(zip_path):
+            raise_internal_integration_error(integration_id, operation="push")
+
         upload_url = f"{self.api_root}/api/external/v1/ide/ImportPackage?format=camel"
         if is_staging:
             upload_url += "&isStaging=true"
@@ -178,6 +187,9 @@ class BackendAPI(DevEnvClient):  # ruff:ignore[too-many-public-methods]
             The integration package as raw ZIP bytes.
 
         """
+        if self.is_internal_integration(integration_name, include_display_name=True):
+            raise_internal_integration_error(integration_name, operation="pull")
+
         url: str = (
             f"{self.api_root}/api/external/v1/ide/ExportPackage/{integration_name}?format=camel"
         )
@@ -185,6 +197,8 @@ class BackendAPI(DevEnvClient):  # ruff:ignore[too-many-public-methods]
             url += "&isStaging=true"
         resp = self.session.get(url, timeout=DEFAULT_TIMEOUT)
         resp.raise_for_status()
+        if is_internal_integration_zip_bytes(resp.content):
+            raise_internal_integration_error(integration_name, operation="pull")
         return resp.content
 
     def _paginate_1p_get_stream(  # ruff:ignore[complex-structure, too-many-arguments, too-many-branches, too-many-positional-arguments]
@@ -317,6 +331,30 @@ class BackendAPI(DevEnvClient):  # ruff:ignore[too-many-public-methods]
         """
         url: str = f"{self.api_root}/api/1p/external/v1/integrations"
         return self._paginate_1p_get(url, root_response_key="integrations")
+
+    def get_internal_integration_identifiers(self, *, include_display_name: bool = False) -> frozenset[str]:
+        """Return normalized identifiers of internally managed integrations on the SOAR platform.
+
+        Args:
+            include_display_name: Whether to also include integration display names.
+
+        Returns:
+            Frozenset of normalized internal integration identifiers.
+
+        """
+        try:
+            installed: list[dict[str, Any]] = self.list_installed_integrations()
+        except requests.RequestException as exc:
+            logger.debug(
+                "Could not fetch installed integrations to check internal status; "
+                "falling back to package metadata checks: %s",
+                exc,
+            )
+            return frozenset()
+        return collect_internal_integration_identifiers(
+            installed,
+            include_display_name=include_display_name,
+        )
 
     def list_integration_instances(self, integration_id: str = "-") -> list[dict[str, Any]]:
         """List integration instances for a given integration identifier or all integrations.

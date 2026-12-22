@@ -20,6 +20,13 @@ from typing import TYPE_CHECKING, Annotated
 
 import typer
 
+from mp.dev_env.internal_integrations import (
+    extract_integration_identifier_from_zip,
+    format_internal_integration_error,
+    is_internal_integration_source,
+    is_internal_integration_zip,
+    raise_internal_integration_error,
+)
 from mp.dev_env.sub_commands.push import push_app
 from mp.dev_env.utils import get_backend_api, load_dev_env_config
 from mp.telemetry import track_command
@@ -73,6 +80,10 @@ def push_integration(
         typer.Exit: If the upload fails.
 
     """
+    source_path: Path = utils.get_integration_path(integration, src=src, custom=custom)
+    if is_internal_integration_source(source_path):
+        raise_internal_integration_error(integration, operation="push")
+
     utils.build_integration(integration, src=src, custom=custom)
 
     zip_path: Path = _zip_integration(integration, src=src, custom=custom)
@@ -83,12 +94,15 @@ def push_integration(
         logger.info("Upload result: %s", result)
         logger.info("✅ Integration pushed successfully.")
 
+    except typer.Exit:
+        raise
+
     except Exception as e:
         logger.exception("Upload failed for %s", zip_path.stem)
         raise typer.Exit(1) from e
 
     finally:
-        if not keep_zip:
+        if not keep_zip and zip_path.exists():
             zip_path.unlink()
 
 
@@ -102,12 +116,24 @@ def _zip_integration(integration: str, src: Path | None = None, *, custom: bool)
 
 
 def _push_zip_to_soar(zip_path: Path, *, is_staging: bool) -> SingleJson:
+    zip_identifier: str | None = extract_integration_identifier_from_zip(zip_path)
+    if is_internal_integration_zip(zip_path):
+        raise_internal_integration_error(zip_identifier or zip_path.stem, operation="push")
+
     config: SingleJson = load_dev_env_config()
     backend_api: DevEnvClient = get_backend_api(config)
+    internal_ids: frozenset[str] = backend_api.get_internal_integration_identifiers()
+    if zip_identifier and zip_identifier.strip().casefold() in internal_ids:
+        raise_internal_integration_error(zip_identifier, operation="push")
+
     details: SingleJson = backend_api.get_integration_details(
         zip_path,
         is_staging=is_staging,
     )
+    resolved_id: str = str(details.get("identifier") or "")
+    if resolved_id and resolved_id.strip().casefold() in internal_ids:
+        raise_internal_integration_error(resolved_id, operation="push")
+
     result: SingleJson = backend_api.upload_integration(
         zip_path,
         details["identifier"],
@@ -128,22 +154,46 @@ def push_custom_integration_repository() -> None:
 def _push_custom_integrations(zipped_paths: list[Path]) -> None:
     config: SingleJson = load_dev_env_config()
     backend_api: DevEnvClient = get_backend_api(config)
+    internal_ids: frozenset[str] = backend_api.get_internal_integration_identifiers()
     results: list[str] = []
 
     for zip_path in zipped_paths:
         try:
-            details: SingleJson = backend_api.get_integration_details(zip_path)
-            backend_api.upload_integration(zip_path, details["identifier"])
-            logger.info("Successfully pushed: %s", zip_path.name)
+            error: str | None = _upload_custom_integration_zip(backend_api, zip_path, internal_ids)
+            if error is not None:
+                results.append(error)
 
         except Exception as e:  # ruff:ignore[blind-except]
             results.append(f"{zip_path.name}: {e}")
 
         finally:
-            zip_path.unlink()
+            if zip_path.exists():
+                zip_path.unlink()
 
     if results:
         logger.error("\nUpload errors detected:")
         for error in results:
             logger.error("  - %s", error)
         raise typer.Exit(1)
+
+
+def _upload_custom_integration_zip(
+    backend_api: DevEnvClient,
+    zip_path: Path,
+    internal_ids: frozenset[str],
+) -> str | None:
+    zip_identifier: str | None = extract_integration_identifier_from_zip(zip_path)
+    if is_internal_integration_zip(zip_path):
+        blocked_id: str = zip_identifier or zip_path.stem
+        return f"{zip_path.name}: {format_internal_integration_error(blocked_id, operation='push')}"
+    if zip_identifier and zip_identifier.strip().casefold() in internal_ids:
+        return f"{zip_path.name}: {format_internal_integration_error(zip_identifier, operation='push')}"
+
+    details: SingleJson = backend_api.get_integration_details(zip_path)
+    resolved_id: str = str(details.get("identifier") or "")
+    if resolved_id and resolved_id.strip().casefold() in internal_ids:
+        return f"{zip_path.name}: {format_internal_integration_error(resolved_id, operation='push')}"
+
+    backend_api.upload_integration(zip_path, details["identifier"])
+    logger.info("Successfully pushed: %s", zip_path.name)
+    return None

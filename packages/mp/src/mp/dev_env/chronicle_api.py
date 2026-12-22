@@ -33,6 +33,12 @@ from mp.dev_env.chronicle_models import (
     WorkflowMenuCardsResponse,
 )
 from mp.dev_env.interfaces import DevEnvClient, raise_for_failed_delete_response
+from mp.dev_env.internal_integrations import (
+    collect_internal_integration_identifiers,
+    is_internal_integration_zip,
+    is_internal_integration_zip_bytes,
+    raise_internal_integration_error,
+)
 
 logger: logging.Logger = logging.getLogger(__name__)
 
@@ -179,22 +185,54 @@ class ChronicleClient(DevEnvClient):
         logger.warning("Reached maximum pagination limit (%d pages) while listing integration instances.", max_pages)
         return results
 
+    def get_internal_integration_identifiers(self, *, include_display_name: bool = False) -> frozenset[str]:
+        """Return normalized identifiers of internally managed integrations in the instance.
+
+        Args:
+            include_display_name: Whether to also include integration display names.
+
+        Returns:
+            Frozenset of normalized internal integration identifiers.
+
+        """
+        items: list[Integration] = self.list_integrations()
+        return collect_internal_integration_identifiers(
+            (item.model_dump(by_alias=True) for item in items),
+            include_display_name=include_display_name,
+        )
+
     def _resolve_integration_name(self, integration: str, *, is_staging: bool = False) -> str:
         target: str = integration.strip().lower()
         items: list[Integration] = self.list_integrations()
+        internal_ids: frozenset[str] = collect_internal_integration_identifiers(
+            (item.model_dump(by_alias=True) for item in items),
+            include_display_name=False,
+        )
         for item in items:
             if item.name and _matches_integration(item, target, is_staging=is_staging):
+                if _is_chronicle_item_internal(item, internal_ids):
+                    raise_internal_integration_error(integration, operation="pull")
                 return item.name
 
         if not is_staging:
             for item in items:
                 if item.name and _matches_integration(item, target):
+                    if _is_chronicle_item_internal(item, internal_ids):
+                        raise_internal_integration_error(integration, operation="pull")
                     logger.warning(
                         "Production integration '%s' not found; falling back to staged '%s'.",
                         integration,
                         item.name,
                     )
                     return item.name
+        else:
+            for item in items:
+                if (
+                    item.name
+                    and _matches_integration(item, target)
+                    and _is_chronicle_item_internal(item, internal_ids)
+                ):
+                    raise_internal_integration_error(integration, operation="pull")
 
         logger.error(
             "Integration '%s' not found in instance %s.",
@@ -220,7 +258,10 @@ class ChronicleClient(DevEnvClient):
             url, params={"alt": "media"}, timeout=DEFAULT_TIMEOUT
         )
         resp.raise_for_status()
-        return _extract_zip_bytes(resp)
+        zip_bytes: bytes = _extract_zip_bytes(resp)
+        if is_internal_integration_zip_bytes(zip_bytes):
+            raise_internal_integration_error(integration_name, operation="pull")
+        return zip_bytes
 
     def get_integration_details(
         self,
@@ -276,6 +317,9 @@ class ChronicleClient(DevEnvClient):
             requests.exceptions.HTTPError: If the upload fails and cannot be verified.
 
         """
+        if is_internal_integration_zip(zip_path):
+            raise_internal_integration_error(integration_id, operation="push")
+
         logger.debug(
             "Importing integration %s (staging=%s)",
             integration_id,
@@ -551,6 +595,21 @@ class ChronicleClient(DevEnvClient):
         resp.raise_for_status()
         data: SingleJson = resp.json()
         return data
+
+
+def _is_chronicle_item_internal(item: Integration, internal_ids: frozenset[str]) -> bool:
+    if item.internal is True:
+        return True
+    candidates: tuple[str | None, ...] = (
+        item.identifier,
+        item.production_identifier,
+        item.name.rsplit("/", 1)[-1] if item.name else None,
+    )
+    return any(
+        candidate.strip().casefold() in internal_ids
+        for candidate in candidates
+        if candidate and candidate.strip()
+    )
 
 
 def _matches_integration(

@@ -23,8 +23,10 @@ import subprocess as sp  # ruff:ignore[suspicious-subprocess-import]
 import sys
 from typing import IO, TYPE_CHECKING
 
+from packaging.markers import InvalidMarker, Marker
+from packaging.requirements import InvalidRequirement, Requirement
+
 from mp.core.exceptions import FatalValidationError, NonFatalValidationError
-from mp.core.utils import is_windows
 
 from . import config, constants, file_utils
 
@@ -33,6 +35,12 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 COMMAND_ERR_MSG: str = "Error happened while executing a command: {0}"
+TARGET_LINUX_WHEEL_PLATFORMS: tuple[str, ...] = (
+    "manylinux1_x86_64",
+    "manylinux_2_17_x86_64",
+    "manylinux_2_28_x86_64",
+)
+_MAJOR_MINOR_PARTS: int = 2
 
 
 logger: logging.Logger = logging.getLogger(__name__)
@@ -84,6 +92,7 @@ def compile_core_integration_dependencies(project_path: Path, requirements_path:
         result = sp.run(command, cwd=project_path, check=True, text=True, capture_output=True)  # ruff:ignore[subprocess-without-shell-equals-true]
         _log_subprocess_result(result)
         _remove_safe_to_ignore_packages_from_requirements(requirements_path)
+        _filter_requirements_for_target_linux_env(requirements_path, python_version)
     except sp.CalledProcessError as e:
         _log_subprocess_result(e)
         raise FatalCommandError(COMMAND_ERR_MSG.format(e)) from e
@@ -106,6 +115,87 @@ def _remove_safe_to_ignore_packages_from_requirements(requirements_path: Path) -
 
     with requirements_path.open("w", encoding="utf-8") as f:
         f.writelines(filtered_lines)
+
+
+def _get_target_linux_marker_environment(python_version: str) -> dict[str, str]:
+    parts: list[str] = python_version.split(".")
+    short_version: str = ".".join(parts[:_MAJOR_MINOR_PARTS]) if len(parts) >= _MAJOR_MINOR_PARTS else python_version
+    return {
+        "os_name": "posix",
+        "sys_platform": "linux",
+        "platform_machine": "x86_64",
+        "platform_python_implementation": "CPython",
+        "platform_release": "",
+        "platform_system": "Linux",
+        "platform_version": "",
+        "python_version": short_version,
+        "python_full_version": python_version,
+        "implementation_name": "cpython",
+        "implementation_version": python_version,
+    }
+
+
+def _evaluate_requirement_line_for_linux(line: str, target_env: dict[str, str]) -> str | None:
+    stripped: str = line.strip()
+    if not stripped or stripped.startswith(("#", "-")) or ";" not in stripped:
+        return line
+
+    req_text: str = re.split(r"\s+#", stripped, maxsplit=1)[0].strip()
+    if ";" not in req_text:
+        return line
+
+    try:
+        req: Requirement = Requirement(req_text)
+    except InvalidRequirement:
+        return _evaluate_path_requirement_marker(line, req_text, target_env)
+
+    if req.marker is None:
+        return line
+    if not req.marker.evaluate(target_env):
+        return None
+    req.marker = None
+    return f"{req}\n"
+
+
+def _evaluate_path_requirement_marker(line: str, req_text: str, target_env: dict[str, str]) -> str | None:
+    spec_part, marker_part = req_text.split(";", 1)
+    try:
+        marker: Marker = Marker(marker_part.strip())
+    except InvalidMarker:
+        return line
+    if not marker.evaluate(target_env):
+        return None
+    return f"{spec_part.strip()}\n"
+
+
+def _filter_requirements_for_target_linux_env(requirements_path: Path, python_version: str) -> None:
+    """Evaluate PEP 508 markers against SOAR's Linux x86_64 CPython target environment.
+
+    Drops requirements targeting other operating systems (such as Windows-only packages)
+    and strips markers from satisfied Linux requirements so ``pip download`` on non-Linux
+    hosts does not re-evaluate them against the host OS.
+    """
+    if not requirements_path.is_file():
+        return
+
+    target_env: dict[str, str] = _get_target_linux_marker_environment(python_version)
+    lines: list[str] = requirements_path.read_text(encoding="utf-8").splitlines(keepends=True)
+    filtered: list[str] = []
+    skip_continuation_comments: bool = False
+
+    for line in lines:
+        if skip_continuation_comments:
+            if line.startswith((" ", "\t")) and line.lstrip().startswith("#"):
+                continue
+            skip_continuation_comments = False
+
+        evaluated: str | None = _evaluate_requirement_line_for_linux(line, target_env)
+        if evaluated is None:
+            skip_continuation_comments = True
+            continue
+        filtered.append(evaluated)
+
+    requirements_path.write_text("".join(filtered), encoding="utf-8")
 
 
 def run_pip_command(command: list[str], cwd: Path) -> None:
@@ -175,6 +265,7 @@ def download_wheels_from_requirements(
         str(requirements_path),
         "-d",
         str(dst_path),
+        "--no-deps",
         "--only-binary=:all:",
         "--python-version",
         python_version,
@@ -185,23 +276,14 @@ def download_wheels_from_requirements(
         "--index-url",
         "https://pypi.org/simple",
     ]
+    for platform_tag in TARGET_LINUX_WHEEL_PLATFORMS:
+        command.extend(["--platform", platform_tag])
     runtime_config: list[str] = _get_runtime_config()
     command.extend(runtime_config)
     logger.debug("Downloading wheels from %s to %s", requirements_path, dst_path)
     logger.debug("Running command: %s", command)
 
     try:
-        if is_windows():
-            command.extend(["--platform", "win_amd64"])
-        else:
-            command.extend([
-                "--platform",
-                "manylinux1_x86_64",
-                "--platform",
-                "manylinux_2_17_x86_64",
-                "--platform",
-                "manylinux_2_28_x86_64",
-            ])
         run_pip_command(command, cwd=project_path)
     except sp.CalledProcessError as e:
         raise FatalCommandError(COMMAND_ERR_MSG.format(e)) from e
