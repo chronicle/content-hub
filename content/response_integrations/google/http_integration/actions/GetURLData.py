@@ -35,7 +35,7 @@ from ..core.ssrf_protection import send_safe_request
 
 SCRIPT_NAME = "Get URL Data"
 INTEGRATION_NAME = "HTTP"
-SCHEME_PREFIX_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
+SCHEME_PREFIX_RE: re.Pattern[str] = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
 
 
 @output_handler
@@ -101,12 +101,7 @@ def main():
                     siemplify.LOGGER.info(f"Sending GET request to {url}")
 
                     if username and password:
-                        response = send_safe_request(
-                            "GET",
-                            url,
-                            auth=(username, password),
-                            verify=ssl_verify,
-                        )
+                        response = send_safe_request("GET", url, auth=(username, password), verify=ssl_verify)
                     else:
                         response = send_safe_request("GET", url, verify=ssl_verify)
 

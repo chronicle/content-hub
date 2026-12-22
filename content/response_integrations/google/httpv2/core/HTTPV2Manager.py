@@ -23,7 +23,7 @@ from TIPCommon.base.interfaces import ScriptLogger
 from . import api_utils
 from . import constants
 from .exceptions import HTTPV2DomainMismatchException
-from .ssrf_protection import send_safe_request
+from .ssrf_protection import RequestPolicy, normalize_host, send_safe_request
 
 
 @dataclasses.dataclass
@@ -55,17 +55,30 @@ class ApiManager:
         self.restrict_domain = api_params.restrict_domain
         self.logger = logger
 
+    def _get_allowed_host(self) -> str | None:
+        """Return normalized allowed host when restrict_domain is enabled."""
+        if not self.restrict_domain:
+            return None
+        if not self.test_url:
+            raise HTTPV2DomainMismatchException
+        return normalize_host(parse_url(self.test_url).host)
+
     def test_connectivity(self) -> None:
         """Test connectivity"""
         if (
             self.test_url is not None
             and self.auth_method != constants.AUTH_METHOD.get("ACCESS_TOKEN")
         ):
+            allowed_host: str | None = self._get_allowed_host()
             response = send_safe_request(
-                session=self.session,
                 method=constants.API_REQUEST_METHODS_MAPPING.get("GET"),
                 url=self.test_url,
-                follow_redirects=True,
+                session=self.session,
+                policy=RequestPolicy(
+                    follow_redirects=True,
+                    allowed_host=allowed_host,
+                    domain_mismatch_exc=HTTPV2DomainMismatchException,
+                ),
             )
             api_utils.validate_response(response)
 
@@ -98,12 +111,7 @@ class ApiManager:
         if headers and headers.get("Cookie") and cookies:
             del headers["Cookie"]
 
-        allowed_host = None
-        if self.restrict_domain:
-            allowed_host = (parse_url(self.test_url).host or "").strip("[]").rstrip(".").lower()
-            url_domain = (parse_url(url_path).host or "").strip("[]").rstrip(".").lower()
-            if url_domain != allowed_host:
-                raise HTTPV2DomainMismatchException
+        allowed_host: str | None = self._get_allowed_host()
 
         args = {
             "params": params,
@@ -118,11 +126,13 @@ class ApiManager:
         }
 
         return send_safe_request(
-            session=self.session,
             method=method,
             url=url_path,
-            follow_redirects=follow_redirects,
-            allowed_host=allowed_host,
-            domain_mismatch_exc=HTTPV2DomainMismatchException,
+            session=self.session,
+            policy=RequestPolicy(
+                follow_redirects=follow_redirects,
+                allowed_host=allowed_host,
+                domain_mismatch_exc=HTTPV2DomainMismatchException,
+            ),
             **args,
         )

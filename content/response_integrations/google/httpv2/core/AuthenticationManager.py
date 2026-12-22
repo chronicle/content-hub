@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Mapping
 
 import json
 import requests
@@ -26,6 +27,7 @@ from . import constants
 from .UtilsManager import save_certificate_file
 from .exceptions import HTTPV2AuthException
 from .ssrf_protection import (
+    RequestPolicy,
     is_restricted_header,
     sanitize_headers,
     send_safe_request,
@@ -71,9 +73,12 @@ def get_authenticated_session(
     access_token = None
 
     if auth_method == constants.AUTH_METHOD.get("ACCESS_TOKEN"):
-        sanitized_auth_headers = sanitize_headers(auth_params.auth_api_request_headers)
-        if sanitized_auth_headers:
-            session.headers.update(sanitized_auth_headers)
+        if isinstance(auth_params.auth_api_request_headers, Mapping):
+            sanitized_auth_headers = sanitize_headers(
+                auth_params.auth_api_request_headers
+            )
+            if sanitized_auth_headers:
+                session.headers.update(sanitized_auth_headers)
         access_token = generate_access_token(session, auth_params)
 
         if not access_token:
@@ -110,11 +115,11 @@ def generate_access_token(
         str: access token
     """
     response = send_safe_request(
-        session=session,
         method=auth_params.auth_api_request_method,
         url=auth_params.auth_api_request_url,
+        session=session,
+        policy=RequestPolicy(follow_redirects=True),
         data=auth_params.auth_api_request_body,
-        follow_redirects=True,
     )
 
     api_utils.validate_response(response)
