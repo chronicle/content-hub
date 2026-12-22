@@ -31,6 +31,7 @@ from ..core.constants import (
     MICROSOFT_GRAPH_ENDPOINT_DEFAULT_VALUE,
 )
 from ..core.exceptions import (
+    MicrosoftIntuneBadRequestError,
     MicrosoftIntuneNotFoundError,
     MissingHostNameIDEntitiesError,
 )
@@ -153,10 +154,10 @@ def main() -> None:
                 )
                 try:
                     response = manager.get_managed_device(host_id)
-                except MicrosoftIntuneNotFoundError:
+                except (MicrosoftIntuneNotFoundError, MicrosoftIntuneBadRequestError):
                     siemplify.LOGGER.info(
-                        f"Host ID '{host_id}' doesn't belong to any of the "
-                        "fetched devices. Skipping..."
+                        f"Host ID '{host_id}' was not found in Microsoft Intune. "
+                        "Skipping..."
                     )
                     failed_hosts.append(host_id)
                     continue
@@ -194,8 +195,8 @@ def main() -> None:
                 devices = manager.get_managed_devices_by_name(host_name)
                 if not is_valid_host(devices, host_name, is_host_id=False):
                     siemplify.LOGGER.info(
-                        f"Host name '{host_name}' doesn't belong to any of the "
-                        "fetched devices. Skipping..."
+                        f"Host name '{host_name}' was not found in Microsoft Intune. "
+                        "Skipping..."
                     )
                     failed_hosts.append(host_name)
                     continue

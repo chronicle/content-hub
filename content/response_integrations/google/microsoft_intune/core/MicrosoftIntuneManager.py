@@ -152,7 +152,7 @@ class MicrosoftIntuneManager:
         }
         results = []
         while url:
-            response = self.session.get(url, params=params)
+            response = self.session.request("GET", url, params=params)
             self.validate_response(response)
             json_result = response.json()
             results.extend(json_result.get("value") or [])
