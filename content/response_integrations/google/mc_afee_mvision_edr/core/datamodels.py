@@ -132,18 +132,12 @@ class Host(BaseModel):
         if not identifier:
             return False
         normalized_identifier = identifier.lower()
-        hostname_match = (
-            isinstance(self.hostname, str)
-            and bool(self.hostname)
-            and normalized_identifier == self.hostname.lower()
-        )
-        ip_match = any(
-            isinstance(item.ip, str)
-            and bool(item.ip)
-            and normalized_identifier == item.ip.lower()
+        if isinstance(self.hostname, str) and normalized_identifier == self.hostname.lower():
+            return True
+        return any(
+            isinstance(item.ip, str) and normalized_identifier == item.ip.lower()
             for item in self.net_interfaces
         )
-        return hostname_match or ip_match
 
     def to_csv(self):
         return flat_dict_to_csv(

@@ -15,14 +15,13 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING
 
 from soar_sdk.ScriptResult import (
     EXECUTION_STATE_COMPLETED,
     EXECUTION_STATE_INPROGRESS,
 )
-from soar_sdk.SiemplifyDataModel import DomainEntityInfo, EntityTypes
+from soar_sdk.SiemplifyDataModel import EntityTypes
 
 from ..actions import (
     EnrichEndpoint,
@@ -33,15 +32,15 @@ from ..actions import (
     UnquarantineEndpoint,
 )
 from ..core.McAfeeMvisionEDRParser import McAfeeMvisionEDRParser
-from .conftest import ActionOutput, FakeSession, make_entity
+from .conftest import make_entity
 
-HarnessFactory = Callable[
-    [list[dict[str, Any]], list[DomainEntityInfo], dict[str, Any] | None],
-    tuple[ActionOutput, FakeSession],
-]
+if TYPE_CHECKING:
+    from TIPCommon.types import SingleJson
+
+    from .conftest import HarnessFactory
 
 
-def _null_hostname_host(ma_guid: str = "00000000-0000-0000-0000-000000000001") -> dict[str, Any]:
+def _null_hostname_host(ma_guid: str = "00000000-0000-0000-0000-000000000001") -> SingleJson:
     return {
         "maGuid": ma_guid,
         "hostname": None,
@@ -56,7 +55,7 @@ def _valid_host(
     ma_guid: str = "00000000-0000-0000-0000-000000000002",
     hostname: str = "lab-host-01",
     ip: str = "192.0.2.11",
-) -> dict[str, Any]:
+) -> SingleJson:
     return {
         "maGuid": ma_guid,
         "hostname": hostname,
@@ -101,7 +100,7 @@ def test_host_matches_identifier_edge_cases() -> None:
         "maGuid": "guid-ip-only",
         "hostname": None,
         "os": None,
-        "netInterfaces": [{"ip": None}, {"ip": "192.0.2.25"}],
+        "netInterfaces": [None, "invalid", {"ip": None}, {"ip": "192.0.2.25"}],
     })
     host_with_empty_hostname = parser.build_host_object({
         "maGuid": "guid-empty-hostname",
@@ -116,9 +115,7 @@ def test_host_matches_identifier_edge_cases() -> None:
     assert "ips,192.0.2.25" in host_with_null_hostname_and_ip.to_csv()
 
 
-def test_enrich_endpoint_skips_null_hostname_host_and_enriches_matches(
-    action_harness: HarnessFactory,
-) -> None:
+def test_enrich_endpoint_skips_null_hostname_host_and_enriches_matches(action_harness: HarnessFactory) -> None:
     hosts = [_null_hostname_host(), _valid_host()]
     entities = [
         make_entity("LAB-HOST-01", EntityTypes.HOSTNAME),
@@ -138,9 +135,7 @@ def test_enrich_endpoint_skips_null_hostname_host_and_enriches_matches(
     assert "Successfully enriched" in output.output_message
 
 
-def test_enrich_endpoint_matches_null_hostname_host_by_ip(
-    action_harness: HarnessFactory,
-) -> None:
+def test_enrich_endpoint_matches_null_hostname_host_by_ip(action_harness: HarnessFactory) -> None:
     hosts = [
         {
             "maGuid": "00000000-0000-0000-0000-000000000010",
@@ -163,9 +158,7 @@ def test_enrich_endpoint_matches_null_hostname_host_by_ip(
     assert entity.additional_properties["MMV_EDR_ips"] == "192.0.2.30"
 
 
-def test_enrich_endpoint_only_null_hostname_hosts_completes_without_error(
-    action_harness: HarnessFactory,
-) -> None:
+def test_enrich_endpoint_only_null_hostname_hosts_completes_without_error(action_harness: HarnessFactory) -> None:
     hosts = [_null_hostname_host()]
     entity = make_entity("missing-host", EntityTypes.HOSTNAME)
     output, _ = action_harness(hosts, [entity], None)
@@ -178,9 +171,7 @@ def test_enrich_endpoint_only_null_hostname_hosts_completes_without_error(
     assert "missing-host" in output.output_message
 
 
-def test_quarantine_endpoint_skips_null_hostname_host(
-    action_harness: HarnessFactory,
-) -> None:
+def test_quarantine_endpoint_skips_null_hostname_host(action_harness: HarnessFactory) -> None:
     hosts = [_null_hostname_host(), _valid_host()]
     entity = make_entity("LAB-HOST-01", EntityTypes.HOSTNAME)
     output, session = action_harness(hosts, [entity], None)
@@ -196,9 +187,7 @@ def test_quarantine_endpoint_skips_null_hostname_host(
     }
 
 
-def test_quarantine_endpoint_reports_duplicates_with_null_hostname_present(
-    action_harness: HarnessFactory,
-) -> None:
+def test_quarantine_endpoint_reports_duplicates_with_null_hostname_present(action_harness: HarnessFactory) -> None:
     hosts = [
         _null_hostname_host(),
         _valid_host(ma_guid="guid-first"),
@@ -216,9 +205,7 @@ def test_quarantine_endpoint_reports_duplicates_with_null_hostname_present(
     assert "Multiple matches were found" in output.output_message
 
 
-def test_unquarantine_endpoint_skips_null_hostname_host(
-    action_harness: HarnessFactory,
-) -> None:
+def test_unquarantine_endpoint_skips_null_hostname_host(action_harness: HarnessFactory) -> None:
     hosts = [_null_hostname_host(), _valid_host()]
     entity = make_entity("192.0.2.11", EntityTypes.ADDRESS)
     output, session = action_harness(hosts, [entity], None)
@@ -234,9 +221,7 @@ def test_unquarantine_endpoint_skips_null_hostname_host(
     }
 
 
-def test_kill_process_skips_null_hostname_host_and_queues_match(
-    action_harness: HarnessFactory,
-) -> None:
+def test_kill_process_skips_null_hostname_host_and_queues_match(action_harness: HarnessFactory) -> None:
     hosts = [_null_hostname_host(), _valid_host()]
     entity = make_entity("LAB-HOST-01", EntityTypes.HOSTNAME)
     params = {"Process Identifier Type": "PID", "Process Identifier": "1234"}
@@ -249,9 +234,7 @@ def test_kill_process_skips_null_hostname_host_and_queues_match(
     assert state[1] == [{"entity": "LAB-HOST-01", "host_id": "00000000-0000-0000-0000-000000000002"}]
 
 
-def test_remove_file_skips_null_hostname_host_and_queues_match(
-    action_harness: HarnessFactory,
-) -> None:
+def test_remove_file_skips_null_hostname_host_and_queues_match(action_harness: HarnessFactory) -> None:
     hosts = [_null_hostname_host(), _valid_host()]
     entity = make_entity("192.0.2.11", EntityTypes.ADDRESS)
     params = {"Full File Path": "C:\\Temp\\sample.bin", "Safe Removal": "true"}
@@ -264,9 +247,7 @@ def test_remove_file_skips_null_hostname_host_and_queues_match(
     assert state[1] == [{"entity": "192.0.2.11", "host_id": "00000000-0000-0000-0000-000000000002"}]
 
 
-def test_stop_and_remove_content_skips_null_hostname_host_and_queues_match(
-    action_harness: HarnessFactory,
-) -> None:
+def test_stop_and_remove_content_skips_null_hostname_host_and_queues_match(action_harness: HarnessFactory) -> None:
     hosts = [_null_hostname_host(), _valid_host()]
     entity = make_entity("LAB-HOST-01", EntityTypes.HOSTNAME)
     params = {"PID": "1234", "Full File Path": "C:\\Temp\\sample.bin"}

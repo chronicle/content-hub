@@ -103,9 +103,7 @@ def main():
 
                     # JSON result
                     json_results[entity.identifier] = host.to_json()
-                    siemplify.result.add_entity_table(
-                        entity.identifier, host.to_csv()
-                    )
+                    siemplify.result.add_entity_table(entity.identifier, host.to_csv())
                     siemplify.LOGGER.info(
                         f"Successfully enriched the following endpoint from McAfee Mvision EDR {entity.identifier}"
                     )

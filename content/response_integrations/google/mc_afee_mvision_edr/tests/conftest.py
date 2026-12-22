@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 from unittest.mock import MagicMock
 
 import pytest
@@ -36,6 +36,8 @@ from ..core import McAfeeMvisionEDRManager
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from TIPCommon.types import SingleJson
+
 API_ROOT = "https://edr.example.test/"
 LOGIN_API_ROOT = "https://iam.example.test/iam/v1.0/token"
 
@@ -49,7 +51,7 @@ ACTION_MODULES = (
 )
 
 
-@dataclass
+@dataclass(slots=True)
 class ActionOutput:
     """Captured outputs emitted by a SiemplifyAction execution."""
 
@@ -64,12 +66,12 @@ class ActionOutput:
 class FakeResponse:
     """Minimal HTTP response double for requests.Session calls."""
 
-    def __init__(self, payload: dict[str, Any], status_code: int = 200) -> None:
+    def __init__(self, payload: SingleJson, status_code: int = 200) -> None:
         self._payload = payload
         self.status_code = status_code
         self.content = b""
 
-    def json(self) -> dict[str, Any]:
+    def json(self) -> SingleJson:
         """Return the configured JSON payload."""
         return self._payload
 
@@ -84,18 +86,13 @@ class FakeResponse:
 class FakeSession:
     """In-memory HTTP session stub for Trellix MVISION EDR endpoints."""
 
-    def __init__(self, hosts: list[dict[str, Any]]) -> None:
+    def __init__(self, hosts: list[SingleJson]) -> None:
         self.hosts = hosts
         self.headers: dict[str, str] = {}
         self.verify: bool = False
-        self.post_calls: list[tuple[str, dict[str, Any] | None]] = []
+        self.post_calls: list[tuple[str, SingleJson | None]] = []
 
-    def get(
-        self,
-        url: str,
-        params: dict[str, Any] | None = None,
-        auth: tuple[str, str] | None = None,
-    ) -> FakeResponse:
+    def get(self, url: str, params: SingleJson | None = None, auth: tuple[str, str] | None = None) -> FakeResponse:
         """Handle GET requests for OAuth token and hosts endpoints."""
         if url == LOGIN_API_ROOT:
             return FakeResponse({"access_token": "fake-access-token"})
@@ -103,7 +100,7 @@ class FakeSession:
             return FakeResponse({"hosts": self.hosts, "total": len(self.hosts)})
         return FakeResponse({"error": f"Unexpected GET {url}"}, status_code=404)
 
-    def post(self, url: str, json: dict[str, Any] | None = None) -> FakeResponse:
+    def post(self, url: str, json: SingleJson | None = None) -> FakeResponse:
         """Handle POST requests for remediation host actions."""
         self.post_calls.append((url, json))
         if url.endswith("/remediation/api/v1/actions/hosts-actions"):
@@ -114,8 +111,8 @@ class FakeSession:
         self,
         method: str,
         url: str,
-        params: dict[str, Any] | None = None,
-        json: dict[str, Any] | None = None,
+        params: SingleJson | None = None,
+        json: SingleJson | None = None,
     ) -> FakeResponse:
         """Dispatch generic requests used by pagination helpers."""
         if method.upper() == "GET":
@@ -123,6 +120,13 @@ class FakeSession:
         if method.upper() == "POST":
             return self.post(url, json=json)
         return FakeResponse({"error": f"Unexpected {method} {url}"}, status_code=405)
+
+
+if TYPE_CHECKING:
+    HarnessFactory = Callable[
+        [list[SingleJson], list[DomainEntityInfo], SingleJson | None],
+        tuple[ActionOutput, FakeSession],
+    ]
 
 
 def make_entity(identifier: str, entity_type: str) -> DomainEntityInfo:
@@ -144,54 +148,61 @@ def make_entity(identifier: str, entity_type: str) -> DomainEntityInfo:
     )
 
 
+def _build_mock_siemplify(
+    entities: list[DomainEntityInfo],
+    action_params: SingleJson | None,
+    output: ActionOutput,
+) -> MagicMock:
+    """Build a mock SiemplifyAction wired to record outputs into ``output``."""
+    mock_siemplify = MagicMock()
+    mock_siemplify.LOGGER = logging.getLogger("test_mcafee_mvision_edr")
+    mock_siemplify.target_entities = entities
+    mock_siemplify.parameters = action_params or {}
+    mock_siemplify.get_configuration.return_value = {
+        "API Root": API_ROOT,
+        "Login API Root": LOGIN_API_ROOT,
+        "Username": "",
+        "Password": "",
+        "Client ID": "test-client-id",
+        "Client Secret": "test-client-secret",
+        "Verify SSL": "False",
+    }
+
+    def _capture_end(output_message: str, result_value: object, status: int) -> None:
+        output.output_message = output_message
+        output.result_value = result_value
+        output.status = status
+
+    def _capture_update_entities(updated: list[DomainEntityInfo]) -> None:
+        output.updated_entities = list(updated)
+
+    def _capture_json(result_json: object) -> None:
+        output.json_result = result_json
+
+    def _capture_table(entity_identifier: str, table: object) -> None:
+        output.entity_tables[entity_identifier] = table
+
+    mock_siemplify.end.side_effect = _capture_end
+    mock_siemplify.update_entities.side_effect = _capture_update_entities
+    mock_siemplify.result.add_result_json.side_effect = _capture_json
+    mock_siemplify.result.add_entity_table.side_effect = _capture_table
+    return mock_siemplify
+
+
 @pytest.fixture
-def action_harness(
-    monkeypatch: pytest.MonkeyPatch,
-) -> Callable[[list[dict[str, Any]], list[DomainEntityInfo], dict[str, Any] | None], tuple[ActionOutput, FakeSession]]:
+def action_harness(monkeypatch: pytest.MonkeyPatch) -> HarnessFactory:
     """Build an isolated black-box runner mocking only SDK and HTTP boundaries."""
 
     def _setup(
-        hosts: list[dict[str, Any]],
+        hosts: list[SingleJson],
         entities: list[DomainEntityInfo],
-        action_params: dict[str, Any] | None = None,
+        action_params: SingleJson | None = None,
     ) -> tuple[ActionOutput, FakeSession]:
         output = ActionOutput()
         session = FakeSession(hosts=hosts)
         monkeypatch.setattr(McAfeeMvisionEDRManager.requests, "session", lambda: session)
 
-        mock_siemplify = MagicMock()
-        mock_siemplify.LOGGER = logging.getLogger("test_mcafee_mvision_edr")
-        mock_siemplify.target_entities = entities
-        mock_siemplify.parameters = action_params or {}
-        mock_siemplify.get_configuration.return_value = {
-            "API Root": API_ROOT,
-            "Login API Root": LOGIN_API_ROOT,
-            "Username": "",
-            "Password": "",
-            "Client ID": "test-client-id",
-            "Client Secret": "test-client-secret",
-            "Verify SSL": "False",
-        }
-
-        def _capture_end(output_message: str, result_value: object, status: int) -> None:
-            output.output_message = output_message
-            output.result_value = result_value
-            output.status = status
-
-        def _capture_update_entities(updated: list[DomainEntityInfo]) -> None:
-            output.updated_entities = list(updated)
-
-        def _capture_json(result_json: object) -> None:
-            output.json_result = result_json
-
-        def _capture_table(entity_identifier: str, table: object) -> None:
-            output.entity_tables[entity_identifier] = table
-
-        mock_siemplify.end.side_effect = _capture_end
-        mock_siemplify.update_entities.side_effect = _capture_update_entities
-        mock_siemplify.result.add_result_json.side_effect = _capture_json
-        mock_siemplify.result.add_entity_table.side_effect = _capture_table
-
+        mock_siemplify = _build_mock_siemplify(entities, action_params, output)
         for module in ACTION_MODULES:
             monkeypatch.setattr(module, "SiemplifyAction", MagicMock(return_value=mock_siemplify))
 
