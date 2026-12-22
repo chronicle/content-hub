@@ -624,7 +624,7 @@ def _normalize_action_def(item_def: SingleJson, identifier: str) -> None:
             _normalize_single_action_param(ap)
 
 
-def _normalize_dynamic_results(dynamic_results: list[Any]) -> list[Any]:
+def _normalize_dynamic_results(dynamic_results: list[SingleJson]) -> list[SingleJson]:
     for drm in dynamic_results:
         if isinstance(drm, dict) and drm.get("ShowResult") is None and drm.get("DisplayResult") is not None:
             drm["ShowResult"] = bool(drm["DisplayResult"])

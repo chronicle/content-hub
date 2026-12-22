@@ -126,10 +126,9 @@ def merge_workflow_full_info(
         orig_workflow_id=target_orig_wf_id,
         step_id_map={},
     )
-    merged_steps: list[Any] = merged.get("steps") or []
+    merged_steps: list[SingleJson] = [s for s in (merged.get("steps") or []) if isinstance(s, dict)]
     for step in merged_steps:
-        if isinstance(step, dict):
-            _reset_and_rekey_full_info_step(step, ctx)
+        _reset_and_rekey_full_info_step(step, ctx)
     trigger_id_map: dict[str, str] = _rekey_full_info_trigger(merged, target_name=str(old_full["name"]), ctx=ctx)
     if ctx.step_id_map:
         _remap_full_info_step_links(merged_steps, step_id_map=ctx.step_id_map)
@@ -373,7 +372,7 @@ def _reset_full_info_step_debug_data(debug_data: SingleJson, ctx: _FullInfoMerge
         debug_data["originalStepIdentifier"] = new_sid
 
 
-def _reset_full_info_step_params(params: list[Any], ctx: _FullInfoMergeContext, new_sid: str) -> None:
+def _reset_full_info_step_params(params: list[SingleJson], ctx: _FullInfoMergeContext, new_sid: str) -> None:
     for param in params:
         if not isinstance(param, dict):
             continue
@@ -403,14 +402,21 @@ def _rekey_full_info_trigger(merged: SingleJson, *, target_name: str, ctx: _Full
     return {}
 
 
-def _remap_full_info_step_links(steps: list[Any], *, step_id_map: dict[str, str]) -> None:
+def _remap_full_info_step_links(steps: list[SingleJson], *, step_id_map: dict[str, str]) -> None:
     for step in steps:
         if not isinstance(step, dict):
             continue
+        _remap_parent_step_identifiers(
+            step,
+            step_id_map,
+            single_key="parentStepIdentifier",
+            list_key="parentStepIdentifiers",
+        )
         for key in ("parentStepContainerId", "startLoopStepIdentifier", "endLoopStepIdentifier"):
             raw_val: Any = step.get(key)
             if isinstance(raw_val, str) and raw_val in step_id_map:
                 step[key] = step_id_map[raw_val]
+        _remap_previous_result_condition(step, step_id_map, key="previousResultCondition")
         for param in step.get("parameters") or []:
             if isinstance(param, dict) and param.get("name") in {"StartLoopStepIdentifier", "EndLoopStepIdentifier"}:
                 loop_id: str = str(param.get("value") or param.get("defaultValue") or "")
@@ -418,12 +424,12 @@ def _remap_full_info_step_links(steps: list[Any], *, step_id_map: dict[str, str]
                     param["value"] = step_id_map[loop_id]
                     if "defaultValue" in param:
                         param["defaultValue"] = step_id_map[loop_id]
-        parallel: list[Any] = step.get("parallelActions") or []
+        parallel: list[SingleJson] = [p for p in (step.get("parallelActions") or []) if isinstance(p, dict)]
         if parallel:
             _remap_full_info_step_links(parallel, step_id_map=step_id_map)
 
 
-def _remap_full_info_steps_relations(relations: list[Any], *, step_id_map: dict[str, str]) -> None:
+def _remap_full_info_steps_relations(relations: list[SingleJson], *, step_id_map: dict[str, str]) -> None:
     for rel in relations:
         if not isinstance(rel, dict):
             continue
@@ -546,22 +552,37 @@ def _remap_built_parent_step_links(steps: list[SingleJson], *, step_id_map: dict
             _remap_built_parent_step_links(parallel, step_id_map=step_id_map)
 
 
-def _remap_single_step_links(step: SingleJson, step_id_map: dict[str, str]) -> None:
-    raw_parent: Any = step.get("ParentStepIdentifier")
+def _remap_parent_step_identifiers(
+    step: SingleJson,
+    step_id_map: dict[str, str],
+    *,
+    single_key: str,
+    list_key: str,
+) -> None:
+    raw_parent: Any = step.get(single_key)
     if isinstance(raw_parent, str) and raw_parent:
         if ";" in raw_parent:
-            step["ParentStepIdentifier"] = ";".join(step_id_map.get(part, part) for part in raw_parent.split(";"))
+            step[single_key] = ";".join(step_id_map.get(part, part) for part in raw_parent.split(";"))
         elif raw_parent in step_id_map:
-            step["ParentStepIdentifier"] = step_id_map[raw_parent]
+            step[single_key] = step_id_map[raw_parent]
+
+    parent_ids: Any = step.get(list_key)
+    if isinstance(parent_ids, list):
+        step[list_key] = [step_id_map.get(str(pid), pid) for pid in parent_ids]
+
+
+def _remap_single_step_links(step: SingleJson, step_id_map: dict[str, str]) -> None:
+    _remap_parent_step_identifiers(
+        step,
+        step_id_map,
+        single_key="ParentStepIdentifier",
+        list_key="ParentStepIdentifiers",
+    )
 
     for key in ("ParentStepContainerId", "StartLoopStepIdentifier"):
         raw_val: Any = step.get(key)
         if isinstance(raw_val, str) and raw_val in step_id_map:
             step[key] = step_id_map[raw_val]
-
-    parent_ids: Any = step.get("ParentStepIdentifiers")
-    if isinstance(parent_ids, list):
-        step["ParentStepIdentifiers"] = [step_id_map.get(str(pid), pid) for pid in parent_ids]
 
     _remap_previous_result_condition(step, step_id_map)
 
@@ -573,8 +594,18 @@ def _remap_single_step_links(step: SingleJson, step_id_map: dict[str, str]) -> N
                 param["DefaultValue"] = step_id_map[end_id]
 
 
-def _remap_previous_result_condition(step: SingleJson, step_id_map: dict[str, str]) -> None:
-    raw_cond: Any = step.get("PreviousResultCondition")
+def _remap_previous_result_condition(
+    step: SingleJson,
+    step_id_map: dict[str, str],
+    *,
+    key: str = "PreviousResultCondition",
+) -> None:
+    raw_cond: Any = step.get(key)
+    if isinstance(raw_cond, dict):
+        remapped_dict: dict[str, Any] = {step_id_map.get(str(k), str(k)): v for k, v in raw_cond.items()}
+        if remapped_dict != raw_cond:
+            step[key] = remapped_dict
+        return
     if not isinstance(raw_cond, str) or not raw_cond.strip() or raw_cond.strip() == "{}":
         return
     try:
@@ -585,7 +616,7 @@ def _remap_previous_result_condition(step: SingleJson, step_id_map: dict[str, st
         return
     remapped: dict[str, Any] = {step_id_map.get(str(k), str(k)): v for k, v in parsed.items()}
     if remapped != parsed:
-        step["PreviousResultCondition"] = json.dumps(remapped)
+        step[key] = json.dumps(remapped)
 
 
 def _remap_built_widgets_and_overviews(doc: SingleJson, *, new_workflow_id: str, step_id_map: dict[str, str]) -> None:

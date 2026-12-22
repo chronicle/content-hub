@@ -331,9 +331,11 @@ def test_stage_built_playbooks_exits_on_unresolved_instance_and_pull_skips_when_
         push_ops.stage_built_playbooks_for_zip(
             [built_file],
             staging_dir,
-            installed_cards=[],
-            local_block_names_by_id={},
-            instance_index=IntegrationInstanceIndex.from_instances([]),
+            push_ops.PlaybookStagingConfig(
+                installed_cards=[],
+                local_block_names_by_id={},
+                instance_index=IntegrationInstanceIndex.from_instances([]),
+            ),
         )
     assert exc_info.value.exit_code == 1
 

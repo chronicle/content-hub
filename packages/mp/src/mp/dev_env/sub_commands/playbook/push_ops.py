@@ -68,6 +68,16 @@ class PlaybookPushOptions:
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
+class PlaybookStagingConfig:
+    """Configuration for staging built playbooks before archiving."""
+
+    installed_cards: list[SingleJson]
+    local_block_names_by_id: dict[str, str]
+    instance_index: IntegrationInstanceIndex | None = None
+    rekey_blocks: bool = False
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
 class FinalizePushContext:
     """Shared context for finalizing newly uploaded playbooks and blocks on SOAR."""
 
@@ -108,25 +118,18 @@ def collect_local_block_names_by_id(src: Path | None = None) -> dict[str, str]:
     return mapping
 
 
-def stage_built_playbooks_for_zip(  # ruff:ignore[too-many-arguments]
+def stage_built_playbooks_for_zip(
     built_paths: list[Path],
     staging_dir: Path,
-    installed_cards: list[SingleJson],
-    local_block_names_by_id: dict[str, str],
-    *,
-    instance_index: IntegrationInstanceIndex | None = None,
-    rekey_blocks: bool = False,
+    config: PlaybookStagingConfig,
 ) -> list[Path]:
     """Copy built playbook JSONs to staging_dir, remapping external block IDs and Quick Actions instances.
 
     Args:
         built_paths: Paths to built playbook/block JSON files.
         staging_dir: Temporary directory for staged JSON files.
-        installed_cards: Installed workflow cards on the target SOAR instance.
-        local_block_names_by_id: Local block UUID to display-name map.
-        instance_index: Optional target SOAR integration instance index for Quick Actions resolution.
-        rekey_blocks: When True, assign fresh ephemeral UUIDs to staged blocks and rewrite
-            in-archive block references so SOAR avoids archived/cross-tenant ``Copy of ...`` collisions.
+        config: Staging configuration containing installed cards, local block names,
+            optional Quick Actions instance index, and block re-keying toggle.
 
     Returns:
         list[Path]: Paths to staged built JSON files ready for archiving.
@@ -139,22 +142,24 @@ def stage_built_playbooks_for_zip(  # ruff:ignore[too-many-arguments]
         (path.name, json.loads(path.read_text(encoding="utf-8"))) for path in built_paths
     ]
     ctx: BlockLinkContext | None = (
-        _build_block_link_context(parsed_docs, installed_cards, local_block_names_by_id) if installed_cards else None
+        _build_block_link_context(parsed_docs, config.installed_cards, config.local_block_names_by_id)
+        if config.installed_cards
+        else None
     )
 
     qa_errors: list[str] = []
     for _filename, doc in parsed_docs:
         if ctx is not None:
             remap_missing_built_block_links((doc.get("Definition") or {}).get("Steps") or [], ctx)
-        if instance_index is not None:
-            qa_errors.extend(resolve_playbook_quick_actions_display_names_to_ids(doc, instance_index))
+        if config.instance_index is not None:
+            qa_errors.extend(resolve_playbook_quick_actions_display_names_to_ids(doc, config.instance_index))
 
     if qa_errors:
         for err in qa_errors:
             logger.error("%s", err)
         raise typer.Exit(1)
 
-    if rekey_blocks:
+    if config.rekey_blocks:
         _rekey_staged_block_definitions(parsed_docs)
 
     staged_paths: list[Path] = []
@@ -166,20 +171,11 @@ def stage_built_playbooks_for_zip(  # ruff:ignore[too-many-arguments]
     return staged_paths
 
 
-def _is_built_block_definition(defn: SingleJson) -> bool:
-    raw_type: Any = defn.get("PlaybookType")
-    if isinstance(raw_type, bool):
-        return False
-    if isinstance(raw_type, str):
-        return raw_type.strip().upper() in {"1", "NESTED", "BLOCK"}
-    return raw_type == PlaybookType.BLOCK.value
-
-
 def _rekey_staged_block_definitions(parsed_docs: list[tuple[str, SingleJson]]) -> None:
     block_id_map: dict[str, str] = {}
     for _filename, doc in parsed_docs:
         defn: Any = doc.get("Definition")
-        if not isinstance(defn, dict) or not _is_built_block_definition(defn):
+        if not isinstance(defn, dict) or not is_block_card(defn):
             continue
         old_id: str = str(defn.get("Identifier") or "")
         name: str = str(defn.get("Name") or "")
@@ -317,6 +313,7 @@ def upload_and_finalize_archive(
                     before_ids=before_ids,
                     expected_names=expected_names,
                 )
+            _remap_newly_pushed_blocks(backend_api, new_block_cards, block_remap)
 
         fin_ctx = FinalizePushContext(
             before_cards=active_before_cards,
@@ -516,7 +513,7 @@ def _order_matched_blocks_children_first(
     return ordered
 
 
-def _extract_full_info_nested_block_ids(steps: list[Any]) -> set[str]:
+def _extract_full_info_nested_block_ids(steps: list[SingleJson]) -> set[str]:
     referenced: set[str] = set()
     for step in steps:
         if not isinstance(step, dict):
@@ -526,10 +523,32 @@ def _extract_full_info_nested_block_ids(steps: list[Any]) -> set[str]:
                 val: str = str(param.get("value") or param.get("defaultValue") or "")
                 if val:
                     referenced.add(val)
-        parallel: list[Any] = step.get("parallelActions") or []
+        parallel: list[SingleJson] = [p for p in (step.get("parallelActions") or []) if isinstance(p, dict)]
         if parallel:
             referenced.update(_extract_full_info_nested_block_ids(parallel))
     return referenced
+
+
+def _remap_newly_pushed_blocks(
+    backend_api: DevEnvClient,
+    new_block_cards: list[SingleJson],
+    block_remap: dict[str, str],
+) -> None:
+    if not block_remap:
+        return
+    for nb in new_block_cards:
+        nb_id: str = str(nb.get("identifier") or "")
+        if not nb_id or nb_id in block_remap:
+            continue
+        cur_full: SingleJson = backend_api.get_playbook_full_info(nb_id)
+        steps: list[SingleJson] = cur_full.get("steps") or []
+        if not (_extract_full_info_nested_block_ids(steps) & block_remap.keys()):
+            continue
+        remap_full_info_block_steps(steps, block_remap)
+        saved: SingleJson = backend_api.save_playbook_definition(cur_full)
+        saved_id: str = str(saved.get("identifier") or nb_id) if isinstance(saved, dict) else nb_id
+        if saved_id != nb_id:
+            block_remap[nb_id] = saved_id
 
 
 def _refresh_active_block_ids(

@@ -320,7 +320,7 @@ def test_1p_script_param_type_aliases(raw_type: str, expected: int) -> None:
     assert norm_script(raw_type) == expected
 
 
-def test_1p_action_connector_metadata_and_widget_normalizations(caplog: pytest.LogCaptureFixture) -> None:
+def test_1p_action_def_normalization() -> None:
     action_def: SingleJson = {
         "DisplayName": "Enrich Host",
         "DocumentationLink": "",
@@ -341,6 +341,8 @@ def test_1p_action_connector_metadata_and_widget_normalizations(caplog: pytest.L
     assert action_def["Parameters"][2]["Type"] == ActionParamType.MULTI_CHOICE_PARAMETER.value
     assert action_def["Parameters"][2]["OptionalValues"] == ["A", "B"]
 
+
+def test_1p_connector_def_normalization() -> None:
     conn_def: SingleJson = {
         "DisplayName": "Alert Connector",
         "DocumentationLink": "",
@@ -355,6 +357,8 @@ def test_1p_action_connector_metadata_and_widget_normalizations(caplog: pytest.L
     assert conn_def["Parameters"][0]["IsAdvanced"] is True
     assert conn_def["Parameters"][0]["Type"] == ScriptParamType.INTEGER.value
 
+
+def test_1p_integration_metadata_normalization(caplog: pytest.LogCaptureFixture) -> None:
     int_def: SingleJson = {"Custom": False, "PythonVersion": "V3_7"}
     with caplog.at_level("WARNING"):
         integration_utils._apply_integration_def_defaults(int_def, "DemoInt")  # ruff:ignore[private-member-access]
@@ -362,6 +366,8 @@ def test_1p_action_connector_metadata_and_widget_normalizations(caplog: pytest.L
     assert int_def["PythonVersion"] == 3
     assert "3.7" in caplog.text
 
+
+def test_1p_widget_def_normalization() -> None:
     widget_def: SingleJson = {
         "Title": "1P Widget",
         "Type": "JSON_RESULTS",
@@ -377,6 +383,7 @@ def test_1p_action_connector_metadata_and_widget_normalizations(caplog: pytest.L
     assert parsed_widget.type_ is WidgetType.JSON_RESULT
     assert parsed_widget.default_size is WidgetSize.THIRD_WIDTH
     assert parsed_widget.data_definition.type is WidgetType.ENTITIES_HIGHLIGHTS
+    assert parsed_widget.condition_group is not None
     assert parsed_widget.condition_group.logical_operator.value == 1
     assert parsed_widget.condition_group.conditions[0].match_type.value == 4
 

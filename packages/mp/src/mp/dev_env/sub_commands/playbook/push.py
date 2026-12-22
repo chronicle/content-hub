@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import tempfile
 from pathlib import Path
@@ -134,30 +135,36 @@ def _package_and_upload_playbook(
     config: SingleJson = load_dev_env_config()
     backend_api: DevEnvClient = get_backend_api(config)
     pre_cards: list[SingleJson] | None = backend_api.list_playbooks() if needs_pre_cards else None
+    local_block_names: dict[str, str] = push_ops.collect_local_block_names_by_id(src=src) if pre_cards else {}
+    staging_config = push_ops.PlaybookStagingConfig(
+        installed_cards=pre_cards or [],
+        local_block_names_by_id=local_block_names,
+        rekey_blocks=options.replace,
+    )
     zip_path: Path = _prepare_playbook_zip(
         playbook,
         contents_to_push,
         backend_api=backend_api,
-        src=src,
-        pre_cards=pre_cards,
-        rekey_blocks=options.replace,
+        staging_config=staging_config,
     )
     result: SingleJson = push_ops.push_playbook_with_options(backend_api, zip_path, options, pre_cards=pre_cards)
     return zip_path, result
 
 
-def _prepare_playbook_zip(  # ruff:ignore[too-many-arguments]
+def _prepare_playbook_zip(
     main_playbook: str,
     content_names: set[str],
     *,
     backend_api: DevEnvClient | None = None,
-    src: Path | None = None,
-    pre_cards: list[SingleJson] | None = None,
-    rekey_blocks: bool = False,
+    staging_config: push_ops.PlaybookStagingConfig | None = None,
 ) -> Path:
     built_paths: list[Path] = [utils.get_built_playbook_path(p) for p in content_names]
+    cfg: push_ops.PlaybookStagingConfig = staging_config or push_ops.PlaybookStagingConfig(
+        installed_cards=[],
+        local_block_names_by_id={},
+    )
     needs_qa: bool = built_playbook_files_need_quick_actions_push(built_paths)
-    if not pre_cards and not needs_qa and not rekey_blocks:
+    if not cfg.installed_cards and not needs_qa and not cfg.rekey_blocks:
         zip_path: Path = utils.zip_built_playbook(main_playbook, built_paths)
         logger.info("Zipped built playbooks at %s", zip_path)
         return zip_path
@@ -167,16 +174,14 @@ def _prepare_playbook_zip(  # ruff:ignore[too-many-arguments]
         if needs_qa and backend_api is not None
         else None
     )
+    if instance_index is not None:
+        cfg = dataclasses.replace(cfg, instance_index=instance_index)
 
-    local_block_names: dict[str, str] = push_ops.collect_local_block_names_by_id(src=src) if pre_cards else {}
     with tempfile.TemporaryDirectory() as tmp_dir:
         staged_paths: list[Path] = push_ops.stage_built_playbooks_for_zip(
             built_paths,
             Path(tmp_dir),
-            installed_cards=pre_cards or [],
-            local_block_names_by_id=local_block_names,
-            instance_index=instance_index,
-            rekey_blocks=rekey_blocks,
+            cfg,
         )
         out_zip: Path = built_paths[0].parent / f"{main_playbook}.zip"
         temp_zip: Path = utils.zip_built_playbook(main_playbook, staged_paths)

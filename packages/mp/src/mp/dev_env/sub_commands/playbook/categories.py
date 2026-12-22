@@ -36,16 +36,20 @@ _COPY_INDEX_SUFFIX_RE: re.Pattern[str] = re.compile(r"\s+-\s+\d+$")
 
 
 def is_block_card(card: SingleJson) -> bool:
-    """Determine whether a workflow menu card represents a nested block.
+    """Determine whether a workflow menu card or built definition represents a nested block.
 
     Args:
-        card: Workflow menu card dictionary.
+        card: Workflow menu card or built definition dictionary.
 
     Returns:
         bool: True if the card represents a nested block, False otherwise.
 
     """
-    raw_type: Any = card.get("playbookType", card.get("type"))
+    raw_type: Any = card.get("playbookType")
+    if raw_type is None:
+        raw_type = card.get("PlaybookType")
+    if raw_type is None:
+        raw_type = card.get("type")
     if isinstance(raw_type, bool):
         return False
     if isinstance(raw_type, str):
@@ -80,7 +84,7 @@ def resolve_imported_canonical_name(raw_name: str, expected_names: set[str] | No
         expected_names: Optional set of case-folded workflow names present in the uploaded archive.
 
     Returns:
-        str: Resolved canonical display name.
+        Resolved canonical display name.
 
     """
     cleaned: str = raw_name.strip()
