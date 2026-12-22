@@ -1019,3 +1019,14 @@ def test_sync_case_status_to_product_splits_closure_comment_on_word_boundary(
     assert posted_chunks == [f"{prefix}{lead}", f"{prefix}alert closed in SecOps"]
     assert all(len(chunk) <= constants.MAX_CHARS for chunk in posted_chunks)
     job.logger.error.assert_not_called()
+
+
+def test_chunk_comments_skips_long_leading_and_whitespace_only_bodies() -> None:
+    """Skip >= MAX_CHARS runs of whitespace instead of emitting blank-body chunks."""
+    job = _build_comment_sync_job()
+    prefix = f"{constants.SECOPS_COMMENT_PREFIX}11487: "
+    long_spaces = " " * (constants.MAX_CHARS + 50)
+
+    assert job._chunk_comments([f"{prefix}{long_spaces}closing note"]) == [f"{prefix}closing note"]
+    assert job._chunk_comments([f"{prefix}{long_spaces}"]) == []
+    assert job._chunk_comments([f"{prefix}first{long_spaces}second"]) == [f"{prefix}first\n{prefix}second"]

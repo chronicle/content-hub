@@ -49,6 +49,8 @@ from ..core.UtilsManager import (
 
 if TYPE_CHECKING:
     from typing import NoReturn, TypeAlias
+
+    from TIPCommon.base.interfaces import ScriptLogger
     from TIPCommon.types import SingleJson
 
 
@@ -104,25 +106,19 @@ def _split_body_to_max_chars(body: str, max_chars: int) -> list[str]:
     body_len = len(body)
 
     while start < body_len:
+        while start < body_len and body[start].isspace():
+            start += 1
+        if start >= body_len:
+            break
+
         if body_len - start <= max_chars:
-            chunks.append(body[start:])
+            chunks.append(body[start:].rstrip())
             break
 
         max_end = start + max_chars
-        if body[max_end].isspace():
-            split_end = max_end
-        else:
-            split_end = _find_last_whitespace_index(body, start, max_end)
-
-        chunk = body[start:split_end].rstrip()
-        if chunk:
-            chunks.append(chunk)
-            start = split_end
-            while start < body_len and body[start].isspace():
-                start += 1
-        else:
-            chunks.append(body[start:max_end])
-            start = max_end
+        split_end = max_end if body[max_end].isspace() else _find_last_whitespace_index(body, start, max_end)
+        chunks.append(body[start:split_end].rstrip())
+        start = split_end
 
     return chunks
 
@@ -137,7 +133,7 @@ def _find_last_whitespace_index(text: str, start: int, end: int) -> int:
 
 def _push_closure_comment(
     manager: Microsoft365DefenderManager,
-    logger: Any,
+    logger: ScriptLogger,
     alert_id: str,
     comment: str,
 ) -> None:
@@ -163,9 +159,7 @@ def _push_closure_comment(
                     f"when adding closure comment: {err}"
                 )
                 break
-            logger.error(
-                f"Failed to add closure comment to Defender alert {alert_id}: {err}"
-            )
+            logger.error(f"Failed to add closure comment to Defender alert {alert_id}: {err}")
 
 
 class SyncAlerts(BaseSyncJob[Microsoft365DefenderManager]):
