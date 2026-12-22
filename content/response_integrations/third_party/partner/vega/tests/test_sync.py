@@ -462,18 +462,101 @@ class TestStatus:
             case.closure["comment"] == f"[Vega] {incident.display_id} was resolved in Vega as Benign: Approved travel"
         )
 
-    def test_closing_the_case_resolves_the_incident_with_the_analyst_verdict(self, world):
+    @pytest.mark.parametrize(
+        ("reason", "held", "expected"),
+        [
+            ("Malicious", "SUSPICIOUS", "SUSPICIOUS"),
+            ("Malicious", "MALICIOUS", "MALICIOUS"),
+            ("Malicious", "BENIGN", "MALICIOUS"),
+            ("Malicious", "INCONCLUSIVE", "MALICIOUS"),
+            ("NotMalicious", "MALICIOUS", "BENIGN"),
+            ("NotMalicious", "SUSPICIOUS", "BENIGN"),
+            ("NotMalicious", "INCONCLUSIVE", "BENIGN"),
+            ("NotMalicious", "BENIGN", "BENIGN"),
+            ("Inconclusive", "MALICIOUS", "INCONCLUSIVE"),
+            ("Inconclusive", "SUSPICIOUS", "INCONCLUSIVE"),
+            ("Inconclusive", "BENIGN", "INCONCLUSIVE"),
+            ("Inconclusive", "INCONCLUSIVE", "INCONCLUSIVE"),
+            ("Maintenance", "MALICIOUS", "MALICIOUS"),
+            ("Maintenance", "SUSPICIOUS", "SUSPICIOUS"),
+            ("Maintenance", "BENIGN", "BENIGN"),
+            ("Maintenance", "INCONCLUSIVE", "INCONCLUSIVE"),
+        ],
+    )
+    def test_closing_the_case_resolves_the_incident_and_changes_its_verdict_only_where_the_close_disagrees(
+        self, world, reason, held, expected
+    ):
+        incident, case = _one_case(world, ai_verdict="SUSPICIOUS")
+        world.vega.edit(incident, ai_verdict=held)
+        world.settle()
+        world.secops.analyst_close(case, reason, "Other", "Checked with the owner")
+        world.settle()
+        assert incident.user_status == "RESOLVED"
+        assert incident.verdict == expected
+        assert incident.ai_verdict == held
+        assert case.status == CLOSED
+
+    def test_a_close_that_changes_the_verdict_carries_what_the_analyst_chose_and_wrote(self, world):
+        incident, case = _one_case(world, ai_verdict="SUSPICIOUS")
+        world.secops.analyst_close(case, "NotMalicious", "Legit action", "Approved travel, confirmed with the user")
+        world.settle()
+        words = "Closed in Google SecOps as Not malicious (Legit action): Approved travel, confirmed with the user"
+        assert incident.analyst_verdict == "BENIGN"
+        # The verdict reasoning is what the analyst chose and wrote, not a conclusion the integration made up.
+        assert incident.analyst_reasoning == words
+        assert incident.comments[-1]["text"] == f"[SecOps] {words}"
+
+    def test_a_close_that_keeps_the_verdict_gives_vega_the_analysts_reason_for_resolving(self, world):
         incident, case = _one_case(world, ai_verdict="SUSPICIOUS")
         world.secops.analyst_close(case, "Malicious", "Phishing", "Credentials reset")
         world.settle()
+        words = "Closed in Google SecOps as Malicious (Phishing): Credentials reset"
+        # Vega's API takes the reason of a resolution as the reasoning of the verdict the incident keeps.
+        assert world.vega.verdicts_received == [{"value": "SUSPICIOUS", "reasoning": words}]
         assert incident.user_status == "RESOLVED"
-        assert incident.analyst_verdict == "MALICIOUS"
-        assert incident.ai_verdict == "SUSPICIOUS"
-        closing = incident.comments[-1]["text"]
-        assert closing == "[SecOps] Closed in Google SecOps as Malicious (Phishing): Credentials reset"
-        # The verdict reasoning is what the analyst chose and wrote, not a conclusion the integration made up.
-        assert incident.analyst_reasoning == "Closed in Google SecOps as Malicious (Phishing): Credentials reset"
-        assert case.status == CLOSED
+        assert incident.verdict == "SUSPICIOUS"
+        assert incident.comments[-1]["text"] == f"[SecOps] {words}"
+
+    def test_a_close_without_a_closing_comment_changes_the_verdict_and_writes_no_reasoning(self, world):
+        incident, case = _one_case(world, ai_verdict="SUSPICIOUS")
+        world.vega.edit(incident, analyst_verdict="MALICIOUS", analyst_reasoning="Seen on two hosts")
+        world.settle()
+        world.secops.analyst_close(case, "NotMalicious", "Other", "")
+        world.settle()
+        assert world.vega.verdicts_received == [{"value": "BENIGN"}]
+        assert incident.analyst_reasoning == "Seen on two hosts"
+        assert incident.comments[-1]["text"] == "[SecOps] Closed in Google SecOps as Not malicious (Other)."
+
+    def test_a_close_that_keeps_the_verdict_without_a_closing_comment_leaves_verdict_and_reasoning_alone(self, world):
+        incident, case = _one_case(world, ai_verdict="SUSPICIOUS")
+        world.vega.edit(incident, analyst_verdict="MALICIOUS", analyst_reasoning="Seen on two hosts")
+        world.settle()
+        world.secops.analyst_close(case, "Malicious", "Other", "")
+        world.settle()
+        assert world.vega.verdicts_received == []
+        assert incident.user_status == "RESOLVED"
+        assert (incident.analyst_verdict, incident.analyst_reasoning) == ("MALICIOUS", "Seen on two hosts")
+
+    def test_a_maintenance_close_says_nothing_about_the_verdict(self, world):
+        incident, case = _one_case(world, ai_verdict="SUSPICIOUS")
+        world.secops.analyst_close(case, "Maintenance", "Lab test", "Rule under test")
+        world.settle()
+        assert world.vega.verdicts_received == []
+        assert incident.user_status == "RESOLVED"
+        assert (
+            incident.comments[-1]["text"]
+            == "[SecOps] Closed in Google SecOps as Maintenance (Lab test): Rule under test"
+        )
+
+    def test_one_close_reaches_vega_once_however_often_the_job_runs(self, world):
+        incident, case = _one_case(world, ai_verdict="SUSPICIOUS")
+        world.secops.analyst_close(case, "NotMalicious", "Legit action", "Approved travel")
+        world.settle()
+        world.cycle(30, connector=False)
+        assert len(world.vega.verdicts_received) == 1
+        assert [c["text"] for c in incident.comments if "Closed in Google SecOps" in c["text"]] == [
+            "[SecOps] Closed in Google SecOps as Not malicious (Legit action): Approved travel"
+        ]
 
     def test_a_reopen_travels_both_ways(self, world):
         incident, case = _one_case(world)

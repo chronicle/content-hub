@@ -95,6 +95,7 @@ class Vega:
         self.logins = 0
         self.sessions: dict[str, int] = {}
         self.calls: list[tuple[int, str]] = []
+        self.verdicts_received: list[dict[str, Any]] = []
         self.outage = False
         self.reject_credentials = False
         self.relations_supported = True
@@ -610,6 +611,8 @@ class Vega:
         verdict = payload.get("verdict")
         if verdict is not None and not (isinstance(verdict, dict) and verdict.get("value")):
             return _error("Field VerdictInput.value of required type IncidentVerdictPublic! was not provided.")
+        if verdict is not None:
+            self.verdicts_received.append(dict(verdict))
         structured = any(key in payload for key in ("userStatus", "severity", "verdict", "assigneeEmails"))
         updated = []
         for incident in incidents:

@@ -37,11 +37,11 @@ from .secops_cases import (
     reopen_case,
 )
 from .status_sync import (
+    ClosureVerdict,
     closure_comment_for_vega,
-    map_secops_close_reason_to_vega,
+    closure_verdict,
     map_vega_verdict_to_secops_close,
     parse_vega_close_reason_mapping,
-    secops_closure_summary,
 )
 from .sync_state import TO_SECOPS, TO_VEGA, CaseSyncState, decide
 from .utils import parse_iso_timestamp
@@ -372,17 +372,25 @@ def _send_owed_verdict(
         run.failed_writes.append("verdict")
         return
     reason, root_cause, comment = _closure_texts(run, case_id, row)
-    verdict = map_secops_close_reason_to_vega(reason)
-    if verdict:
-        reasoning = secops_closure_summary(reason=reason, root_cause=root_cause, comment=comment)
-        run.vega.update_incidents({
-            "incidentIds": [str(incident["id"])],
-            "verdict": {"value": verdict, "reasoning": reasoning},
-        })
+    verdict = closure_verdict(
+        reason=reason, root_cause=root_cause, comment=comment, current=str(incident.get("verdict") or "")
+    )
+    # The incident is resolved already, so a verdict it keeps has no resolution left to give a reason to.
+    if verdict and verdict.changes:
+        run.vega.update_incidents({"incidentIds": [str(incident["id"])], "verdict": verdict.as_input()})
         run.log.info(f"Case {case_id}: Vega incident got the verdict of the close, {reason}.")
-        if state.insight:
-            state.insight = insight_fingerprint({**incident, "verdict": verdict, "verdictReasoning": reasoning})
+        _remember_own_verdict(state, incident, verdict)
     del state.fields[_OWED_VERDICT]
+
+
+def _remember_own_verdict(state: CaseSyncState, incident: SingleJson, verdict: ClosureVerdict) -> None:
+    """The verdict Vega now shows is this case's own closure: no insight repeats it if the case reopens."""
+    if state.insight:
+        state.insight = insight_fingerprint({
+            **incident,
+            "verdict": verdict.value,
+            "verdictReasoning": verdict.reasoning or incident.get("verdictReasoning"),
+        })
 
 
 def sync_status(run: SyncRun, job_case: JobCase, state: CaseSyncState, incident: SingleJson, adopted: bool) -> bool:
@@ -448,25 +456,26 @@ def sync_status(run: SyncRun, job_case: JobCase, state: CaseSyncState, incident:
                 "userStatus": constants.SYNC_RESOLVED_STATUS,
                 "comment": closure_comment_for_vega(reason=reason, root_cause=root_cause, comment=comment),
             }
-            verdict = map_secops_close_reason_to_vega(reason)
+            verdict = closure_verdict(
+                reason=reason, root_cause=root_cause, comment=comment, current=str(incident.get("verdict") or "")
+            )
             if verdict:
-                payload["verdict"] = {
-                    "value": verdict,
-                    "reasoning": secops_closure_summary(reason=reason, root_cause=root_cause, comment=comment),
-                }
+                payload["verdict"] = verdict.as_input()
             run.vega.update_incidents(payload)
-            run.log.info(f"Case {case_id}: Vega incident resolved, the case was closed as {reason or 'unknown'}.")
+            outcome = (
+                f"Its verdict is now {verdict.value.capitalize()}."
+                if verdict and verdict.changes
+                else "It keeps its verdict."
+            )
+            run.log.info(
+                f"Case {case_id}: Vega incident resolved, the case was closed as {reason or 'unknown'}. {outcome}"
+            )
             vega = _CLOSED
             if not told:
                 state.fields[_OWED_VERDICT] = {"v": str(incident.get("verdict") or "")}
                 run.failed_writes.append("verdict")
-            if verdict and state.insight:
-                # The verdict Vega now shows is this case's own closure: no insight repeats it if the case reopens.
-                state.insight = insight_fingerprint({
-                    **incident,
-                    "verdict": verdict,
-                    "verdictReasoning": payload["verdict"]["reasoning"],
-                })
+            if verdict:
+                _remember_own_verdict(state, incident, verdict)
         elif direction == TO_VEGA:
             run.vega.update_incidents({
                 "incidentIds": [str(incident["id"])],

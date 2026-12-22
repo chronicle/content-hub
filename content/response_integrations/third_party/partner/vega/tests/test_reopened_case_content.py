@@ -9,7 +9,7 @@ def test_a_case_reopened_from_vega_is_looked_at_again_on_the_next_run(world):
     incident = world.vega.add_incident("Account takeover", signals=1, ai_verdict="SUSPICIOUS")
     world.settle()
     case = world.secops.case_of(incident.id)
-    world.secops.analyst_close(case, "Malicious", comment="contained")
+    world.secops.analyst_close(case, "Not Malicious", comment="expected travel")
     world.settle()
     world.vega.edit(incident, user_status="ON_HOLD")
     world.run_connector()
@@ -19,4 +19,4 @@ def test_a_case_reopened_from_vega_is_looked_at_again_on_the_next_run(world):
     assert case.name == "[Suspicious] Account takeover"
     assert str(case.id) in job.run.index["pending"], "the reopened case waits for a change before its title follows"
     world.run_job()
-    assert case.name == "[Malicious] Account takeover"
+    assert case.name == "[Benign] Account takeover"

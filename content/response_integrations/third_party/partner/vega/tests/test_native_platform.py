@@ -13,7 +13,7 @@ import requests
 from vega.core import case_context, secops_cases
 from vega.core.case_content import case_priority, incident_case_title, verdict_state
 from vega.core.constants import CASE_SYNC_STATE_CONTEXT_KEY
-from vega.core.status_sync import map_secops_close_reason_to_vega
+from vega.core.status_sync import closure_verdict
 from vega.tests.sim.platform import OnePlatformSoarApi, use_client
 
 INSTANCE = "projects/p/locations/us/instances/i"
@@ -388,11 +388,11 @@ def test_a_severity_or_verdict_vega_does_not_define_gives_a_medium_priority_and_
 
 
 def test_closing_a_case_as_maintenance_says_nothing_about_the_verdict():
-    assert map_secops_close_reason_to_vega("Maintenance") is None
-    assert map_secops_close_reason_to_vega("MAINTENANCE") is None
-    assert map_secops_close_reason_to_vega("NotMalicious") == "BENIGN"
-    assert map_secops_close_reason_to_vega("Malicious") == "MALICIOUS"
-    assert map_secops_close_reason_to_vega("Inconclusive") == "INCONCLUSIVE"
+    assert closure_verdict(reason="Maintenance", current="SUSPICIOUS") is None
+    assert closure_verdict(reason="MAINTENANCE", comment="patch window", current="SUSPICIOUS") is None
+    assert closure_verdict(reason="NotMalicious", current="SUSPICIOUS").value == "BENIGN"
+    assert closure_verdict(reason="Malicious", current="BENIGN").value == "MALICIOUS"
+    assert closure_verdict(reason="Inconclusive", current="MALICIOUS").value == "INCONCLUSIVE"
 
 
 # ---------------------------------------------------------------------- an action on an alert, and on a whole case

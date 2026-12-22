@@ -172,6 +172,19 @@ def test_a_verdict_given_in_vega_after_the_close_is_not_replaced_by_the_late_clo
     assert incident.analyst_verdict == "MALICIOUS"
 
 
+def test_a_late_close_reason_that_agrees_with_the_verdict_changes_nothing(world):
+    """The incident is resolved by then, so the verdict it keeps has no resolution left to give a reason to."""
+    incident, case = _one_case(world, ai_verdict="SUSPICIOUS")
+    world.secops.analyst_close(case, "Malicious", "Phishing", "Credentials reset")
+    outage = _closure_unreadable(world)
+    world.cycle(10, connector=False)
+    outage["on"] = False
+    world.cycle(35, connector=False)
+    assert incident.user_status == "RESOLVED"
+    assert world.vega.verdicts_received == []
+    assert incident.verdict == "SUSPICIOUS"
+
+
 def test_an_assignment_vega_refused_once_is_sent_again_when_the_case_changes(world):
     incident, case = _one_case(world)
     world.vega.refused_incident_ids.add(incident.id)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from typing import NamedTuple
 
 from .constants import (
     COMMENT_PREFIX_SECOPS,
@@ -20,6 +21,11 @@ _SECOPS_CLOSE_REASON_TO_VEGA: dict[str, str] = {
     "NOTMALICIOUS": "BENIGN",
     "INCONCLUSIVE": "INCONCLUSIVE",
 }
+
+# SecOps has one close reason for a true positive, Vega has two verdicts for one.
+_VERDICTS_A_CLOSE_KEEPS: dict[str, frozenset[str]] = {"MALICIOUS": frozenset({"MALICIOUS", "SUSPICIOUS"})}
+
+_VEGA_VERDICTS = frozenset({"MALICIOUS", "SUSPICIOUS", "BENIGN", "INCONCLUSIVE"})
 
 # The close reasons as the SecOps close dialog spells them.
 _SECOPS_CLOSE_REASON_WORDS: dict[str, str] = {
@@ -122,10 +128,41 @@ def map_vega_verdict_to_secops_close(
     return reason, secops_root_cause_for_reason(reason)
 
 
-def map_secops_close_reason_to_vega(reason: str | None) -> str | None:
-    """The Vega verdict a SecOps close reason stands for, or None when the reason says nothing about it."""
-    key = normalize_secops_close_reason(reason)
-    return _SECOPS_CLOSE_REASON_TO_VEGA.get(key) if key else None
+class ClosureVerdict(NamedTuple):
+    """The verdict a close sends to Vega, and the analyst's words that go with it."""
+
+    value: str
+    reasoning: str
+    changes: bool
+
+    def as_input(self) -> dict[str, str]:
+        return {"value": self.value, "reasoning": self.reasoning} if self.reasoning else {"value": self.value}
+
+
+def closure_verdict(
+    *, reason: str | None, root_cause: str = "", comment: str = "", current: str | None = None
+) -> ClosureVerdict | None:
+    """What closing a case as ``reason`` says about the verdict of its incident, or None when it says nothing.
+
+    The verdict changes only when the close disagrees with the one the incident has. The reasoning is sent
+    only when the analyst wrote a closing comment: Vega learns from a reasoning, and a close without a
+    comment gives it nothing of the analyst's to learn from.
+    """
+    target = _SECOPS_CLOSE_REASON_TO_VEGA.get(normalize_secops_close_reason(reason))
+    if not target:
+        return None
+    held = str(current or "").strip().upper()
+    reasoning = (
+        secops_closure_summary(reason=str(reason or ""), root_cause=root_cause, comment=comment)
+        if str(comment or "").strip()
+        else ""
+    )
+    if held not in _VERDICTS_A_CLOSE_KEEPS.get(target, {target}):
+        return ClosureVerdict(target, reasoning, changes=True)
+    if not reasoning or held not in _VEGA_VERDICTS:
+        return None
+    # Vega's API takes the reason of a resolution as the reasoning of the verdict the incident keeps.
+    return ClosureVerdict(held, reasoning, changes=False)
 
 
 def secops_closure_summary(*, reason: str = "", root_cause: str = "", comment: str = "") -> str:
