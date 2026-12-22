@@ -18,7 +18,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import pytest
-from integration_testing.platform.script_output import MockActionOutput
 from integration_testing.set_meta import set_metadata
 from jinja2.exceptions import SecurityError
 from TIPCommon.base.action.data_models import ExecutionState
@@ -37,10 +36,12 @@ from ..common import (
     EXPECTED_ENTITY_INSIGHT,
     SUCCESS_MESSAGE,
 )
-from ..core.product import TemplateEngine
 
 if TYPE_CHECKING:
+    from integration_testing.platform.script_output import MockActionOutput
     from TIPCommon.types import SingleJson
+
+    from ..core.product import TemplateEngine
 
 
 @pytest.mark.execution_scope("Alert")

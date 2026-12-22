@@ -19,18 +19,14 @@ import types
 from inspect import getmembers
 
 import pytest
-from jinja2.exceptions import SecurityError
+from jinja2.exceptions import SecurityError, UndefinedError
 from jinja2.sandbox import SandboxedEnvironment
 
-from template_engine.core import JinjaFilters, jinja_environment
-from template_engine.core.jinja_environment import (
-    CUSTOM_FILTERS_MODULE,
-    build_jinja_environment,
-)
+from ...core import JinjaFilters, jinja_environment
+from ...core.jinja_environment import CUSTOM_FILTERS_MODULE, build_jinja_environment
 
 UNSAFE_TEMPLATES: tuple[str, ...] = (
     "{{ cycler.__init__.__globals__.os.popen('id').read() }}",
-    "{{ lipsum.__globals__['os'].popen('id').read() }}",
     "{{ ''.__class__.__mro__[1].__subclasses__() }}",
     "{{ namespace.__init__.__globals__ }}",
     "{{ joiner.__init__.__globals__ }}",
@@ -73,7 +69,7 @@ def _build_custom_filters_module() -> types.ModuleType:
         func.__module__ = CUSTOM_FILTERS_MODULE
         setattr(module, func.__name__, func)
 
-    module.getmembers = getmembers  # type: ignore[attr-defined]
+    vars(module)["getmembers"] = getmembers
     return module
 
 
@@ -81,10 +77,10 @@ class FakeLogger:
     """Logger double that records the info and exception messages."""
 
     def __init__(self) -> None:
-        self.messages: list[object] = []
-        self.exceptions: list[object] = []
+        self.messages: list[str] = []
+        self.exceptions: list[Exception] = []
 
-    def info(self, message: object) -> None:
+    def info(self, message: str) -> None:
         """Record an info message.
 
         Args:
@@ -92,11 +88,11 @@ class FakeLogger:
         """
         self.messages.append(message)
 
-    def exception(self, message: object) -> None:
+    def exception(self, message: Exception) -> None:
         """Record an exception message.
 
         Args:
-            message: The logged message.
+            message: The logged exception.
         """
         self.exceptions.append(message)
 
@@ -132,6 +128,19 @@ def test_unsafe_templates_are_blocked(logger: FakeLogger, source: str) -> None:
     template = build_jinja_environment(logger).from_string(source)
 
     with pytest.raises(SecurityError):
+        template.render()
+
+
+@pytest.mark.usefixtures("no_custom_filters")
+def test_lipsum_global_is_removed(logger: FakeLogger) -> None:
+    """The lipsum global is removed, so its sandbox escape gadget is undefined."""
+    environment = build_jinja_environment(logger)
+    template = environment.from_string(
+        "{{ lipsum.__globals__['os'].popen('id').read() }}",
+    )
+
+    assert "lipsum" not in environment.globals
+    with pytest.raises(UndefinedError):
         template.render()
 
 

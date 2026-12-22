@@ -36,6 +36,7 @@ JINJA_EXTENSIONS: tuple[str, ...] = (
     "jinja2.ext.do",
     "jinja2.ext.loopcontrols",
 )
+DISALLOWED_GLOBALS: tuple[str, ...] = ("lipsum",)
 
 
 def build_jinja_environment(logger: SiemplifyLogger) -> SandboxedEnvironment:
@@ -56,15 +57,16 @@ def build_jinja_environment(logger: SiemplifyLogger) -> SandboxedEnvironment:
         trim_blocks=True,
         lstrip_blocks=True,
     )
+    for global_name in DISALLOWED_GLOBALS:
+        environment.globals.pop(global_name, None)
+
     environment.filters.update(_get_module_functions(JinjaFilters))
     environment.filters.update(_load_custom_filters(logger))
 
     return environment
 
 
-def _load_custom_filters(
-    logger: SiemplifyLogger,
-) -> dict[str, Callable[..., object]]:
+def _load_custom_filters(logger: SiemplifyLogger) -> dict[str, Callable[..., object]]:
     """Load the optional user-defined filters module.
 
     Args:

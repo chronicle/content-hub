@@ -17,12 +17,12 @@ from __future__ import annotations
 
 import json
 import pathlib
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import pytest
 from integration_testing.common import use_live_api
-from SiemplifyBase import SiemplifyBase
 from soar_sdk.SiemplifyAction import SiemplifyAction
+from soar_sdk.SiemplifyBase import SiemplifyBase
 from TIPCommon.base.utils import CreateSession
 
 from ..actions.RenderTemplate import ExecutionScope
@@ -35,7 +35,7 @@ if TYPE_CHECKING:
 pytest_plugins = ("integration_testing.conftest",)
 
 
-def pytest_configure(config: Any) -> None:
+def pytest_configure(config: pytest.Config) -> None:
     """Register custom markers."""
     config.addinivalue_line(
         "markers",
@@ -44,30 +44,25 @@ def pytest_configure(config: Any) -> None:
 
 
 @pytest.fixture(autouse=True)
-def configure_execution_scope(request: pytest.FixtureRequest) -> None:
+def configure_execution_scope(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Patch SiemplifyAction.execution_scope based on the test's marker."""
-    if hasattr(SiemplifyAction, "_SiemplifyAction__case"):
-        setattr(SiemplifyAction, "_SiemplifyAction__case", None)
-    if hasattr(SiemplifyAction, "_SiemplifyAction__current_alert"):
-        setattr(SiemplifyAction, "_SiemplifyAction__current_alert", None)
-    if hasattr(SiemplifyAction, "_SiemplifyAction__target_entities"):
-        setattr(SiemplifyAction, "_SiemplifyAction__target_entities", None)
-
     marker = request.node.get_closest_marker("execution_scope")
     scope_value = ExecutionScope.Alert
 
     if marker and str(marker.args[0]).strip().title() == "Case":
         scope_value = ExecutionScope.Case
 
-    setattr(SiemplifyAction, "execution_scope", scope_value)
+    monkeypatch.setattr(SiemplifyAction, "execution_scope", scope_value, raising=False)
 
 
 @pytest.fixture
 def load_mock_data() -> SingleJson:
     """Helper to load mock JSON payloads dynamically."""
     mock_data_path = pathlib.Path(__file__).parent / "mock_data.json"
-    with open(mock_data_path, "r") as f:
-        return json.load(f)
+    return json.loads(mock_data_path.read_text(encoding="utf-8"))
 
 
 @pytest.fixture

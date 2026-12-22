@@ -57,16 +57,13 @@ class MockEntity:
         }
 
 
-CASE_METADATA_KEY: str = "case_metadata"
 ALERTS_FULL_DETAILS_KEY: str = "alerts_full_details"
-MOCK_CASE_IDENTIFIER: str = "11"
 SUCCESS_MESSAGE: str = "Successfully rendered the template."
 UNSAFE_TEMPLATE: str = "{{ cycler.__init__.__globals__.os.popen('id').read() }}"
 
 INTEGRATION_PATH: pathlib.Path = pathlib.Path(__file__).parent.parent
 MOCK_DATA_PATH: pathlib.Path = INTEGRATION_PATH / "tests" / "mock_data.json"
-with open(MOCK_DATA_PATH, "r") as f:
-    MOCK_DATA: SingleJson = json.load(f)
+MOCK_DATA: SingleJson = json.loads(MOCK_DATA_PATH.read_text(encoding="utf-8"))
 
 ALERT_1_CONTEXT: SingleJson = MOCK_DATA["alert_1_context"]
 

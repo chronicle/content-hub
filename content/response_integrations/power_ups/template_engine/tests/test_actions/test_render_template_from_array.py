@@ -15,8 +15,9 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import pytest
-from integration_testing.platform.script_output import MockActionOutput
 from integration_testing.set_meta import set_metadata
 from jinja2.exceptions import SecurityError
 from TIPCommon.base.action.data_models import ExecutionState
@@ -28,6 +29,9 @@ from ..common import (
     RENDER_FROM_ARRAY_UNSAFE_PARAMS,
     SUCCESS_MESSAGE,
 )
+
+if TYPE_CHECKING:
+    from integration_testing.platform.script_output import MockActionOutput
 
 
 @set_metadata(parameters=RENDER_FROM_ARRAY_PARAMS)
