@@ -97,7 +97,7 @@ class GetAnalysisArchive(Action):
     def _retrieve_by_sample(self) -> None:
         """Find the latest suitable submission of the sample and report the archive of its first analysis."""
         vmray = self.api_client
-        sample_submissions = vmray.get_sample_submissions(self.sample_id)
+        sample_submissions = vmray.get_sample_submissions(self.sample_id, strict=True)
 
         if sample_submissions is None:
             self.logger.info(f"{GET_ANALYSIS_ARCHIVE_SCRIPT_NAME} action failed.")
@@ -116,7 +116,7 @@ class GetAnalysisArchive(Action):
             return
 
         submission_id = last_submission["submission_id"]
-        sample_analyses = vmray.get_submission_analyses(submission_id)
+        sample_analyses = vmray.get_submission_analyses(submission_id, strict=True)
 
         if not sample_analyses:
             self.logger.info(f"{GET_ANALYSIS_ARCHIVE_SCRIPT_NAME} action failed.")
@@ -128,7 +128,7 @@ class GetAnalysisArchive(Action):
     def _report_archive(self, analysis_id: str | int) -> None:
         """Retrieve the archive, add the download link and attach it when it is small enough."""
         vmray = self.api_client
-        analysis_archive = vmray.get_analysis_archive(analysis_id)
+        analysis_archive = vmray.get_analysis_archive(analysis_id, strict=True)
 
         if analysis_archive is None:
             self.logger.error(f"{GET_ANALYSIS_ARCHIVE_SCRIPT_NAME} action finished with error.")

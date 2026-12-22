@@ -237,17 +237,39 @@ class TestGetSampleReport:
         vmray: VMRay,
         siemplify_calls: types.SimpleNamespace,
     ) -> None:
-        """An HTTP error on the report endpoint fails the action and attaches nothing."""
+        """A 404 on the report endpoint is a 'nothing found' outcome and attaches nothing."""
         vmray.add_ok("GET", "/rest/system_info", {})
         vmray.add_error("GET", REPORT_PATH, status_code=404, message="Not found")
 
         get_sample_report.main()
 
-        assert action_output.results.execution_state == ExecutionState.FAILED
+        assert action_output.results.execution_state == ExecutionState.COMPLETED
         assert action_output.results.result_value is False
-        assert action_output.results.output_message == f"Report for {SAMPLE_ID} couldn't generated."
+        assert action_output.results.output_message == f"No report was found for sample {SAMPLE_ID}."
         assert siemplify_calls.add_attachment.calls == []
         assert siemplify_calls.result_add_attachment.calls == []
+
+    @set_metadata(integration_config_file_path=CONFIG_PATH, parameters={"Sample ID": SAMPLE_ID})
+    @pytest.mark.parametrize("status_code", [401, 500])
+    def test_failure_when_report_endpoint_returns_a_real_error(
+        self,
+        action_output: MockActionOutput,
+        vmray: VMRay,
+        siemplify_calls: types.SimpleNamespace,
+        status_code: int,
+    ) -> None:
+        """An auth or server error is FAILED with VMRay's reason and attaches nothing."""
+        vmray.add_ok("GET", "/rest/system_info", {})
+        vmray.add_error("GET", REPORT_PATH, status_code=status_code, message="vmray says boom")
+
+        get_sample_report.main()
+
+        assert action_output.results.execution_state == ExecutionState.FAILED
+        assert action_output.results.result_value is False
+        assert action_output.results.output_message == (
+            f"Failed to retrieve the report of sample {SAMPLE_ID}. Error: vmray says boom"
+        )
+        assert siemplify_calls.add_attachment.calls == []
 
     @set_metadata(integration_config_file_path=CONFIG_PATH, parameters={"Sample ID": SAMPLE_ID})
     def test_failure_when_server_rejects_credentials(
@@ -263,5 +285,5 @@ class TestGetSampleReport:
         assert action_output.results.execution_state == ExecutionState.FAILED
         assert action_output.results.result_value is False
         assert action_output.results.output_message == (
-            f"Report for {SAMPLE_ID} couldn't generated. Error: Invalid API key"
+            f"Failed to retrieve the report of sample {SAMPLE_ID}. Error: Invalid API key"
         )

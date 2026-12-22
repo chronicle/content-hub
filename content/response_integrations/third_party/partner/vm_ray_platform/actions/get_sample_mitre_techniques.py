@@ -92,16 +92,18 @@ class GetSampleMitreTechniques(Action):
             techniques = self.api_client.get_sample_mitre_techniques(self.sample_id)
 
             if techniques is None:
-                self.output_message = f"No attack techniques for {self.sample_id} was found in VMRay database."
+                self.output_message = f"No MITRE ATT&CK techniques were found for sample {self.sample_id}."
                 self.result_value = False
-                self.execution_state = ExecutionState.FAILED
-                self.logger.info(f"{GET_SAMPLE_ATTACK_SCRIPT_NAME} action failed.")
+                self.execution_state = ExecutionState.COMPLETED
+                self.logger.info(f"{GET_SAMPLE_ATTACK_SCRIPT_NAME} found no data.")
                 return
 
             self._report_techniques(self.api_client.parse_sample_mitre_attack_techniques(techniques))
         except Exception as err:
             self.execution_state = ExecutionState.FAILED
-            self.output_message = f"No attack techniques for {self.sample_id} was found in VMRay database. Error: {err}"
+            self.output_message = (
+                f"Failed to retrieve the MITRE ATT&CK techniques of sample {self.sample_id}. Error: {err}"
+            )
             self.result_value = False
             self.logger.exception(err)
 
@@ -110,7 +112,7 @@ class GetSampleMitreTechniques(Action):
         self.execution_state = ExecutionState.COMPLETED
         self.output_message = f"Sample Mitre ATT&CK techniques retrieved successfully for {self.sample_id}"
         self.result_value = True
-        self.soar_action.result.add_result_json(json.dumps({"sample_technqiues": parsed_techniques}))
+        self.soar_action.result.add_result_json(json.dumps({"sample_techniques": parsed_techniques}))
 
         if self.create_insight:
             self._create_insight(parsed_techniques)

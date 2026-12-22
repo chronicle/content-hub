@@ -18,7 +18,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, TypeAlias
+from typing import TYPE_CHECKING, NamedTuple, TypeAlias
 
 from soar_sdk.SiemplifyDataModel import InsightType
 from TIPCommon.base.action import Action, ExecutionState
@@ -58,6 +58,14 @@ FILE_ATTACHMENT_TYPE: int = 4
 
 # (result_value, execution_state, output_message) of one phase of the action.
 _Outcome: TypeAlias = tuple[bool | str, ExecutionState, str]
+
+
+class _SampleFile(NamedTuple):
+    """A file to submit: where it is, the name to show, and whether the action created it."""
+
+    path: str
+    display_name: str
+    is_temp: bool
 
 
 def _extract_attachments_list(raw_attachments: object) -> list[SingleJson]:
@@ -460,7 +468,7 @@ class SubmitSample(Action):
         """Resolve the file(s) to submit and send them to VMRay."""
         if self.sample_file_path:
             # Manual File Path override - behaves like before, ignores case attachments.
-            sample_files = [(self.sample_file_path, Path(self.sample_file_path).name)]
+            sample_files = [_SampleFile(self.sample_file_path, Path(self.sample_file_path).name, is_temp=False)]
         else:
             # No manual path given - pull the file(s) from the case attachments instead.
             sample_files = self._get_case_sample_files([name.lower() for name in csv_to_list(self.file_names)])
@@ -473,7 +481,7 @@ class SubmitSample(Action):
 
     # ------------------------------------------------------------- attachments
 
-    def _get_case_sample_files(self, name_filters: list[str]) -> list[tuple[str, str]]:
+    def _get_case_sample_files(self, name_filters: list[str]) -> list[_SampleFile]:
         """Fetch the current case's attachments and download the matching ones to temp files.
 
         Args:
@@ -509,9 +517,9 @@ class SubmitSample(Action):
 
         return self._download_attachments(attachments)
 
-    def _download_attachments(self, attachments: list[SingleJson]) -> list[tuple[str, str]]:
+    def _download_attachments(self, attachments: list[SingleJson]) -> list[_SampleFile]:
         """Download each attachment to a local temp file so it can be submitted to VMRay."""
-        sample_files: list[tuple[str, str]] = []
+        sample_files: list[_SampleFile] = []
         tmp_dir = Path(tempfile.mkdtemp(prefix="vmray_submit_sample_"))
 
         for attachment in attachments:
@@ -537,7 +545,7 @@ class SubmitSample(Action):
 
             local_file_path = tmp_dir / display_name
             local_file_path.write_bytes(content.getvalue())
-            sample_files.append((str(local_file_path), display_name))
+            sample_files.append(_SampleFile(str(local_file_path), display_name, is_temp=True))
 
         if not sample_files:
             # Nothing was downloaded: don't leave the empty temp dir behind.
@@ -593,8 +601,9 @@ class SubmitSample(Action):
 
     # -------------------------------------------------------------- start phase
 
-    def _submit_one(self, local_file_path: str, display_name: str) -> SingleJson:
+    def _submit_one(self, sample_file: _SampleFile) -> SingleJson:
         """Submit one sample file to VMRay and return its tracked submission dict."""
+        local_file_path, display_name = sample_file.path, sample_file.display_name
         try:
             # submit sample with file path and archive password parameters.
             # submit_sample() always returns a dict: either the submission info,
@@ -618,21 +627,28 @@ class SubmitSample(Action):
             self.soar_action.LOGGER.exception(f"Couldn't submit the file: {display_name}")
             return {"source": display_name, "failed": True, "error": str(err)}
         finally:
-            try:
-                Path(local_file_path).unlink()
-            except OSError:
-                pass
-            try:
-                # Removes the temp dir once its last file is gone; fails (and is ignored) while others remain.
-                Path(local_file_path).parent.rmdir()
-            except OSError:
-                pass
+            # Only delete files this action downloaded. A File Path given by the analyst is theirs.
+            if sample_file.is_temp:
+                self._remove_temp_file(local_file_path)
 
-    def _start_operation(self, sample_files: list[tuple[str, str]]) -> _Outcome:
+    @staticmethod
+    def _remove_temp_file(local_file_path: str) -> None:
+        """Delete a downloaded temp file and its temp directory once the directory is empty."""
+        try:
+            Path(local_file_path).unlink()
+        except OSError:
+            pass
+        try:
+            # Removes the temp dir once its last file is gone; fails (and is ignored) while others remain.
+            Path(local_file_path).parent.rmdir()
+        except OSError:
+            pass
+
+    def _start_operation(self, sample_files: list[_SampleFile]) -> _Outcome:
         """Submit the given sample file(s) to VMRay and build the outcome of the start phase."""
         self.soar_action.LOGGER.info("start_operation function is invoked")
 
-        submissions = [self._submit_one(path, name) for path, name in sample_files]
+        submissions = [self._submit_one(sample_file) for sample_file in sample_files]
 
         succeeded = [item for item in submissions if not item.get("failed")]
         failed = [item for item in submissions if item.get("failed")]

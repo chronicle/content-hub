@@ -43,6 +43,8 @@ from .vmray_exceptions import (
     TagNotFoundException,
 )
 
+HTTP_NOT_FOUND: int = 404
+
 if TYPE_CHECKING:
     from soar_sdk.SiemplifyLogger import SiemplifyLogger
     from TIPCommon.types import SingleJson
@@ -109,6 +111,17 @@ class VMRay:
         except Exception as err:
             self.log.error(f"Authentication failed. Error: {err}")
             raise
+
+    @staticmethod
+    def _reraise_unless_not_found(err: Exception) -> None:
+        """Re-raise ``err`` unless it is VMRay's HTTP 404 ("nothing there").
+
+        Called from inside an ``except`` block of a strict lookup, so that an auth, rate-limit, server or network
+        error is never mistaken for "not found".
+        """
+        if isinstance(err, VMRayRESTAPIError) and err.status_code == HTTP_NOT_FOUND:
+            return
+        raise err
 
     def get_sample(self, identifier: str | int, sample_id: bool = False) -> list[SingleJson] | None:
         """
@@ -203,8 +216,10 @@ class VMRay:
                 response = self.api.call(method, url % (sample_id, key))
                 iocs[key] = response
                 self.log.info(f"{key} IOC reports for {sample_id} retrieved from VMRay")
-            except Exception as err:
-                self.log.error(err)
+            except VMRayRESTAPIError as err:
+                if err.status_code != HTTP_NOT_FOUND:
+                    raise
+                self.log.info(f"VMRay has no {key} IOCs for sample {sample_id} (HTTP 404).")
 
         if len(iocs.keys()) == 0:
             return None
@@ -301,8 +316,10 @@ class VMRay:
             response = self.api.call(method, url)
             self.log.info(f"Sample {sample_id} VTI's successfully retrieved from VMRay")
             return response
-        except Exception as err:
-            self.log.error(f"Sample {sample_id} VTI's couldn't retrieved from VMRay database. Error: {err}")
+        except VMRayRESTAPIError as err:
+            if err.status_code != HTTP_NOT_FOUND:
+                raise
+            self.log.info(f"VMRay has no VTIs for sample {sample_id} (HTTP 404).")
             return None
 
     def parse_sample_vtis(self, vtis: SingleJson) -> dict[str, list[SingleJson]]:
@@ -344,10 +361,10 @@ class VMRay:
             response = self.api.call(method, url)
             self.log.info(f"Sample {sample_id} Mitre Att&ck techniques successfully retrieved from VMRay")
             return response
-        except Exception as err:
-            self.log.error(
-                f"Sample {sample_id} Mitre Att&ck techniques couldn't retrieved from VMRay database. Error: {err}"
-            )
+        except VMRayRESTAPIError as err:
+            if err.status_code != HTTP_NOT_FOUND:
+                raise
+            self.log.info(f"VMRay has no MITRE ATT&CK techniques for sample {sample_id} (HTTP 404).")
 
         return None
 
@@ -398,15 +415,18 @@ class VMRay:
             response = self.api.call(method, url, raw_data=True)
             self.log.info(f"Sample {sample_id} report successfully retrieved from VMRay")
             return response.data
-        except Exception as err:
-            self.log.error(f"Sample {sample_id} report couldn't retrieved from VMRay database. Error: {err}")
+        except VMRayRESTAPIError as err:
+            if err.status_code != HTTP_NOT_FOUND:
+                raise
+            self.log.info(f"VMRay has no report for sample {sample_id} (HTTP 404).")
 
         return None
 
-    def get_sample_submissions(self, sample_id: str | int) -> list[SingleJson] | None:
+    def get_sample_submissions(self, sample_id: str | int, strict: bool = False) -> list[SingleJson] | None:
         """
         Retrieve submissions of the given sample id
         :param sample_id: id value of the sample
+        :param strict: when True only an HTTP 404 returns None; any other error is raised
         :return: object which contains submissions of sample
         """
         self.log.info("get_sample_submissions function is invoked")
@@ -419,14 +439,17 @@ class VMRay:
             self.log.info(f"Sample {sample_id} submissions successfully retrieved from VMRay")
             return response
         except Exception as err:
+            if strict:
+                self._reraise_unless_not_found(err)
             self.log.error(f"Sample {sample_id} submissions couldn't retrieved from VMRay database. Error: {err}")
 
         return None
 
-    def get_submission_analyses(self, submission_id: str | int | None) -> list[SingleJson] | None:
+    def get_submission_analyses(self, submission_id: str | int | None, strict: bool = False) -> list[SingleJson] | None:
         """
         Retrieve analysis' details of submission
         :param submission_id: id value of the submission
+        :param strict: when True only an HTTP 404 returns None; any other error is raised
         :return: dict object which contains analysis information about the submission
         """
         self.log.info("get_submission_analyses function is invoked")
@@ -438,14 +461,17 @@ class VMRay:
             self.log.info(f"Submission {submission_id} analyses successfully retrieved from VMRay")
             return response
         except Exception as err:
+            if strict:
+                self._reraise_unless_not_found(err)
             self.log.error(f"Submission {submission_id} analyses couldn't retrieved from VMRay. Error: {err}")
 
         return None
 
-    def get_analysis_archive(self, analysis_id: str | int) -> bytes | None:
+    def get_analysis_archive(self, analysis_id: str | int, strict: bool = False) -> bytes | None:
         """
         Retrieve the archive file of given analysis
         :param analysis_id: id value of the analysis
+        :param strict: when True only an HTTP 404 returns None; any other error is raised
         :return: archive file of analysis
         """
         self.log.info("get_analysis_archive function is invoked")
@@ -458,6 +484,8 @@ class VMRay:
             self.log.info(f"Analysis {analysis_id} archive successfully retrieved from VMRay")
             return response.data
         except Exception as err:
+            if strict:
+                self._reraise_unless_not_found(err)
             self.log.error(f"Analysis {analysis_id} archive couldn't retrieved from VMRay database. Error: {err}")
 
         return None

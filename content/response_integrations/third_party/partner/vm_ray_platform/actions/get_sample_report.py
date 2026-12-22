@@ -115,14 +115,14 @@ class GetSampleReport(Action):
             self.api_client.healthcheck()
             sample_report = self.api_client.get_sample_report(self.sample_id)
             if sample_report is None:
-                self.output_message = f"Report for {self.sample_id} couldn't generated."
+                self.output_message = f"No report was found for sample {self.sample_id}."
                 self.result_value = False
-                self.execution_state = ExecutionState.FAILED
-                self.logger.info(f"{GET_SAMPLE_REPORT_SCRIPT_NAME} action failed.")
+                self.execution_state = ExecutionState.COMPLETED
+                self.logger.info(f"{GET_SAMPLE_REPORT_SCRIPT_NAME} found no data.")
                 return
             self._publish_report(sample_report)
         except Exception as err:
-            self.output_message = f"Report for {self.sample_id} couldn't generated. Error: {err}"
+            self.output_message = f"Failed to retrieve the report of sample {self.sample_id}. Error: {err}"
             self.result_value = False
             self.execution_state = ExecutionState.FAILED
             self.logger.exception(err)

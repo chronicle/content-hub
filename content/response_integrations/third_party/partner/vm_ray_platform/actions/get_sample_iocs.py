@@ -395,16 +395,16 @@ class GetSampleIocs(Action):
             sample_iocs = self.api_client.get_sample_iocs(self.sample_id)
 
             if sample_iocs is None:
-                self.output_message = f"No IOC for {self.sample_id} was found in VMRay database."
+                self.output_message = f"No IOCs were found for sample {self.sample_id}."
                 self.result_value = False
-                self.execution_state = ExecutionState.FAILED
-                self.logger.info(f"{GET_SAMPLE_IOC_SCRIPT_NAME} action failed.")
+                self.execution_state = ExecutionState.COMPLETED
+                self.logger.info(f"{GET_SAMPLE_IOC_SCRIPT_NAME} found no data.")
                 return
 
             self._report_iocs(self.api_client.parse_sample_iocs(sample_iocs))
         except Exception as err:
             self.execution_state = ExecutionState.FAILED
-            self.output_message = f"No IOC for {self.sample_id} was found in VMRay database. Error: {err}"
+            self.output_message = f"Failed to retrieve the IOCs of sample {self.sample_id}. Error: {err}"
             self.result_value = False
             self.logger.exception(err)
 

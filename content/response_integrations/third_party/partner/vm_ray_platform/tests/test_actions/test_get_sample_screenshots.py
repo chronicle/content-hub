@@ -385,19 +385,36 @@ class TestGetSampleScreenshotsBySubmission:
         assert action_output.results.output_message == "No screenshots could be found for any of the 0 analysis(es)."
 
     @set_metadata(integration_config_file_path=CONFIG_PATH, parameters={"Submission ID": "9"})
-    def test_failure_when_submission_analyses_lookup_fails(
+    def test_failure_when_submission_analyses_are_not_found(
         self,
         action_output: MockActionOutput,
         vmray: VMRay,
     ) -> None:
-        """A failing analyses lookup is treated like an empty list."""
+        """A 404 on the analyses lookup (VMRay has none) is treated like an empty list."""
         vmray.add_ok("GET", "/rest/system_info", {})
-        vmray.add_error("GET", SUBMISSION_ANALYSES_PATH, status_code=500)
+        vmray.add_error("GET", SUBMISSION_ANALYSES_PATH, status_code=404)
 
         get_sample_screenshots.main()
 
         assert action_output.results.execution_state == ExecutionState.FAILED
         assert action_output.results.output_message == "No screenshots could be found for any of the 0 analysis(es)."
+
+    @set_metadata(integration_config_file_path=CONFIG_PATH, parameters={"Submission ID": "9"})
+    def test_failure_when_submission_analyses_lookup_returns_a_server_error(
+        self,
+        action_output: MockActionOutput,
+        vmray: VMRay,
+    ) -> None:
+        """A server error on the analyses lookup fails with VMRay's reason, not 'no screenshots'."""
+        vmray.add_ok("GET", "/rest/system_info", {})
+        vmray.add_error("GET", SUBMISSION_ANALYSES_PATH, status_code=500, message="vmray says boom")
+
+        get_sample_screenshots.main()
+
+        assert action_output.results.execution_state == ExecutionState.FAILED
+        assert action_output.results.result_value is False
+        assert "vmray says boom" in action_output.results.output_message
+        assert "No screenshots could be found" not in action_output.results.output_message
 
     @set_metadata(
         integration_config_file_path=CONFIG_PATH,

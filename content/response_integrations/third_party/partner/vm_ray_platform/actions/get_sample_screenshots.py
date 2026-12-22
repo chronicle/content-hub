@@ -209,7 +209,7 @@ class GetSampleScreenshots(Action):
             The analysis and sample IDs to process.
         """
         if submission_id is not None:
-            analyses = self.api_client.get_submission_analyses(submission_id) or []
+            analyses = self.api_client.get_submission_analyses(submission_id, strict=True) or []
             return [
                 {"analysis_id": analysis["analysis_id"], "sample_id": analysis.get("analysis_sample_id")}
                 for analysis in analyses

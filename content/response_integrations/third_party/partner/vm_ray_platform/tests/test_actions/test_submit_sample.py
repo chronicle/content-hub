@@ -17,6 +17,7 @@ from __future__ import annotations
 import importlib
 import io
 import json
+import pathlib
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -29,7 +30,6 @@ from ..common import CONFIG_PATH
 from .support import record_siemplify_calls, reset_vmray_config
 
 if TYPE_CHECKING:
-    import pathlib
     import types
 
     from integration_testing.platform.script_output import MockActionOutput
@@ -184,7 +184,7 @@ class TestSubmitSampleFilePath:
         assert state["submissions"][0]["source"] == SAMPLE_NAME
         assert state["submissions"][0]["submission_id"] == SUBMISSION_ID
         assert calls.create_case_insight.calls == []
-        assert not sample_file.exists()
+        assert sample_file.exists()
 
     @set_metadata(
         integration_config_file_path=CONFIG_PATH,
@@ -412,6 +412,64 @@ class TestSubmitSampleFilePath:
         assert "Invalid API key" in action_output.results.output_message
 
 
+class TestSubmitSampleKeepsAnalystFile:
+    """A File Path belongs to the analyst: the action must never delete it or its folder."""
+
+    @set_metadata(
+        integration_config_file_path=CONFIG_PATH,
+        parameters={"File Path": f"samples/{SAMPLE_NAME}"},
+    )
+    def test_file_and_folder_survive_a_successful_submission(
+        self,
+        script_session: VMRaySession,
+        action_output: MockActionOutput,
+        vmray: VMRay,
+        tmp_path: pathlib.Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The file is uploaded and both the file and its (otherwise empty) folder are still there."""
+        sample_dir = tmp_path / "samples"
+        sample_dir.mkdir()
+        sample = sample_dir / SAMPLE_NAME
+        sample.write_bytes(FILE_CONTENT)
+        monkeypatch.chdir(tmp_path)
+        _register_submit(vmray)
+        vmray.add_ok("GET", f"/rest/submission/{SUBMISSION_ID}", SUBMISSION_RUNNING)
+
+        submit_sample.main(True)
+
+        assert len(_posts(script_session)) == 1
+        assert action_output.results.execution_state == ExecutionState.IN_PROGRESS
+        assert sample.read_bytes() == FILE_CONTENT
+        assert sample_dir.is_dir()
+
+    @set_metadata(
+        integration_config_file_path=CONFIG_PATH,
+        parameters={"File Path": f"samples/{SAMPLE_NAME}"},
+    )
+    def test_file_and_folder_survive_a_failed_submission(
+        self,
+        action_output: MockActionOutput,
+        vmray: VMRay,
+        tmp_path: pathlib.Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A rejected upload fails the action but still leaves the analyst's file and folder alone."""
+        sample_dir = tmp_path / "samples"
+        sample_dir.mkdir()
+        sample = sample_dir / SAMPLE_NAME
+        sample.write_bytes(FILE_CONTENT)
+        monkeypatch.chdir(tmp_path)
+        vmray.add_ok("GET", "/rest/system_info", {})
+        vmray.add_error("POST", "/rest/sample/submit", status_code=500, message="boom")
+
+        submit_sample.main(True)
+
+        assert action_output.results.execution_state == ExecutionState.FAILED
+        assert sample.read_bytes() == FILE_CONTENT
+        assert sample_dir.is_dir()
+
+
 class TestSubmitSampleCaseAttachments:
     """First run without File Path: files come from the case attachments."""
 
@@ -434,6 +492,33 @@ class TestSubmitSampleCaseAttachments:
         assert action_output.results.execution_state == ExecutionState.IN_PROGRESS
         sources = [item["source"] for item in json.loads(action_output.results.result_value)["submissions"]]
         assert sources == ["report.docx", "payload.exe"]
+
+    @set_metadata(integration_config_file_path=CONFIG_PATH)
+    def test_downloaded_temp_files_and_directory_are_removed(
+        self,
+        vmray: VMRay,
+        case_attachments: list[int],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Files the action downloads are temporary: both the files and their directory are gone afterwards."""
+        temp_dirs: list[pathlib.Path] = []
+        real_mkdtemp = submit_sample.tempfile.mkdtemp
+
+        def recording_mkdtemp(*args: Any, **kwargs: Any) -> str:
+            """Create the real temp directory and remember where it is."""
+            path = real_mkdtemp(*args, **kwargs)
+            temp_dirs.append(pathlib.Path(path))
+            return path
+
+        monkeypatch.setattr(submit_sample.tempfile, "mkdtemp", recording_mkdtemp)
+        _register_submit(vmray)
+        vmray.add_ok("GET", f"/rest/submission/{SUBMISSION_ID}", SUBMISSION_RUNNING)
+
+        submit_sample.main(True)
+
+        assert case_attachments == [1, 2]
+        assert len(temp_dirs) == 1
+        assert not temp_dirs[0].exists()
 
     @set_metadata(
         integration_config_file_path=CONFIG_PATH,

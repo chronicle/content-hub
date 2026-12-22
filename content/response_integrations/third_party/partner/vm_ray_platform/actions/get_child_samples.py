@@ -195,12 +195,27 @@ class GetChildSamples(Action):
             self.logger.error(message)
             self.output_message += " WARNING: %s" % message
 
+    @staticmethod
+    def _result_payload(child_samples: list[SingleJson]) -> SingleJson:
+        """Build the JSON result: the children plus the ``child_count`` / ``child_samples_json`` fields the
+        enrichment playbooks read.
+
+        The playbook placeholder engine substitutes an empty list as nothing, which leaves the template's JSON
+        object invalid, so with no children ``child_samples_json`` is an empty object (the templates read it as
+        ``children or []``).
+        """
+        return {
+            "child_samples": child_samples,
+            "child_samples_json": child_samples or {},
+            "child_count": len(child_samples),
+        }
+
     def _report_children(self, child_samples: list[SingleJson]) -> None:
         """Report the retrieved children as the action result."""
         self.execution_state = ExecutionState.COMPLETED
         self.output_message = "Child samples retrieved successfully for %s" % self.sample_id
         self.result_value = True
-        self.soar_action.result.add_result_json(json.dumps({"child_samples": child_samples}))
+        self.soar_action.result.add_result_json(json.dumps(self._result_payload(child_samples)))
         if self.create_insight:
             self._create_insight(child_samples)
         self.logger.info("%s action finished successfully." % GET_CHILD_SAMPLES_SCRIPT_NAME)
@@ -220,6 +235,8 @@ class GetChildSamples(Action):
             elif child_samples:
                 self._report_children(child_samples)
             else:
+                # still publish the (empty) fields so the playbook templates that read them can render
+                self.soar_action.result.add_result_json(json.dumps(self._result_payload([])))
                 self._fail("No child sample for %s was found in VMRay database." % self.sample_id)
                 self.logger.info("%s action failed." % GET_CHILD_SAMPLES_SCRIPT_NAME)
         except Exception as err:

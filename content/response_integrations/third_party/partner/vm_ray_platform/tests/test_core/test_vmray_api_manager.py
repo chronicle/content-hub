@@ -19,6 +19,9 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
+import pytest
+from vmray.rest_api import VMRayRESTAPIError
+
 from ...core.vmray_api_manager import ChildLimits, VMRay
 
 if TYPE_CHECKING:
@@ -123,15 +126,43 @@ def test_lookup_failure_returns_none() -> None:
     assert manager.get_child_samples(99) is None
 
 
-def test_mitre_lookup_failure_logs_the_actual_error() -> None:
-    """A failed MITRE lookup returns None and logs the sample id and the real exception text."""
-    manager, log = _manager({})
-    errors: list[str] = []
-    log.error = errors.append  # type: ignore[method-assign]
-    manager.api = SimpleNamespace(call=lambda *_: (_ for _ in ()).throw(RuntimeError("boom 123")))
+def _failing_manager(error: Exception) -> VMRay:
+    """Build a VMRay manager whose every API call raises the given error."""
+    manager, _log = _manager({})
 
-    assert manager.get_sample_mitre_techniques(77) is None
-    assert len(errors) == 1
-    assert "77" in errors[0]
-    assert "boom 123" in errors[0]
-    assert "{err}" not in errors[0]
+    def call(*_args: object, **_kwargs: object) -> None:
+        """Raise the configured error."""
+        raise error
+
+    manager.api = SimpleNamespace(call=call)
+    return manager
+
+
+LOOKUPS = ("get_sample_vtis", "get_sample_mitre_techniques", "get_sample_report")
+
+
+@pytest.mark.parametrize("lookup", LOOKUPS)
+def test_lookup_returns_none_only_when_vmray_answers_not_found(lookup: str) -> None:
+    """An HTTP 404 means VMRay has nothing for the sample: the lookup returns None."""
+    manager = _failing_manager(VMRayRESTAPIError("Not found", status_code=404))
+
+    assert getattr(manager, lookup)(77) is None
+
+
+@pytest.mark.parametrize("status_code", [400, 401, 403, 429, 500, 503])
+@pytest.mark.parametrize("lookup", LOOKUPS)
+def test_lookup_raises_on_any_other_http_error(lookup: str, status_code: int) -> None:
+    """Auth, rate-limit and server errors must not look like 'not found': they propagate with VMRay's message."""
+    manager = _failing_manager(VMRayRESTAPIError("boom 123", status_code=status_code))
+
+    with pytest.raises(VMRayRESTAPIError, match="boom 123"):
+        getattr(manager, lookup)(77)
+
+
+@pytest.mark.parametrize("lookup", LOOKUPS)
+def test_lookup_raises_on_network_errors(lookup: str) -> None:
+    """A timeout or connection failure propagates instead of being reported as 'not found'."""
+    manager = _failing_manager(TimeoutError("timed out"))
+
+    with pytest.raises(TimeoutError, match="timed out"):
+        getattr(manager, lookup)(77)

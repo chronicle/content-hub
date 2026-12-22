@@ -283,14 +283,14 @@ class TestGetSampleIocs:
         integration_config_file_path=CONFIG_PATH,
         parameters={"Sample ID": SAMPLE_ID, "Create IOC Attachment": "false"},
     )
-    def test_success_when_one_verdict_request_fails_uses_remaining_verdict(
+    def test_success_when_one_verdict_has_no_iocs_uses_remaining_verdict(
         self,
         action_output: MockActionOutput,
         vmray: VMRay,
     ) -> None:
-        """A failing verdict endpoint is skipped; the other verdict's IOCs are still returned."""
+        """A verdict VMRay has nothing for (404) is skipped; the other verdict's IOCs are still returned."""
         vmray.add_ok("GET", "/rest/system_info", {})
-        vmray.add_error("GET", MALICIOUS_PATH, status_code=500)
+        vmray.add_error("GET", MALICIOUS_PATH, status_code=404)
         vmray.add_ok("GET", SUSPICIOUS_PATH, MALICIOUS_IOCS)
 
         get_sample_iocs.main()
@@ -298,22 +298,44 @@ class TestGetSampleIocs:
         assert action_output.results.execution_state == ExecutionState.COMPLETED
         assert list(_json_result(action_output)["sample_iocs"]) == ["suspicious"]
 
+    @set_metadata(
+        integration_config_file_path=CONFIG_PATH,
+        parameters={"Sample ID": SAMPLE_ID, "Create IOC Attachment": "false"},
+    )
+    def test_failure_instead_of_partial_iocs_when_one_verdict_request_errors(
+        self,
+        action_output: MockActionOutput,
+        vmray: VMRay,
+    ) -> None:
+        """A server error on one verdict must fail the action, not return silently incomplete IOCs."""
+        vmray.add_ok("GET", "/rest/system_info", {})
+        vmray.add_error("GET", MALICIOUS_PATH, status_code=500, message="vmray says boom")
+        vmray.add_ok("GET", SUSPICIOUS_PATH, MALICIOUS_IOCS)
+
+        get_sample_iocs.main()
+
+        assert action_output.results.execution_state == ExecutionState.FAILED
+        assert action_output.results.result_value is False
+        assert action_output.results.output_message == (
+            f"Failed to retrieve the IOCs of sample {SAMPLE_ID}. Error: vmray says boom"
+        )
+
     @set_metadata(integration_config_file_path=CONFIG_PATH, parameters={"Sample ID": SAMPLE_ID})
     def test_failure_when_every_verdict_request_fails(
         self,
         action_output: MockActionOutput,
         vmray: VMRay,
     ) -> None:
-        """When no verdict endpoint answers, the action reports that no IOC was found."""
+        """When VMRay has no IOCs for any verdict (404), the action completes with a 'nothing found' result."""
         vmray.add_ok("GET", "/rest/system_info", {})
         vmray.add_error("GET", MALICIOUS_PATH, status_code=404)
         vmray.add_error("GET", SUSPICIOUS_PATH, status_code=404)
 
         get_sample_iocs.main()
 
-        assert action_output.results.execution_state == ExecutionState.FAILED
+        assert action_output.results.execution_state == ExecutionState.COMPLETED
         assert action_output.results.result_value is False
-        assert action_output.results.output_message == f"No IOC for {SAMPLE_ID} was found in VMRay database."
+        assert action_output.results.output_message == f"No IOCs were found for sample {SAMPLE_ID}."
 
     @set_metadata(integration_config_file_path=CONFIG_PATH, parameters={"Sample ID": SAMPLE_ID})
     def test_failure_when_server_rejects_credentials(
@@ -329,7 +351,7 @@ class TestGetSampleIocs:
         assert action_output.results.execution_state == ExecutionState.FAILED
         assert action_output.results.result_value is False
         assert action_output.results.output_message == (
-            f"No IOC for {SAMPLE_ID} was found in VMRay database. Error: Invalid API key"
+            f"Failed to retrieve the IOCs of sample {SAMPLE_ID}. Error: Invalid API key"
         )
 
     @set_metadata(integration_config_file_path=CONFIG_PATH, parameters={"Sample ID": SAMPLE_ID})
@@ -348,5 +370,5 @@ class TestGetSampleIocs:
         assert action_output.results.execution_state == ExecutionState.FAILED
         assert action_output.results.result_value is False
         assert action_output.results.output_message.startswith(
-            f"No IOC for {SAMPLE_ID} was found in VMRay database. Error:"
+            f"Failed to retrieve the IOCs of sample {SAMPLE_ID}. Error:"
         )

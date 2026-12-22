@@ -234,10 +234,10 @@ class TestGetAnalysisArchiveBySampleId:
         action_output: MockActionOutput,
         vmray: VMRay,
     ) -> None:
-        """A failing analyses lookup reports that no analyses were found for the submission."""
+        """A 404 on the analyses lookup reports that no analyses were found for the submission."""
         vmray.add_ok("GET", "/rest/system_info", {})
         vmray.add_ok("GET", SUBMISSIONS_PATH, SUBMISSIONS)
-        vmray.add_error("GET", ANALYSES_PATH, status_code=500)
+        vmray.add_error("GET", ANALYSES_PATH, status_code=404)
 
         get_analysis_archive.main()
 
@@ -246,17 +246,47 @@ class TestGetAnalysisArchiveBySampleId:
         assert action_output.results.output_message == f"No analyses was found for submission {SUBMISSION_ID}"
 
     @set_metadata(integration_config_file_path=CONFIG_PATH, parameters={"Sample ID": SAMPLE_ID})
+    @pytest.mark.parametrize(
+        "failing_path",
+        [
+            pytest.param(SUBMISSIONS_PATH, id="submissions"),
+            pytest.param(ANALYSES_PATH, id="analyses"),
+            pytest.param(ARCHIVE_PATH, id="archive"),
+        ],
+    )
+    def test_failure_names_the_real_reason_when_a_lookup_returns_a_server_error(
+        self,
+        action_output: MockActionOutput,
+        vmray: VMRay,
+        failing_path: str,
+    ) -> None:
+        """A 500 on any lookup is reported with VMRay's reason, never as 'not found'."""
+        vmray.add_ok("GET", "/rest/system_info", {})
+        vmray.add_error("GET", failing_path, status_code=500, message="vmray says boom")
+        for path, body in ((SUBMISSIONS_PATH, SUBMISSIONS), (ANALYSES_PATH, ANALYSES)):
+            if path != failing_path:
+                vmray.add_ok("GET", path, body)
+
+        get_analysis_archive.main()
+
+        assert action_output.results.execution_state == ExecutionState.FAILED
+        assert action_output.results.result_value is False
+        assert action_output.results.output_message == (
+            f"Error occurred when retrieving analysis archive for sample {SAMPLE_ID}. Error: vmray says boom"
+        )
+
+    @set_metadata(integration_config_file_path=CONFIG_PATH, parameters={"Sample ID": SAMPLE_ID})
     def test_failure_when_archive_download_fails(
         self,
         action_output: MockActionOutput,
         vmray: VMRay,
         siemplify_calls: types.SimpleNamespace,
     ) -> None:
-        """A failing archive download on the Sample ID path fails the action."""
+        """A missing archive (404) on the Sample ID path fails the action."""
         vmray.add_ok("GET", "/rest/system_info", {})
         vmray.add_ok("GET", SUBMISSIONS_PATH, SUBMISSIONS)
         vmray.add_ok("GET", ANALYSES_PATH, ANALYSES)
-        vmray.add_error("GET", ARCHIVE_PATH, status_code=500)
+        vmray.add_error("GET", ARCHIVE_PATH, status_code=404)
 
         get_analysis_archive.main()
 

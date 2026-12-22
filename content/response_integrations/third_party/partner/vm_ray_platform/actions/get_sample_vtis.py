@@ -145,14 +145,14 @@ class GetSampleVtis(Action):
             self.api_client.healthcheck()
             sample_vtis = self.api_client.get_sample_vtis(self.sample_id)
             if sample_vtis is None:
-                self.output_message = f"No VTI for {self.sample_id} was found in VMRay database."
+                self.output_message = f"No VTIs were found for sample {self.sample_id}."
                 self.result_value = False
-                self.execution_state = ExecutionState.FAILED
-                self.logger.info(f"{GET_SAMPLE_VTI_SCRIPT_NAME} action failed.")
+                self.execution_state = ExecutionState.COMPLETED
+                self.logger.info(f"{GET_SAMPLE_VTI_SCRIPT_NAME} found no data.")
                 return
             self._publish_vtis(sample_vtis)
         except Exception as err:
-            self.output_message = f"No VTI for {self.sample_id} was found in VMRay database. Error: {err}"
+            self.output_message = f"Failed to retrieve the VTIs of sample {self.sample_id}. Error: {err}"
             self.result_value = False
             self.execution_state = ExecutionState.FAILED
             self.logger.exception(err)

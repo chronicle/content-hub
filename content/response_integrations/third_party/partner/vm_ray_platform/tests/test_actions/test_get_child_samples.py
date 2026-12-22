@@ -126,7 +126,12 @@ class TestGetChildSamples:
         assert action_output.results.execution_state == ExecutionState.COMPLETED
         assert action_output.results.result_value is True
         assert action_output.results.output_message == f"Child samples retrieved successfully for {SAMPLE_ID}"
-        assert _json_result(action_output) == {"child_samples": [_child(101), _child(102, verdict="clean")]}
+        children = [_child(101), _child(102, verdict="clean")]
+        assert _json_result(action_output) == {
+            "child_samples": children,
+            "child_samples_json": children,
+            "child_count": 2,
+        }
         assert len(siemplify_calls.create_case_insight.calls) == 1
 
     @set_metadata(integration_config_file_path=CONFIG_PATH, parameters={"Sample ID": SAMPLE_ID})
@@ -293,7 +298,7 @@ class TestGetChildSamples:
         vmray: VMRay,
         siemplify_calls: types.SimpleNamespace,
     ) -> None:
-        """A sample without child relations fails the action and writes no result or insight."""
+        """A sample without children fails the action, writes no insight and still publishes empty playbook fields."""
         _register_parent_with_children(vmray, [])
 
         get_child_samples.main()
@@ -301,6 +306,7 @@ class TestGetChildSamples:
         assert action_output.results.execution_state == ExecutionState.FAILED
         assert action_output.results.result_value is False
         assert action_output.results.output_message == NOT_FOUND_MESSAGE
+        assert _json_result(action_output) == {"child_samples": [], "child_samples_json": {}, "child_count": 0}
         assert siemplify_calls.create_case_insight.calls == []
 
     @set_metadata(integration_config_file_path=CONFIG_PATH, parameters={"Sample ID": SAMPLE_ID})

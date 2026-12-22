@@ -252,15 +252,35 @@ class TestGetSampleVtis:
         action_output: MockActionOutput,
         vmray: VMRay,
     ) -> None:
-        """An HTTP error on the VTI endpoint is swallowed by the manager and reported as 'not found'."""
+        """A 404 on the VTI endpoint is a normal 'nothing found' outcome, not a failure."""
         vmray.add_ok("GET", "/rest/system_info", {})
         vmray.add_error("GET", VTIS_PATH, status_code=404, message="Not found")
 
         get_sample_vtis.main()
 
+        assert action_output.results.execution_state == ExecutionState.COMPLETED
+        assert action_output.results.result_value is False
+        assert action_output.results.output_message == f"No VTIs were found for sample {SAMPLE_ID}."
+
+    @set_metadata(integration_config_file_path=CONFIG_PATH, parameters={"Sample ID": SAMPLE_ID})
+    @pytest.mark.parametrize("status_code", [401, 500])
+    def test_failure_when_vtis_endpoint_returns_a_real_error(
+        self,
+        action_output: MockActionOutput,
+        vmray: VMRay,
+        status_code: int,
+    ) -> None:
+        """An auth or server error is FAILED and carries VMRay's reason, not 'no VTIs found'."""
+        vmray.add_ok("GET", "/rest/system_info", {})
+        vmray.add_error("GET", VTIS_PATH, status_code=status_code, message="vmray says boom")
+
+        get_sample_vtis.main()
+
         assert action_output.results.execution_state == ExecutionState.FAILED
         assert action_output.results.result_value is False
-        assert action_output.results.output_message == f"No VTI for {SAMPLE_ID} was found in VMRay database."
+        assert action_output.results.output_message == (
+            f"Failed to retrieve the VTIs of sample {SAMPLE_ID}. Error: vmray says boom"
+        )
 
     @set_metadata(integration_config_file_path=CONFIG_PATH, parameters={"Sample ID": SAMPLE_ID})
     def test_failure_when_server_rejects_credentials(
@@ -276,7 +296,7 @@ class TestGetSampleVtis:
         assert action_output.results.execution_state == ExecutionState.FAILED
         assert action_output.results.result_value is False
         assert action_output.results.output_message == (
-            f"No VTI for {SAMPLE_ID} was found in VMRay database. Error: Invalid API key"
+            f"Failed to retrieve the VTIs of sample {SAMPLE_ID}. Error: Invalid API key"
         )
 
     @set_metadata(integration_config_file_path=CONFIG_PATH, parameters={"Sample ID": SAMPLE_ID})

@@ -91,7 +91,7 @@ class TestGetSampleMitreAttackTechniques:
         assert action_output.results.execution_state == ExecutionState.COMPLETED
         assert action_output.results.result_value is True
         assert action_output.results.output_message == "Sample Mitre ATT&CK techniques retrieved successfully for 5"
-        techniques = action_output.results.json_output.json_result["sample_technqiues"]
+        techniques = action_output.results.json_output.json_result["sample_techniques"]
         assert techniques[0]["technique_id"] == "T1547.001"
         assert techniques[0]["vtis"] == {
             "Persistence": [
@@ -185,7 +185,7 @@ class TestGetSampleMitreAttackTechniques:
 
         assert action_output.results.execution_state == ExecutionState.COMPLETED
         assert action_output.results.result_value is True
-        assert action_output.results.json_output.json_result == {"sample_technqiues": []}
+        assert action_output.results.json_output.json_result == {"sample_techniques": []}
 
     @set_metadata(
         integration_config_file_path=CONFIG_PATH,
@@ -196,15 +196,38 @@ class TestGetSampleMitreAttackTechniques:
         action_output: MockActionOutput,
         vmray: VMRay,
     ) -> None:
-        """A 404 from VMRay fails the action with the not-found message."""
+        """A 404 from VMRay is a normal 'nothing found' outcome, not a failure."""
         vmray.add_ok("GET", "/rest/system_info", {})
         vmray.add_error("GET", MITRE_PATH, status_code=404, message="Sample not found")
 
         get_sample_mitre_techniques.main()
 
+        assert action_output.results.execution_state == ExecutionState.COMPLETED
+        assert action_output.results.result_value is False
+        assert action_output.results.output_message == "No MITRE ATT&CK techniques were found for sample 5."
+
+    @set_metadata(
+        integration_config_file_path=CONFIG_PATH,
+        parameters={"Sample ID": "5", "Create Insight": "false"},
+    )
+    @pytest.mark.parametrize("status_code", [401, 500])
+    def test_get_techniques_failure_when_vmray_returns_a_real_error(
+        self,
+        action_output: MockActionOutput,
+        vmray: VMRay,
+        status_code: int,
+    ) -> None:
+        """An auth or server error is FAILED and carries VMRay's reason, not 'no techniques found'."""
+        vmray.add_ok("GET", "/rest/system_info", {})
+        vmray.add_error("GET", MITRE_PATH, status_code=status_code, message="vmray says boom")
+
+        get_sample_mitre_techniques.main()
+
         assert action_output.results.execution_state == ExecutionState.FAILED
         assert action_output.results.result_value is False
-        assert action_output.results.output_message == "No attack techniques for 5 was found in VMRay database."
+        assert action_output.results.output_message == (
+            "Failed to retrieve the MITRE ATT&CK techniques of sample 5. Error: vmray says boom"
+        )
 
     @set_metadata(
         integration_config_file_path=CONFIG_PATH,
@@ -224,7 +247,7 @@ class TestGetSampleMitreAttackTechniques:
         assert action_output.results.execution_state == ExecutionState.FAILED
         assert action_output.results.result_value is False
         assert action_output.results.output_message.startswith(
-            "No attack techniques for 5 was found in VMRay database. Error:"
+            "Failed to retrieve the MITRE ATT&CK techniques of sample 5. Error:"
         )
 
     @set_metadata(
