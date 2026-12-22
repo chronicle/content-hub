@@ -36,6 +36,7 @@ from mp.dev_env.sub_commands.playbook.categories import (
     strip_import_prefix,
 )
 from mp.dev_env.sub_commands.playbook.workflow_ops import (
+    NESTED_WORKFLOW_PARAM,
     BlockLinkContext,
     merge_workflow_full_info,
     rekey_built_workflow_definition,
@@ -287,7 +288,11 @@ def upload_and_finalize_archive(
         and _matches_expected_archive_names(c, expected_names)
     ]
 
-    staging_pbs_to_delete: list[str] = []
+    new_block_cards: list[SingleJson] = [c for c in new_cards if is_block_card(c)]
+    new_pb_cards: list[SingleJson] = [c for c in new_cards if not is_block_card(c)]
+    staging_pbs_to_delete: list[str] = (
+        _collect_matching_staging_playbook_ids(before_cards, new_pb_cards, expected_names) if options.replace else []
+    )
     staging_blocks_to_delete: list[str] = []
     try:
         block_remap: dict[str, str] = {}
@@ -296,7 +301,7 @@ def upload_and_finalize_archive(
             block_remap = replace_existing_blocks_in_place(
                 backend_api,
                 before_cards=before_cards,
-                new_block_cards=[c for c in new_cards if is_block_card(c)],
+                new_block_cards=new_block_cards,
                 staging_to_delete=staging_blocks_to_delete,
                 expected_names=expected_names,
             )
@@ -305,10 +310,17 @@ def upload_and_finalize_archive(
                 active_before_cards = [
                     c for c in backend_api.list_playbooks() if str(c.get("identifier") or "") not in staging_ids
                 ]
+                _refresh_block_remap_from_active_cards(
+                    block_remap,
+                    new_block_cards,
+                    active_before_cards,
+                    before_ids=before_ids,
+                    expected_names=expected_names,
+                )
 
         fin_ctx = FinalizePushContext(
             before_cards=active_before_cards,
-            new_pb_cards=[c for c in new_cards if not is_block_card(c)],
+            new_pb_cards=new_pb_cards,
             options=options,
             target_category=target_category,
             block_remap=block_remap,
@@ -358,34 +370,46 @@ def replace_existing_blocks_in_place(
         dict[str, str]: Mapping from temporary imported block UUID to active preserved block UUID.
 
     """
-    existing_blocks: dict[str, SingleJson] = {
-        str(c["name"]).strip().casefold(): c
+    existing_blocks: dict[str, str] = {
+        str(c["name"]).strip().casefold(): str(c["identifier"])
         for c in before_cards
         if is_block_card(c) and c.get("name") and c.get("identifier")
     }
     matched_pairs: list[tuple[str, str, str]] = []
     remap: dict[str, str] = {}
+    start_len: int = len(staging_to_delete)
     for nb in new_block_cards:
         nb_id: str = str(nb["identifier"])
         canon_name: str = resolve_imported_canonical_name(str(nb["name"]), expected_names)
-        existing: SingleJson | None = existing_blocks.get(canon_name.casefold())
-        if existing is None:
+        existing_id: str | None = existing_blocks.get(canon_name.casefold())
+        if existing_id is None:
             continue
-        existing_id: str = str(existing["identifier"])
         remap[nb_id] = existing_id
         matched_pairs.append((nb_id, existing_id, canon_name))
+        if nb_id not in staging_to_delete:
+            staging_to_delete.append(nb_id)
 
-    for nb_id, existing_id, canon_name in matched_pairs:
-        old_full: SingleJson = backend_api.get_playbook_full_info(existing_id)
-        new_full: SingleJson = backend_api.get_playbook_full_info(nb_id)
+    ordered_pairs, new_fulls = _prepare_ordered_block_replacements(backend_api, matched_pairs)
+    if len(ordered_pairs) > 1:
+        added_ids: set[str] = set(staging_to_delete[start_len:])
+        staging_to_delete[start_len:] = [nb_id for nb_id, _, _ in reversed(ordered_pairs) if nb_id in added_ids]
+
+    before_ids: set[str] = {str(c["identifier"]) for c in before_cards if c.get("identifier")}
+    staging_ids: set[str] = {str(c["identifier"]) for c in new_block_cards if c.get("identifier")}
+    for idx, (nb_id, existing_id, canon_name) in enumerate(ordered_pairs):
+        target_id: str = existing_blocks.get(canon_name.casefold(), existing_id)
+        old_full: SingleJson = backend_api.get_playbook_full_info(target_id)
+        new_full: SingleJson = new_fulls[nb_id] if nb_id in new_fulls else backend_api.get_playbook_full_info(nb_id)
         if remap:
             remap_full_info_block_steps(new_full.get("steps") or [], remap)
         merged: SingleJson = merge_workflow_full_info(old_full, new_full)
         saved: SingleJson = backend_api.save_playbook_definition(merged)
-        saved_id: str = str(saved.get("identifier") or existing_id) if isinstance(saved, dict) else existing_id
+        saved_id: str = str(saved.get("identifier") or target_id) if isinstance(saved, dict) else target_id
         remap[nb_id] = saved_id
-        staging_to_delete.append(nb_id)
+        existing_blocks[canon_name.casefold()] = saved_id
         logger.info("Replaced existing block '%s' (%s) in place.", canon_name, saved_id)
+        if saved_id != target_id and idx + 1 < len(ordered_pairs):
+            _refresh_active_block_ids(backend_api, existing_blocks, before_ids=before_ids, staging_ids=staging_ids)
 
     return remap
 
@@ -432,12 +456,129 @@ def _collect_blocks_in_folder(folder: Path, out_map: dict[str, str]) -> None:
             out_map[meta.identifier] = meta.name
 
 
+def _collect_matching_staging_playbook_ids(
+    before_cards: list[SingleJson],
+    new_pb_cards: list[SingleJson],
+    expected_names: set[str] | None,
+) -> list[str]:
+    existing_pb_names: set[str] = {
+        str(c["name"]).strip().casefold()
+        for c in before_cards
+        if not is_block_card(c) and c.get("name") and c.get("identifier")
+    }
+    staging_ids: list[str] = []
+    for npb in new_pb_cards:
+        npb_id: str = str(npb["identifier"])
+        canon_name: str = resolve_imported_canonical_name(str(npb["name"]), expected_names)
+        if canon_name.casefold() in existing_pb_names and npb_id not in staging_ids:
+            staging_ids.append(npb_id)
+    return staging_ids
+
+
+def _prepare_ordered_block_replacements(
+    backend_api: DevEnvClient,
+    matched_pairs: list[tuple[str, str, str]],
+) -> tuple[list[tuple[str, str, str]], dict[str, SingleJson]]:
+    if len(matched_pairs) <= 1:
+        return matched_pairs, {}
+    new_fulls: dict[str, SingleJson] = {
+        nb_id: backend_api.get_playbook_full_info(nb_id) for nb_id, _, _ in matched_pairs
+    }
+    return _order_matched_blocks_children_first(matched_pairs, new_fulls), new_fulls
+
+
+def _order_matched_blocks_children_first(
+    matched_pairs: list[tuple[str, str, str]],
+    new_fulls: dict[str, SingleJson],
+) -> list[tuple[str, str, str]]:
+    pair_by_id: dict[str, tuple[str, str, str]] = {pair[0]: pair for pair in matched_pairs}
+    deps_by_id: dict[str, list[str]] = {}
+    for nb_id, _, _ in matched_pairs:
+        referenced: set[str] = _extract_full_info_nested_block_ids(new_fulls[nb_id].get("steps") or [])
+        deps_by_id[nb_id] = [dep_id for dep_id, _, _ in matched_pairs if dep_id != nb_id and dep_id in referenced]
+
+    ordered: list[tuple[str, str, str]] = []
+    visited: set[str] = set()
+    visiting: set[str] = set()
+
+    def _visit(block_id: str) -> None:
+        if block_id in visited or block_id in visiting:
+            return
+        visiting.add(block_id)
+        for dep_id in deps_by_id[block_id]:
+            _visit(dep_id)
+        visiting.remove(block_id)
+        visited.add(block_id)
+        ordered.append(pair_by_id[block_id])
+
+    for nb_id, _, _ in matched_pairs:
+        _visit(nb_id)
+    return ordered
+
+
+def _extract_full_info_nested_block_ids(steps: list[Any]) -> set[str]:
+    referenced: set[str] = set()
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        for param in step.get("parameters") or []:
+            if isinstance(param, dict) and param.get("name") == NESTED_WORKFLOW_PARAM:
+                val: str = str(param.get("value") or param.get("defaultValue") or "")
+                if val:
+                    referenced.add(val)
+        parallel: list[Any] = step.get("parallelActions") or []
+        if parallel:
+            referenced.update(_extract_full_info_nested_block_ids(parallel))
+    return referenced
+
+
+def _refresh_active_block_ids(
+    backend_api: DevEnvClient,
+    existing_blocks: dict[str, str],
+    *,
+    before_ids: set[str],
+    staging_ids: set[str],
+) -> None:
+    for card in backend_api.list_playbooks():
+        card_id: str = str(card.get("identifier") or "")
+        if not card_id or card_id in staging_ids or card_id in before_ids or not is_block_card(card):
+            continue
+        name_cf: str = str(card.get("name") or "").strip().casefold()
+        if name_cf:
+            existing_blocks[name_cf] = card_id
+
+
+def _refresh_block_remap_from_active_cards(
+    block_remap: dict[str, str],
+    new_block_cards: list[SingleJson],
+    active_cards: list[SingleJson],
+    *,
+    before_ids: set[str],
+    expected_names: set[str] | None,
+) -> None:
+    active_blocks_by_name: dict[str, str] = {
+        str(c["name"]).strip().casefold(): str(c["identifier"])
+        for c in active_cards
+        if is_block_card(c) and c.get("name") and c.get("identifier")
+    }
+    for nb in new_block_cards:
+        nb_id: str = str(nb.get("identifier") or "")
+        if nb_id not in block_remap:
+            continue
+        canon_name: str = resolve_imported_canonical_name(str(nb["name"]), expected_names)
+        latest_id: str | None = active_blocks_by_name.get(canon_name.casefold())
+        if latest_id and latest_id != block_remap[nb_id] and latest_id not in before_ids:
+            block_remap[nb_id] = latest_id
+
+
 def _replace_single_playbook_in_place(
     backend_api: DevEnvClient,
     npb_id: str,
     existing: SingleJson,
     ctx: FinalizePushContext,
 ) -> str:
+    if npb_id not in ctx.staging_to_delete:
+        ctx.staging_to_delete.append(npb_id)
     existing_id: str = str(existing["identifier"])
     old_full: SingleJson = backend_api.get_playbook_full_info(existing_id)
     new_full: SingleJson = backend_api.get_playbook_full_info(npb_id)
@@ -453,7 +594,6 @@ def _replace_single_playbook_in_place(
     saved_id: str = str(saved.get("identifier") or existing_id) if isinstance(saved, dict) else existing_id
     if ctx.target_category is not None:
         backend_api.move_playbooks_to_category(ctx.target_category[0], [saved_id])
-    ctx.staging_to_delete.append(npb_id)
     logger.info("Replaced existing playbook '%s' (%s) in place.", existing.get("name"), saved_id)
     return saved_id
 

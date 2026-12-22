@@ -92,6 +92,9 @@ def resolve_imported_canonical_name(raw_name: str, expected_names: set[str] | No
         return unprefixed
 
     if _COPY_PREFIX_RE.match(unprefixed):
+        unindexed_copy: str = strip_import_prefix(_COPY_INDEX_SUFFIX_RE.sub("", unprefixed))
+        if unindexed_copy and unindexed_copy.casefold() in expected_names:
+            return unindexed_copy
         without_copy: str = strip_import_prefix(_COPY_PREFIX_RE.sub("", unprefixed, count=1))
         if without_copy and without_copy.casefold() in expected_names:
             return without_copy

@@ -258,8 +258,8 @@ def test_push_playbook_replace_cleans_up_temp_blocks_even_when_playbook_save_fai
     with pytest.raises(RuntimeError, match="Backend save error"):
         push_ops.push_playbook_with_options(api, zip_path, opts, pre_cards=before_cards)
 
-    # Already-replaced temporary block must still be cleaned up in finally
-    api.delete_playbooks.assert_called_once_with(["tmp-blk"])
+    # Both temporary playbook and temporary block must be cleaned up in order (playbooks before blocks)
+    assert api.delete_playbooks.call_args_list == [mock.call(["tmp-pb"]), mock.call(["tmp-blk"])]
 
 
 def test_merge_workflow_full_info_handles_string_and_bool_ids_safely() -> None:
@@ -394,7 +394,8 @@ def test_upload_and_finalize_cleanup_error_does_not_mask_original_error(
             api, zip_path, before_cards=before_cards, options=opts, target_category=None
         )
 
-    api.delete_playbooks.assert_called_once_with(["tmp-blk"])
+    assert api.delete_playbooks.call_args_list == [mock.call(["tmp-pb"]), mock.call(["tmp-blk"])]
+    assert "tmp-pb" in caplog.text
     assert "tmp-blk" in caplog.text
 
 
@@ -532,6 +533,7 @@ def test_merge_workflow_full_info_rekeys_steps_relations_loops_and_widgets() -> 
                 "identifier": "s-start",
                 "originalStepIdentifier": "s-start",
                 "workflowIdentifier": "temp-wf",
+                "endLoopStepIdentifier": "s-end",
                 "parameters": [{"name": "EndLoopStepIdentifier", "value": "s-end", "defaultValue": "s-end"}],
             },
             {
@@ -541,6 +543,7 @@ def test_merge_workflow_full_info_rekeys_steps_relations_loops_and_widgets() -> 
                 "workflowIdentifier": "temp-wf",
                 "startLoopStepIdentifier": "s-start",
                 "parentStepContainerId": "s-start",
+                "parameters": [{"name": "StartLoopStepIdentifier", "value": "s-start", "defaultValue": "s-start"}],
                 "parallelActions": [
                     {
                         "id": "3",
@@ -551,8 +554,16 @@ def test_merge_workflow_full_info_rekeys_steps_relations_loops_and_widgets() -> 
                 ],
             },
         ],
-        "stepsRelations": [{"fromStep": "s-start", "toStep": "s-end"}],
-        "trigger": {"id": "7", "identifier": "t-old"},
+        "stepsRelations": [
+            {"fromStep": "t-old", "toStep": "s-start"},
+            {"fromStep": "s-start", "toStep": "s-end"},
+        ],
+        "trigger": {
+            "id": "7",
+            "identifier": "t-old",
+            "definitionIdentifier": "temp-wf",
+            "workflowName": "IMPORT 1 - Target PB",
+        },
         "overviewTemplates": [
             {
                 "id": "8",
@@ -582,11 +593,19 @@ def test_merge_workflow_full_info_rekeys_steps_relations_loops_and_widgets() -> 
     assert s0["identifier"] != "s-start"
     assert s1["identifier"] != "s-end"
     assert sp["identifier"] != "s-par"
+    assert s0["endLoopStepIdentifier"] == s1["identifier"]
     assert s0["parameters"][0]["value"] == s1["identifier"]
     assert s1["startLoopStepIdentifier"] == s0["identifier"]
     assert s1["parentStepContainerId"] == s0["identifier"]
-    assert merged["stepsRelations"] == [{"fromStep": s0["identifier"], "toStep": s1["identifier"]}]
+    assert s1["parameters"][0]["value"] == s0["identifier"]
+    assert s1["parameters"][0]["defaultValue"] == s0["identifier"]
     assert merged["trigger"]["identifier"] != "t-old"
+    assert merged["trigger"]["definitionIdentifier"] == "target-wf"
+    assert merged["trigger"]["workflowName"] == "Target PB"
+    assert merged["stepsRelations"] == [
+        {"fromStep": merged["trigger"]["identifier"], "toStep": s0["identifier"]},
+        {"fromStep": s0["identifier"], "toStep": s1["identifier"]},
+    ]
     w_meta = merged["overviewTemplates"][0]["widgets"][0]["metadata"]
     assert w_meta["stepIdentifier"] == s0["identifier"]
     assert w_meta["blockStepIdentifier"] == sp["identifier"]
@@ -655,3 +674,139 @@ def test_replace_refreshes_parent_card_when_block_save_auto_clones_parent(tmp_pa
     fetched_ids = [call.args[0] for call in api.get_playbook_full_info.call_args_list]
     assert "pb-v1" not in fetched_ids
     assert "pb-v2" in fetched_ids
+
+
+def test_replace_orders_nested_blocks_child_first_and_refreshes_block_remap(tmp_path: Path) -> None:
+    zip_path: Path = tmp_path / "nested_blocks.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.writestr("pb.json", json.dumps({"Definition": {"Name": "Prod PB", "PlaybookType": 0}}))
+        zf.writestr("outer.json", json.dumps({"Definition": {"Name": "Outer Block", "PlaybookType": 1}}))
+        zf.writestr("inner.json", json.dumps({"Definition": {"Name": "Inner Block", "PlaybookType": 1}}))
+
+    before_cards: list[SingleJson] = [
+        {"identifier": "pb-v1", "name": "Prod PB", "playbookType": 0, "isEnabled": True},
+        {"identifier": "outer-v1", "name": "Outer Block", "playbookType": 1, "isEnabled": True},
+        {"identifier": "inner-v1", "name": "Inner Block", "playbookType": 1, "isEnabled": True},
+    ]
+    # Note: list_playbooks returns Outer Block BEFORE Inner Block
+    after_upload_cards: list[SingleJson] = [
+        *before_cards,
+        {"identifier": "tmp-outer", "name": "IMPORT 1 - Outer Block", "playbookType": 1},
+        {"identifier": "tmp-inner", "name": "IMPORT 1 - Inner Block", "playbookType": 1},
+        {"identifier": "tmp-pb", "name": "IMPORT 1 - Prod PB", "playbookType": 0},
+    ]
+    # Saving Inner Block (inner-v1 -> inner-v2) auto-clones Outer Block (outer-v1 -> outer-v2)
+    after_inner_save_cards: list[SingleJson] = [
+        {"identifier": "pb-v1", "name": "Prod PB", "playbookType": 0, "isEnabled": True},
+        {"identifier": "outer-v2", "name": "Outer Block", "playbookType": 1, "isEnabled": True},
+        {"identifier": "inner-v2", "name": "Inner Block", "playbookType": 1, "isEnabled": True},
+        {"identifier": "tmp-outer", "name": "IMPORT 1 - Outer Block", "playbookType": 1},
+        {"identifier": "tmp-inner", "name": "IMPORT 1 - Inner Block", "playbookType": 1},
+        {"identifier": "tmp-pb", "name": "IMPORT 1 - Prod PB", "playbookType": 0},
+    ]
+    # Saving Outer Block (outer-v2 -> outer-v3) auto-clones Prod PB (pb-v1 -> pb-v2);
+    # simulate a subsequent auto-clone of Outer Block to outer-v4 to verify block_remap refresh too.
+    after_all_blocks_saved_cards: list[SingleJson] = [
+        {"identifier": "pb-v2", "name": "Prod PB", "playbookType": 0, "isEnabled": True},
+        {"identifier": "outer-v4", "name": "Outer Block", "playbookType": 1, "isEnabled": True},
+        {"identifier": "inner-v2", "name": "Inner Block", "playbookType": 1, "isEnabled": True},
+        {"identifier": "tmp-outer", "name": "IMPORT 1 - Outer Block", "playbookType": 1},
+        {"identifier": "tmp-inner", "name": "IMPORT 1 - Inner Block", "playbookType": 1},
+        {"identifier": "tmp-pb", "name": "IMPORT 1 - Prod PB", "playbookType": 0},
+    ]
+    full_infos: dict[str, SingleJson] = {
+        "inner-v1": {"id": 1, "identifier": "inner-v1", "name": "Inner Block", "isEnabled": True},
+        "tmp-inner": {"id": 2, "identifier": "tmp-inner", "name": "IMPORT 1 - Inner Block", "steps": []},
+        "outer-v2": {"id": 3, "identifier": "outer-v2", "name": "Outer Block", "isEnabled": True},
+        "tmp-outer": {
+            "id": 4,
+            "identifier": "tmp-outer",
+            "name": "IMPORT 1 - Outer Block",
+            "steps": [
+                {
+                    "id": 41,
+                    "identifier": "s-outer",
+                    "workflowIdentifier": "tmp-outer",
+                    "parameters": [
+                        {"name": "NestedWorkflowIdentifier", "value": "tmp-inner", "defaultValue": "tmp-inner"}
+                    ],
+                }
+            ],
+        },
+        "pb-v2": {"id": 5, "identifier": "pb-v2", "name": "Prod PB", "isEnabled": True},
+        "tmp-pb": {
+            "id": 6,
+            "identifier": "tmp-pb",
+            "name": "IMPORT 1 - Prod PB",
+            "steps": [
+                {
+                    "id": 61,
+                    "identifier": "s-pb",
+                    "workflowIdentifier": "tmp-pb",
+                    "parameters": [
+                        {"name": "NestedWorkflowIdentifier", "value": "tmp-outer", "defaultValue": "tmp-outer"}
+                    ],
+                }
+            ],
+        },
+    }
+    saved_order: list[str] = []
+    saved_payloads: dict[str, SingleJson] = {}
+
+    def _save_wf(wf: SingleJson) -> SingleJson:
+        saved_order.append(str(wf["identifier"]))
+        saved_payloads[str(wf["identifier"])] = wf
+        if wf["identifier"] == "inner-v1":
+            return {**wf, "identifier": "inner-v2"}
+        if wf["identifier"] == "outer-v2":
+            return {**wf, "identifier": "outer-v3"}
+        if wf["identifier"] == "pb-v2":
+            return {**wf, "identifier": "pb-v3"}
+        return wf
+
+    api: mock.MagicMock = mock.MagicMock()
+    api.list_playbooks.side_effect = [after_upload_cards, after_inner_save_cards, after_all_blocks_saved_cards]
+    api.get_playbook_full_info.side_effect = lambda wf_id: full_infos[wf_id]
+    api.save_playbook_definition.side_effect = _save_wf
+
+    opts = push_ops.PlaybookPushOptions(replace=True, folder="Prod", enable=True)
+    _, effective_ids, replaced = push_ops.upload_and_finalize_archive(
+        api, zip_path, before_cards=before_cards, options=opts, target_category=(5, "Prod")
+    )
+
+    assert replaced is True
+    assert effective_ids == ["pb-v3"]
+    assert saved_order == ["inner-v1", "outer-v2", "pb-v2"]
+    assert saved_payloads["outer-v2"]["steps"][0]["parameters"][0]["value"] == "inner-v2"
+    assert saved_payloads["pb-v2"]["steps"][0]["parameters"][0]["value"] == "outer-v4"
+    assert api.delete_playbooks.call_args_list == [mock.call(["tmp-pb"]), mock.call(["tmp-outer", "tmp-inner"])]
+
+
+def test_replace_cleans_up_staging_playbook_and_block_on_midflight_move_failure(tmp_path: Path) -> None:
+    zip_path: Path = tmp_path / "move_fail.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.writestr("blk.json", json.dumps({"Definition": {"Name": "Shared Blk", "PlaybookType": 1}}))
+        zf.writestr("pb.json", json.dumps({"Definition": {"Name": "Flow", "PlaybookType": 0}}))
+
+    before_cards: list[SingleJson] = [
+        {"name": "Shared Blk", "identifier": "orig-blk", "playbookType": 1},
+        {"name": "Flow", "identifier": "orig-pb", "playbookType": 0},
+    ]
+    after_cards: list[SingleJson] = [
+        *before_cards,
+        {"name": "IMPORT 1 - Shared Blk", "identifier": "tmp-blk", "playbookType": 1},
+        {"name": "IMPORT 1 - Flow", "identifier": "tmp-pb", "playbookType": 0},
+    ]
+    api: mock.MagicMock = mock.MagicMock()
+    api.list_playbooks.return_value = after_cards
+    api.get_playbook_full_info.side_effect = lambda wf_id: {"id": "1", "identifier": wf_id, "name": wf_id, "steps": []}
+    api.save_playbook_definition.side_effect = lambda wf: wf
+    api.move_playbooks_to_category.side_effect = RuntimeError("move failed")
+
+    opts = push_ops.PlaybookPushOptions(replace=True, folder="Prod")
+    with pytest.raises(RuntimeError, match="move failed"):
+        push_ops.upload_and_finalize_archive(
+            api, zip_path, before_cards=before_cards, options=opts, target_category=(7, "Prod")
+        )
+
+    assert api.delete_playbooks.call_args_list == [mock.call(["tmp-pb"]), mock.call(["tmp-blk"])]

@@ -626,7 +626,7 @@ def _normalize_action_def(item_def: SingleJson, identifier: str) -> None:
 
 def _normalize_dynamic_results(dynamic_results: list[Any]) -> list[Any]:
     for drm in dynamic_results:
-        if isinstance(drm, dict) and "ShowResult" not in drm and "DisplayResult" in drm:
+        if isinstance(drm, dict) and drm.get("ShowResult") is None and drm.get("DisplayResult") is not None:
             drm["ShowResult"] = bool(drm["DisplayResult"])
     return dynamic_results
 
@@ -664,7 +664,7 @@ def _normalize_connector_rules(rules: list[Any]) -> list[Any]:
     for rule in rules:
         if isinstance(rule, dict):
             rule["RuleName"] = rule.get("RuleName") or rule.get("Name") or rule.get("DisplayName") or ""
-            raw_rule_type: Any = rule["RuleType"] if "RuleType" in rule else rule.get("Type", 0)
+            raw_rule_type: Any = rule.get("RuleType") if rule.get("RuleType") is not None else rule.get("Type", 0)
             rule["RuleType"] = _normalize_param_type(
                 raw_rule_type,
                 ConnectorRuleType,
@@ -728,15 +728,16 @@ def _normalize_widget_def(item_def: SingleJson, _identifier: str) -> None:
 
 
 def _normalize_conditions_group(cond_group: SingleJson) -> None:
-    if "LogicalOperator" in cond_group:
-        cond_group["LogicalOperator"] = _normalize_param_type(
-            cond_group.get("LogicalOperator"),
-            LogicalOperator,
-            LogicalOperator.AND.value,
-        )
+    cond_group["LogicalOperator"] = _normalize_param_type(
+        cond_group.get("LogicalOperator"),
+        LogicalOperator,
+        LogicalOperator.AND.value,
+    )
+    cond_group.setdefault("Conditions", [])
     for cond in cond_group.get("Conditions") or []:
-        if isinstance(cond, dict) and "MatchType" in cond:
+        if isinstance(cond, dict):
             cond["MatchType"] = _normalize_param_type(cond.get("MatchType"), MatchType, MatchType.EQUAL.value)
+            cond.setdefault("Value", None)
 
 
 def _normalize_subfolder(dest: Path, cfg: _SubfolderConfig, identifier: str) -> None:

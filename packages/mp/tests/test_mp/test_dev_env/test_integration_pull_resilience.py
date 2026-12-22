@@ -379,3 +379,37 @@ def test_1p_action_connector_metadata_and_widget_normalizations(caplog: pytest.L
     assert parsed_widget.data_definition.type is WidgetType.ENTITIES_HIGHLIGHTS
     assert parsed_widget.condition_group.logical_operator.value == 1
     assert parsed_widget.condition_group.conditions[0].match_type.value == 4
+
+
+def test_normalize_1p_null_rule_type_show_result_and_omitted_proto3_condition_defaults() -> None:
+    dyn_results: list[SingleJson] = [
+        {"ResultName": "JsonResult", "ShowResult": None, "DisplayResult": False},
+        {"ResultName": "ScriptResult", "ShowResult": True, "DisplayResult": False},
+    ]
+    integration_utils._normalize_dynamic_results(dyn_results)  # ruff:ignore[private-member-access]
+    assert dyn_results[0]["ShowResult"] is False
+    assert dyn_results[1]["ShowResult"] is True
+
+    conn_def: SingleJson = {
+        "Name": "Null RuleType Conn",
+        "Rules": [{"Name": "Block Rule", "RuleType": None, "Type": "BLOCK_LIST"}],
+        "Parameters": [],
+    }
+    integration_utils._normalize_connector_def(conn_def, "DemoInt")  # ruff:ignore[private-member-access]
+    assert conn_def["Rules"][0]["RuleType"] == ConnectorRuleType.DISALLOW_LIST.value
+
+    widget_omitted_defaults: SingleJson = {
+        "Title": "Proto3 Default Widget",
+        "Type": "HTML",
+        "DefaultSize": "FULL_WIDTH",
+        "DataDefinition": {"type": "HTML"},
+        "ConditionsGroup": {
+            "Conditions": [{"FieldName": "status"}],
+        },
+    }
+    integration_utils._normalize_widget_def(widget_omitted_defaults, "DemoInt")  # ruff:ignore[private-member-access]
+    parsed = ActionWidgetMetadata.from_built("Proto3 Default Widget", widget_omitted_defaults)
+    assert parsed.condition_group is not None
+    assert parsed.condition_group.logical_operator.value == 0
+    assert parsed.condition_group.conditions[0].match_type.value == 0
+    assert parsed.condition_group.conditions[0].value is None

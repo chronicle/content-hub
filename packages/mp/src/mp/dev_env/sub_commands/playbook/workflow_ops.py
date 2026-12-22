@@ -130,15 +130,12 @@ def merge_workflow_full_info(
     for step in merged_steps:
         if isinstance(step, dict):
             _reset_and_rekey_full_info_step(step, ctx)
+    trigger_id_map: dict[str, str] = _rekey_full_info_trigger(merged, target_name=str(old_full["name"]), ctx=ctx)
     if ctx.step_id_map:
         _remap_full_info_step_links(merged_steps, step_id_map=ctx.step_id_map)
-        _remap_full_info_steps_relations(merged.get("stepsRelations") or [], step_id_map=ctx.step_id_map)
-
-    trigger: Any = merged.get("trigger")
-    if isinstance(trigger, dict):
-        trigger["id"] = zero_id
-        if "identifier" in trigger:
-            trigger["identifier"] = str(uuid.uuid4())
+    relation_id_map: dict[str, str] = {**ctx.step_id_map, **trigger_id_map}
+    if relation_id_map:
+        _remap_full_info_steps_relations(merged.get("stepsRelations") or [], step_id_map=relation_id_map)
 
     _reset_full_info_permissions(merged, ctx)
     _reset_full_info_overview_templates(merged, ctx)
@@ -388,21 +385,39 @@ def _reset_full_info_step_params(params: list[Any], ctx: _FullInfoMergeContext, 
             param["parentStepIdentifier"] = new_sid
 
 
+def _rekey_full_info_trigger(merged: SingleJson, *, target_name: str, ctx: _FullInfoMergeContext) -> dict[str, str]:
+    trigger: Any = merged.get("trigger")
+    if not isinstance(trigger, dict):
+        return {}
+    old_trigger_id: str = str(trigger.get("identifier") or "")
+    trigger["id"] = ctx.zero_id
+    if "definitionIdentifier" in trigger:
+        trigger["definitionIdentifier"] = ctx.workflow_id
+    if trigger.get("workflowName"):
+        trigger["workflowName"] = target_name
+    if "identifier" in trigger:
+        new_trigger_id: str = str(uuid.uuid4())
+        trigger["identifier"] = new_trigger_id
+        if old_trigger_id:
+            return {old_trigger_id: new_trigger_id}
+    return {}
+
+
 def _remap_full_info_step_links(steps: list[Any], *, step_id_map: dict[str, str]) -> None:
     for step in steps:
         if not isinstance(step, dict):
             continue
-        for key in ("parentStepContainerId", "startLoopStepIdentifier"):
+        for key in ("parentStepContainerId", "startLoopStepIdentifier", "endLoopStepIdentifier"):
             raw_val: Any = step.get(key)
             if isinstance(raw_val, str) and raw_val in step_id_map:
                 step[key] = step_id_map[raw_val]
         for param in step.get("parameters") or []:
-            if isinstance(param, dict) and param.get("name") == "EndLoopStepIdentifier":
-                end_id: str = str(param.get("value") or "")
-                if end_id in step_id_map:
-                    param["value"] = step_id_map[end_id]
+            if isinstance(param, dict) and param.get("name") in {"StartLoopStepIdentifier", "EndLoopStepIdentifier"}:
+                loop_id: str = str(param.get("value") or param.get("defaultValue") or "")
+                if loop_id in step_id_map:
+                    param["value"] = step_id_map[loop_id]
                     if "defaultValue" in param:
-                        param["defaultValue"] = step_id_map[end_id]
+                        param["defaultValue"] = step_id_map[loop_id]
         parallel: list[Any] = step.get("parallelActions") or []
         if parallel:
             _remap_full_info_step_links(parallel, step_id_map=step_id_map)
