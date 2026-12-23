@@ -30,7 +30,7 @@ from soar_sdk.ScriptResult import (
 from soar_sdk.SiemplifyUtils import unix_now
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Container, Iterable, Mapping
+    from collections.abc import Callable, Container, Iterable, Mapping, Sequence
 
     from soar_sdk.SiemplifyAction import SiemplifyAction
     from soar_sdk.SiemplifyDataModel import DomainEntityInfo
@@ -99,6 +99,81 @@ class SummaryCounts:
     skipped: int = 0
 
 
+@dataclasses.dataclass(frozen=True, slots=True)
+class EndpointFailure:
+    """Exception details recorded from one endpoint failure in the current invocation.
+
+    Attributes:
+        key: Target key matching the final per-target result map.
+        error_type: Saved error type recorded for the failed target.
+        exc_type: Exception class name from classify_exception.
+        http_status: HTTP error status (>= 400) from classify_exception, or None.
+    """
+
+    key: object
+    error_type: str
+    exc_type: str
+    http_status: int | None
+
+
+class EndpointFailureTracker:
+    """Tracks surviving per-target endpoint failures in write order. Never raises."""
+
+    def __init__(self) -> None:
+        self._records: dict[object, EndpointFailure] = {}
+
+    def record(self, key: object, error_type: str, error: Exception) -> None:
+        """Record an endpoint failure for key at the end of write order. Never raises."""
+        with contextlib.suppress(Exception):
+            _, exc_type, http_status = classify_exception(error)
+            if http_status is not None and http_status < 400:
+                http_status = None
+            self._records.pop(key, None)
+            self._records[key] = EndpointFailure(key, error_type, exc_type, http_status)
+
+    def discard(self, key: object) -> None:
+        """Remove any recorded endpoint failure for key. Never raises."""
+        with contextlib.suppress(Exception):
+            self._records.pop(key, None)
+
+    def surviving(self, current_error_type: Callable[[object], str | None]) -> list[EndpointFailure]:
+        """Return records in write order whose current saved error type matches. Never raises."""
+        try:
+            return [
+                record
+                for record in self._records.values()
+                if current_error_type(record.key) == record.error_type
+            ]
+        except Exception:
+            return []
+
+
+def build_operation_result_lookup(
+    operation_results: Mapping[str, Mapping[str, str | None]],
+) -> Callable[[object], str | None]:
+    """Return a lookup mapping an operation_results key to its current saved error type."""
+
+    def lookup(key: object) -> str | None:
+        entry = operation_results.get(key)  # type: ignore[arg-type]
+        if entry is None or entry.get("result") == "success":
+            return None
+        return entry.get("error_type") or ErrorType.UNKNOWN_ERROR
+
+    return lookup
+
+
+def _get_endpoint_exception_fields(
+    failures: Sequence[EndpointFailure],
+    error_type: str | None,
+) -> tuple[str, int | None]:
+    """Return exc_type and http_status of the first failure matching error_type, or (NONE, None)."""
+    for failure in failures:
+        if failure.error_type == error_type:
+            return failure.exc_type, failure.http_status
+
+    return SUMMARY_NONE, None
+
+
 @dataclasses.dataclass(slots=True)
 class SummaryRunContext:
     """Run-level error data of an action run, for the summary line.
@@ -107,11 +182,15 @@ class SummaryRunContext:
         error: The exception that ended the run, if any.
         error_type: The error type to report instead of the dominant one.
         fallback_error_type: Reported if nothing succeeded and no failure has a reason. Default INVALID_INPUT.
+        endpoint_failures: Endpoint failures recorded in this invocation, in order.
+        resolve_endpoint_failures: Optional callback producing surviving failures after get_counts() runs.
     """
 
     error: Exception | None = None
     error_type: str | None = None
     fallback_error_type: str | None = None
+    endpoint_failures: Sequence[EndpointFailure] = ()
+    resolve_endpoint_failures: Callable[[SummaryCounts], Sequence[EndpointFailure]] | None = None
 
 
 @dataclasses.dataclass(slots=True)
@@ -122,11 +201,17 @@ class OperationSummaryScope:
         operation_results: Per-target results keyed by target identifier.
         agent_id_param: Explicit Agent Id parameter, if provided.
         error: The exception that ended the run, if any.
+        error_type: The error type to report instead of the dominant one.
+        endpoint_failures: Endpoint failures recorded in this invocation, in order.
+        use_target_entity_ids: Count targets from target_entity_ids instead of target_entities.
     """
 
     operation_results: Mapping[str, Mapping[str, str | None]] = dataclasses.field(default_factory=dict)
     agent_id_param: str | None = None
     error: Exception | None = None
+    error_type: str | None = None
+    endpoint_failures: Sequence[EndpointFailure] = ()
+    use_target_entity_ids: bool = False
 
 
 def validate_response(response, error_msg="An error occurred"):
@@ -315,6 +400,8 @@ def build_action_result_summary(
     reason = context.error_type or dominant_error_type(error_types)
     if not counts.succeeded and reason == SUMMARY_NONE:
         reason = context.fallback_error_type or ErrorType.INVALID_INPUT
+    if context.error is None and execution_state != EXECUTION_STATE_INPROGRESS:
+        exc_type, http_status = _get_endpoint_exception_fields(context.endpoint_failures, reason)
 
     return (
         f"ACTION_RESULT_SUMMARY v=1 outcome={outcome} error_type={reason} "
@@ -340,7 +427,10 @@ def log_action_result_summary(
     if execution_state == EXECUTION_STATE_INPROGRESS:
         return
     try:
-        siemplify.LOGGER.info(build_action_result_summary(execution_state, get_counts(), context))
+        counts = get_counts()
+        if context is not None and context.resolve_endpoint_failures is not None:
+            context = dataclasses.replace(context, endpoint_failures=context.resolve_endpoint_failures(counts))
+        siemplify.LOGGER.info(build_action_result_summary(execution_state, counts, context))
     except Exception as err:
         with contextlib.suppress(Exception):
             siemplify.LOGGER.warn(f"Failed to log action result summary: {err}")
@@ -437,6 +527,33 @@ def get_operation_summary_counts(
     return SummaryCounts(targets, succeeded, error_types)
 
 
+def _get_target_entity_id_counts(siemplify: SiemplifyAction) -> tuple[int, int]:
+    """Count supported targets and skipped entities from target_entity_ids without lazy loading.
+
+    Tuple/list entries use item[1] as the entity type; old string entries count as targets.
+    Missing or unreadable attributes return (0, 0). Never raises.
+    """
+    try:
+        raw_ids = getattr(siemplify, "target_entity_ids", None)
+        if not raw_ids or isinstance(raw_ids, (str, bytes)):
+            return 0, 0
+        supported = 0
+        skipped = 0
+        for item in raw_ids:
+            if isinstance(item, str):
+                supported += 1
+            elif isinstance(item, (tuple, list)) and len(item) >= 2:
+                if item[1] in AGENT_LOOKUP_ENTITY_TYPES:
+                    supported += 1
+                else:
+                    skipped += 1
+            else:
+                supported += 1
+        return supported, skipped
+    except Exception:
+        return 0, 0
+
+
 def log_operation_result_summary(
     siemplify: SiemplifyAction,
     execution_state: int,
@@ -455,6 +572,8 @@ def log_operation_result_summary(
     def get_counts() -> SummaryCounts:
         if isinstance(scope.agent_id_param, str) and scope.agent_id_param.strip():
             targets, skipped = 1, 0
+        elif scope.use_target_entity_ids:
+            targets, skipped = _get_target_entity_id_counts(siemplify)
         else:
             _, targets, skipped = get_target_scope_counts(siemplify.target_entities)
         pending_error_type = ErrorType.TIMEOUT if execution_state == EXECUTION_STATE_TIMEDOUT else None
@@ -463,14 +582,49 @@ def log_operation_result_summary(
 
         return counts
 
-    context = SummaryRunContext(error=scope.error, fallback_error_type=ErrorType.INVALID_INPUT)
+    context = SummaryRunContext(
+        error=scope.error,
+        error_type=scope.error_type,
+        fallback_error_type=ErrorType.INVALID_INPUT,
+        endpoint_failures=scope.endpoint_failures,
+    )
     log_action_result_summary(siemplify, execution_state, get_counts, context)
+
+
+def log_target_setup_error_summary(
+    siemplify: SiemplifyAction,
+    error: Exception,
+    error_type: str,
+    agent_id_param: str | None = None,
+    is_first_run: bool = True,
+) -> None:
+    """Log a FAILED summary line for a single-target setup parameter read error. Never raise.
+
+    Args:
+        siemplify: The action object.
+        error: The exception raised while reading a setting or input.
+        error_type: CONFIGURATION_ERROR for a setting read or INVALID_INPUT for an input read.
+        agent_id_param: Explicit Agent Id parameter if it has already been read.
+        is_first_run: Whether the run is the first invocation of an async action.
+    """
+
+    def get_counts() -> SummaryCounts:
+        if isinstance(agent_id_param, str) and agent_id_param.strip():
+            targets, skipped = 1, 0
+        else:
+            supported_count, skipped = _get_target_entity_id_counts(siemplify)
+            targets = int(not is_first_run or bool(supported_count))
+        return SummaryCounts(targets=targets, succeeded=0, skipped=skipped)
+
+    context = SummaryRunContext(error=error, error_type=error_type, fallback_error_type=ErrorType.INVALID_INPUT)
+    log_action_result_summary(siemplify, EXECUTION_STATE_FAILED, get_counts, context)
 
 
 def get_agent_lookup_failure_counts(
     target_entities: Iterable[DomainEntityInfo],
     lookup_errors: Iterable[Exception],
     skipped: int = 0,
+    endpoint_failures: EndpointFailureTracker | None = None,
 ) -> SummaryCounts:
     """Count the target of an action that found no agent ID, for the summary line.
 
@@ -481,13 +635,19 @@ def get_agent_lookup_failure_counts(
         target_entities: The target entities of the action.
         lookup_errors: The errors of the agent ID lookups.
         skipped: The number of unsupported entities skipped.
+        endpoint_failures: Optional tracker to record lookup exceptions when a target is in scope.
 
     Returns:
         The target counts of the run.
     """
     if not any(getattr(entity, "entity_type", "") in AGENT_LOOKUP_ENTITY_TYPES for entity in target_entities):
         return SummaryCounts(targets=0, succeeded=0, skipped=skipped)
-    error_types = [classify_exception(error)[0] for error in lookup_errors]
+    error_types = []
+    for index, error in enumerate(lookup_errors):
+        error_type = classify_exception(error)[0]
+        error_types.append(error_type)
+        if endpoint_failures is not None:
+            endpoint_failures.record(("agent_lookup", index), error_type, error)
     error_type = dominant_error_type([*error_types, ErrorType.ENDPOINT_NOT_FOUND])
 
     return SummaryCounts(targets=1, succeeded=0, error_types=[error_type], skipped=skipped)

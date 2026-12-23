@@ -17,8 +17,9 @@ from __future__ import annotations
 import json
 import unittest
 from typing import TYPE_CHECKING
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, PropertyMock, patch
 
+import pytest
 import requests
 from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED
 from soar_sdk.SiemplifyUtils import unix_now
@@ -615,6 +616,298 @@ class TestGetFileSummary(unittest.TestCase):
             "0",
             "0",
         )
+
+    def test_create_errors_fill_exc_type_and_status(self) -> None:
+        """Fills exc_type and http_status for manager and unexpected create acquisition errors."""
+        cases = [
+            (
+                FireEyeHXNotFoundError("host", status_code=404, error_type="ENDPOINT_NOT_FOUND"),
+                "ENDPOINT_NOT_FOUND",
+                "FireEyeHXNotFoundError",
+                "404",
+            ),
+            (ValueError("boom"), "UNKNOWN_ERROR", "ValueError", "NONE"),
+        ]
+        for error, expected_type, expected_exc, expected_status in cases:
+            with self.subTest(expected_type=expected_type):
+                mock_siemplify = self.run_action(
+                    True,
+                    lambda mock_manager, err=error: setattr(mock_manager.create_file_acquisition, "side_effect", err),
+                )
+                [summary] = get_summary_lines(mock_siemplify)
+                assert (summary["error_type"], summary["exc_type"], summary["http_status"]) == (
+                    expected_type,
+                    expected_exc,
+                    expected_status,
+                )
+
+    def test_poll_status_and_download_errors_fill_exc_type_and_status(self) -> None:
+        """Fills exc_type and http_status for status fetch and download exceptions."""
+        status_err = FireEyeHXManagerError("unauth", status_code=401)
+        status_run = self.run_action(
+            False,
+            lambda mock_manager: setattr(mock_manager.get_file_acquisition_by_id, "side_effect", status_err),
+        )
+        [status_summary] = get_summary_lines(status_run)
+        assert (status_summary["error_type"], status_summary["exc_type"], status_summary["http_status"]) == (
+            "AUTHENTICATION_FAILED",
+            "FireEyeHXManagerError",
+            "401",
+        )
+
+        dl_err = FireEyeHXManagerError("bad gateway", status_code=502)
+
+        def dl_setup(mock_manager: MagicMock) -> None:
+            mock_manager.get_file_acquisition_by_id.return_value = {"_id": 99, "state": "COMPLETE", "zip_file_size": 10}
+            mock_manager.download_file_acquisition.side_effect = dl_err
+
+        dl_run = self.run_action(False, dl_setup)
+        [dl_summary] = get_summary_lines(dl_run)
+        assert (dl_summary["error_type"], dl_summary["exc_type"], dl_summary["http_status"]) == (
+            "VENDOR_ERROR",
+            "FireEyeHXManagerError",
+            "502",
+        )
+
+    def test_lookup_errors_count_only_when_no_agent_selected(self) -> None:
+        """Records lookup errors when no agent is resolved and ignores them when an agent is selected."""
+        entity = make_entity("host-1", "HOSTNAME")
+        lookup_err = FireEyeHXManagerError("rate limited", status_code=429)
+
+        def no_agent_setup(mock_manager: MagicMock) -> None:
+            mock_manager.lookup_errors = [lookup_err]
+
+        missed = self.run_action(True, no_agent_setup, agent_id=None, entities=[entity])
+        [missed_summary] = get_summary_lines(missed)
+        assert (missed_summary["error_type"], missed_summary["exc_type"], missed_summary["http_status"]) == (
+            "RATE_LIMITED",
+            "FireEyeHXManagerError",
+            "429",
+        )
+
+        def selected_setup(mock_manager: MagicMock) -> None:
+            mock_manager.resolve_agent_id_from_entities.return_value = "agent-2"
+            mock_manager.lookup_errors = [lookup_err]
+            mock_manager.create_file_acquisition.return_value = {}
+
+        selected = self.run_action(True, selected_setup, agent_id=None, entities=[entity])
+        [selected_summary] = get_summary_lines(selected)
+        assert (selected_summary["error_type"], selected_summary["exc_type"], selected_summary["http_status"]) == (
+            "VENDOR_ERROR",
+            "NONE",
+            "NONE",
+        )
+
+    def test_oversized_delete_error_and_fixed_types_stay_none(self) -> None:
+        """Does not record the ignored delete error on oversized packages or fixed-type failures."""
+
+        def oversized_setup(mock_manager: MagicMock) -> None:
+            mock_manager.get_file_acquisition_by_id.return_value = {
+                "_id": 99,
+                "state": "COMPLETE",
+                "zip_file_size": 200 * 1024 * 1024,
+            }
+            mock_manager.delete_file_acquisition.side_effect = FireEyeHXManagerError("delete failed", status_code=500)
+
+        oversized = self.run_action(False, oversized_setup)
+        [summary] = get_summary_lines(oversized)
+        assert (summary["error_type"], summary["exc_type"], summary["http_status"]) == (
+            "FILE_RESTRICTED",
+            "NONE",
+            "NONE",
+        )
+
+        manifest = {"audits": [{"generator": "w32rawfile-acquisition", "results": []}]}
+        missing_file = self.run_action(False, complete, manifest=manifest)
+        [missing_summary] = get_summary_lines(missing_file)
+        assert (missing_summary["error_type"], missing_summary["exc_type"], missing_summary["http_status"]) == (
+            "FILE_NOT_FOUND",
+            "NONE",
+            "NONE",
+        )
+
+    def test_timeout_marker_keeps_state_keys_and_none_fields(self) -> None:
+        """Keeps async state keys unchanged and leaves exc_type and http_status NONE on the timeout marker."""
+
+        def running_setup(mock_manager: MagicMock) -> None:
+            mock_manager.get_file_acquisition_by_id.return_value = {"_id": 99, "state": "RUNNING"}
+
+        first = self.run_action(False, running_setup, deadline=unix_now() + 10_000)
+        state = json.loads(first.end.call_args[0][1])
+        [marker] = get_summary_lines(first)
+        assert set(state.keys()) == {*POLL_CONTEXT.keys(), "skipped_count", TIMEOUT_MARKER_LOGGED_KEY}
+        assert (marker["error_type"], marker["exc_type"], marker["http_status"]) == ("TIMEOUT", "NONE", "NONE")
+
+
+class TestGetFileSetupGuard(unittest.TestCase):
+    """Tests for pre-try parameter guards in Get File."""
+
+    def _run_with_real_extractors(
+        self,
+        config: dict[str, object],
+        params: dict[str, object],
+        is_first_run: bool = True,
+        entities: list[MagicMock] | None = None,
+        logger_side_effect: Exception | None = None,
+    ) -> tuple[MagicMock, Exception]:
+        with (
+            patch.object(get_file_module, "SiemplifyAction") as mock_siemplify_action,
+            patch.object(get_file_module, "FireEyeHXManager") as mock_manager_cls,
+        ):
+            mock_siemplify = mock_siemplify_action.return_value
+            mock_siemplify.get_configuration.return_value = config
+            mock_siemplify.parameters = params
+            selected_entities = entities if entities is not None else [make_entity("h", "HOSTNAME")]
+            mock_siemplify.target_entities = selected_entities
+            mock_siemplify.target_entity_ids = [(e.identifier, e.entity_type) for e in selected_entities]
+            if logger_side_effect is not None:
+                mock_siemplify.LOGGER.info.side_effect = logger_side_effect
+            with pytest.raises(Exception) as raised:
+                get_file_module.main(is_first_run=is_first_run)
+            mock_manager_cls.assert_not_called()
+            mock_siemplify.end.assert_not_called()
+        return mock_siemplify, raised.value
+
+    def test_mandatory_settings_missing_and_empty(self) -> None:
+        """Logs CONFIGURATION_ERROR and re-raises for missing or empty mandatory settings."""
+        base = {"API Root": "https://hx.example.com", "Username": "u", "Password": "p"}
+        for name in ("API Root", "Username", "Password"):
+            for value_mode in ("missing", "empty"):
+                config = dict(base)
+                if value_mode == "missing":
+                    config.pop(name)
+                else:
+                    config[name] = ""
+                with self.subTest(param=name, mode=value_mode):
+                    mock_siemplify, raised = self._run_with_real_extractors(
+                        config,
+                        {"File Path": "C:\\temp\\a.exe"},
+                    )
+                    assert str(raised) == f"Missing mandatory parameter {name}"
+                    [summary] = get_summary_lines(mock_siemplify)
+                    assert summary["error_type"] == "CONFIGURATION_ERROR"
+                    assert summary["execution_state"] == "FAILED"
+
+    def test_file_path_mandatory_on_first_run_only(self) -> None:
+        """Guards missing or empty File Path as INVALID_INPUT on first run and allows empty on polls."""
+        base = {"API Root": "https://hx.example.com", "Username": "u", "Password": "p"}
+        for params in ({}, {"File Path": ""}):
+            with self.subTest(params=params):
+                mock_siemplify, raised = self._run_with_real_extractors(base, params, is_first_run=True)
+                assert str(raised) == "Missing mandatory parameter File Path"
+                [summary] = get_summary_lines(mock_siemplify)
+                assert summary["error_type"] == "INVALID_INPUT"
+                assert (summary["targets"], summary["failed"], summary["skipped"]) == ("1", "1", "0")
+
+        mock_poll, raised_poll = self._run_with_real_extractors(
+            base,
+            {"Use API Mode": "maybe"},
+            is_first_run=False,
+            entities=[],
+        )
+        assert "Use API Mode" in str(raised_poll)
+        [poll_summary] = get_summary_lines(mock_poll)
+        assert poll_summary["error_type"] == "INVALID_INPUT"
+        assert (poll_summary["targets"], poll_summary["failed"]) == ("1", "1")
+
+    def test_read_order_and_agent_id_skips_target_entities(self) -> None:
+        """Preserves read order with two bad inputs and avoids reading target_entities when Agent Id is set."""
+        base = {"API Root": "https://hx.example.com", "Username": "u", "Password": "p"}
+        mock_order, raised_order = self._run_with_real_extractors(
+            {**base, "Verify SSL": "bad"},
+            {"File Path": ""},
+        )
+        assert "Verify SSL" in str(raised_order)
+        assert get_summary_lines(mock_order)[0]["error_type"] == "CONFIGURATION_ERROR"
+
+        class GuardedAction:
+            LOGGER = MagicMock()
+            get_configuration = MagicMock(return_value=base)
+            parameters = {"Agent Id": "agent-1", "File Path": ""}
+
+            @property
+            def target_entities(self) -> list[MagicMock]:
+                raise AssertionError("target_entities should not be read when Agent Id is set")
+
+        guarded = GuardedAction()
+        with patch.object(get_file_module, "SiemplifyAction", return_value=guarded):
+            with pytest.raises(Exception, match="Missing mandatory parameter File Path"):
+                get_file_module.main(is_first_run=True)
+        [summary] = get_summary_lines(guarded)
+        assert (summary["error_type"], summary["targets"], summary["failed"], summary["skipped"]) == (
+            "INVALID_INPUT",
+            "1",
+            "1",
+            "0",
+        )
+
+    def test_failing_summary_logger_still_reraises_original(self) -> None:
+        """Re-raises the original error even when the summary logger fails."""
+
+        def fail_summary(message: str) -> None:
+            if message.startswith("ACTION_RESULT_SUMMARY"):
+                raise RuntimeError("logger broken")
+
+        mock_siemplify, raised = self._run_with_real_extractors(
+            {"Username": "u", "Password": "p"},
+            {"File Path": "C:\\temp\\a.exe"},
+            logger_side_effect=fail_summary,
+        )
+        assert str(raised) == "Missing mandatory parameter API Root"
+        mock_siemplify.LOGGER.warn.assert_called_once()
+
+    def test_setup_guard_does_not_lazy_load_target_entities(self) -> None:
+        """Never touches target_entities or _load_target_entities on setup failure."""
+        cases = (
+            ("tuples", [("entity-a", "HOSTNAME"), ("user-a", "USERUNIQNAME")], "1", "1"),
+            ("legacy_strings", ["legacy-a", "legacy-b"], "1", "0"),
+            ("missing_attr", None, "0", "0"),
+        )
+        for label, raw_ids, expected_targets, expected_skipped in cases:
+            with self.subTest(case=label):
+
+                class GuardedAction:
+                    def __init__(self) -> None:
+                        self.LOGGER = MagicMock()
+                        self.get_configuration = MagicMock(return_value={"Username": "u", "Password": "p"})
+                        self.parameters: dict[str, object] = {"File Path": "C:\\temp\\a.exe"}
+                        self.end = MagicMock()
+                        if raw_ids is not None:
+                            self.target_entity_ids = raw_ids
+
+                    def _load_target_entities(self) -> None:
+                        raise AssertionError("_load_target_entities must not be called")
+
+                    @property
+                    def target_entities(self) -> list[MagicMock]:
+                        raise AssertionError("target_entities must not be accessed")
+
+                guarded = GuardedAction()
+                with (
+                    patch.object(
+                        GuardedAction,
+                        "target_entities",
+                        new_callable=PropertyMock,
+                        side_effect=AssertionError("target_entities must not be accessed"),
+                    ) as mock_target_entities,
+                    patch.object(
+                        guarded,
+                        "_load_target_entities",
+                        side_effect=AssertionError("_load_target_entities must not be called"),
+                    ) as mock_load,
+                    patch.object(get_file_module, "SiemplifyAction", return_value=guarded),
+                ):
+                    with pytest.raises(Exception, match="^Missing mandatory parameter API Root$"):
+                        get_file_module.main(is_first_run=True)
+                    assert mock_target_entities.call_count == 0
+                    assert mock_load.call_count == 0
+                [summary] = get_summary_lines(guarded)
+                assert summary["error_type"] == "CONFIGURATION_ERROR"
+                assert (summary["targets"], summary["failed"], summary["skipped"]) == (
+                    expected_targets,
+                    expected_targets,
+                    expected_skipped,
+                )
 
 
 if __name__ == "__main__":
