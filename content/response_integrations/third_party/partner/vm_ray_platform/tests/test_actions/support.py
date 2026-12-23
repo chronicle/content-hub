@@ -18,8 +18,10 @@ from __future__ import annotations
 
 import importlib
 import io
+import sys
 import types
 import zipfile
+from html.parser import HTMLParser
 from typing import TYPE_CHECKING, Any
 
 import requests
@@ -27,6 +29,8 @@ import requests
 from ...core.conf import VMRayConfig
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     import pytest
 
 
@@ -109,3 +113,49 @@ def zip_bytes(files: dict[str, bytes]) -> bytes:
         for name, content in files.items():
             archive.writestr(name, content)
     return buffer.getvalue()
+
+
+class _HtmlValues(HTMLParser):
+    """Collect every text node and every attribute value of an HTML document."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.values: set[str] = set()
+
+    def handle_data(self, data: str) -> None:
+        if data.strip():
+            self.values.add(data.strip())
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.values.update(value for _name, value in attrs if value)
+
+
+def html_values(content: str) -> set[str]:
+    """Return the exact text nodes and attribute values (such as link targets) of an HTML string.
+
+    Asserting membership in this set checks a whole value, unlike a substring check on the raw HTML, which would
+    also match the value anywhere inside a longer URL or text.
+    """
+    parser = _HtmlValues()
+    parser.feed(content)
+    return parser.values
+
+
+def _run_with_argv(main: Callable[[], None], first_run: bool) -> None:
+    """Run an action's ``main`` with the argv the platform passes (``argv[2]`` is the first-run flag)."""
+    original_argv = sys.argv
+    sys.argv = ["action.py", "main", str(first_run)]
+    try:
+        main()
+    finally:
+        sys.argv = original_argv
+
+
+def run_as_first_run(main: Callable[[], None]) -> None:
+    """Run an action's ``main`` as the first (submit) run of an async action."""
+    _run_with_argv(main, first_run=True)
+
+
+def run_as_continuation(main: Callable[[], None]) -> None:
+    """Run an action's ``main`` as an async continuation (poll) run."""
+    _run_with_argv(main, first_run=False)

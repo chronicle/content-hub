@@ -166,3 +166,42 @@ def test_lookup_raises_on_network_errors(lookup: str) -> None:
 
     with pytest.raises(TimeoutError, match="timed out"):
         getattr(manager, lookup)(77)
+
+
+def test_parse_sample_data_of_an_empty_list_is_empty() -> None:
+    """An empty list answer yields no data instead of an IndexError."""
+    manager, _ = _manager({})
+
+    assert manager.parse_sample_data([]) == {}
+
+
+def test_get_sample_with_an_unidentifiable_hash_makes_no_request() -> None:
+    """When the hash type can't be determined no request is sent and None comes back with a warning."""
+    log = _Log()
+    calls: list[str] = []
+    manager = VMRay.__new__(VMRay)
+    manager.log = log
+    manager.api = SimpleNamespace(call=lambda _method, path: calls.append(path))
+
+    assert manager.get_sample("not-a-hash") is None
+    assert calls == []
+    assert log.warnings
+
+
+def test_child_details_accept_a_list_answer() -> None:
+    """get_sample may answer with a list; the first record supplies the child's details."""
+    child: SingleJson = {}
+
+    VMRay._add_child_details(child, [{"sample_filename": "a.exe", "sample_type": "PE"}])
+
+    assert child["filename"] == "a.exe"
+    assert child["type"] == "PE"
+
+
+def test_child_details_of_an_empty_list_are_blank() -> None:
+    """An empty list answer leaves the details blank."""
+    child: SingleJson = {}
+
+    VMRay._add_child_details(child, [])
+
+    assert child["filename"] is None

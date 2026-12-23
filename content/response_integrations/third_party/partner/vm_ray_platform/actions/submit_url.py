@@ -22,7 +22,6 @@ from __future__ import annotations
 
 # Import built-in libraries
 import json
-import sys
 import time
 from html import escape
 from typing import TYPE_CHECKING
@@ -351,9 +350,8 @@ class _Outcome:
 class SubmitUrl(Action):
     """Submit URLs to VMRay Analyzer, wait for the analyses and enrich the URL entities."""
 
-    def __init__(self, is_first_run: bool = True) -> None:
+    def __init__(self) -> None:
         super().__init__(SUBMIT_URL_SCRIPT_NAME)
-        self._is_first_run = is_first_run
         self.url_param: str | None = None
         self.submission_comment: str | None = None
         self.tags_param: str | None = None
@@ -606,10 +604,10 @@ class SubmitUrl(Action):
         self.result_value = bool(outcome.finished_urls)
 
 
-def main(is_first_run: bool = True) -> None:
+def main() -> None:
     """Run the Submit URL action."""
-    SubmitUrl(is_first_run).run()
+    SubmitUrl().run()
 
 
 if __name__ == "__main__":
-    main(len(sys.argv) < 3 or sys.argv[2].lower() == "true")
+    main()

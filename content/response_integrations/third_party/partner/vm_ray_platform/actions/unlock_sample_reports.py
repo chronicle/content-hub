@@ -17,8 +17,10 @@ from typing import TYPE_CHECKING
 
 from TIPCommon.base.action import Action, ExecutionState
 
-# Import conntector related libraries
 from ..core.conf import INTEGRATION_NAME, UNLOCK_REPORT_SCRIPT_NAME, VMRayConfig
+
+# Import conntector related libraries
+from ..core.utils_manager import validate_integer_param
 from ..core.vmray_api_manager import VMRay
 
 if TYPE_CHECKING:
@@ -59,6 +61,7 @@ class UnlockSampleReports(Action):
     def _perform_action(self, _current_entity: Entity | None) -> None:
         """Authenticate, unlock the sample's reports and report the outcome."""
         try:
+            self.sample_id = str(validate_integer_param(self.sample_id, "Sample ID"))
             self.api_client.authenticate()
             self.api_client.healthcheck()
             unlock_status = self.api_client.unlock_reports(self.sample_id)

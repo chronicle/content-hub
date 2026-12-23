@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from soar_sdk.SiemplifyUtils import construct_csv
 from TIPCommon.base.action import Action, ExecutionState
@@ -35,9 +35,16 @@ if TYPE_CHECKING:
     from TIPCommon.types import Entity, SingleJson
 
 
-def _tag_result(tag: str, submission_id: int, status: str, **extra: Any) -> SingleJson:
+def _tag_result(
+    tag: str, submission_id: int, status: str, *, error: str | None = None, result: object = None
+) -> SingleJson:
     """Build one per-tag JSON result entry."""
-    return {"Tag": tag, "SubmissionId": submission_id, "Status": status, **extra}
+    entry: SingleJson = {"Tag": tag, "SubmissionId": submission_id, "Status": status}
+    if error is not None:
+        entry["Error"] = error
+    if result is not None:
+        entry["Result"] = result
+    return entry
 
 
 @dataclass(frozen=True)
@@ -135,7 +142,7 @@ class AddSubmissionTag(Action):
     def _record_failure(self, submission_id: int, tag: str, failure: _TagFailure) -> None:
         """Record a failed tag in the results, table and output lines."""
         self.failed_tags.append(tag)
-        self.json_results.append(_tag_result(tag, submission_id, "failed", Error=str(failure.error)))
+        self.json_results.append(_tag_result(tag, submission_id, "failed", error=str(failure.error)))
         self.table_rows.append({"Tag": tag, "Status": "failed"})
         self.output_lines.append(failure.message)
 
@@ -146,7 +153,7 @@ class AddSubmissionTag(Action):
             response = self.api_client.add_submission_tag(submission_id, tag)
 
             self.successful_tags.append(tag)
-            self.json_results.append(_tag_result(tag, submission_id, "success", Result=response))
+            self.json_results.append(_tag_result(tag, submission_id, "success", result=response))
             self.table_rows.append({"Tag": tag, "Status": "success"})
             self.output_lines.append("Successfully added tag: %s to submission %s." % (tag, submission_id))
             self.logger.info("Tag '%s' added to submission %s." % (tag, submission_id))

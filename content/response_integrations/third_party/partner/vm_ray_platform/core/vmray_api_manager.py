@@ -137,6 +137,9 @@ class VMRay:
             url = "/rest/sample/" + str(identifier)
         else:
             hash_type = get_type_of_hash(identifier)
+            if hash_type is None:
+                self.log.warn(f"The type of the hash '{identifier}' couldn't be determined; skipping the lookup.")
+                return None
             url = f"/rest/sample/{hash_type}/{identifier}"
 
         try:
@@ -192,6 +195,8 @@ class VMRay:
         ]
         if sample is not None:
             if isinstance(sample, list):
+                if not sample:
+                    return sample_data
                 sample = sample[0]
             for key in keys:
                 if key in sample:
@@ -638,7 +643,8 @@ class VMRay:
                 self.log.info(f"Url {sample_url} submitted to VMRay")
                 return {"submission_id": submission_id, "sample_id": sample_id}
             else:
-                [self.log.error(str(error)) for error in response["errors"]]
+                for error in response["errors"]:
+                    self.log.error(str(error))
         except Exception as err:
             self.log.error(err)
 
@@ -958,6 +964,8 @@ class VMRay:
     def _add_child_details(child: SingleJson, child_data: SingleJson | list[SingleJson] | None) -> None:
         """Add filename/type/sha256/web_url from the child's sample data (blank when the lookup failed)."""
         details = child_data or {}
+        if isinstance(details, list):
+            details = details[0] if details else {}
         child["filename"] = details.get("sample_filename")
         child["type"] = details.get("sample_type")
         child["sha256"] = details.get("sample_sha256hash")

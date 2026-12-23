@@ -152,13 +152,13 @@ class TestGetSampleMitreAttackTechniques:
         integration_config_file_path=CONFIG_PATH,
         parameters={"Sample ID": "5", "Create Insight": "true"},
     )
-    def test_get_techniques_insight_failure_for_technique_without_vtis_is_ignored(
+    def test_get_techniques_insight_lists_technique_without_vtis(
         self,
         action_output: MockActionOutput,
         vmray: VMRay,
         insights: list[dict],
     ) -> None:
-        """A technique with no VTIs breaks insight building but the action still completes."""
+        """A technique with no VTIs is still listed in the insight, with an empty VTI list."""
         vmray.add_ok("GET", "/rest/system_info", {})
         vmray.add_ok("GET", MITRE_PATH, {"mitre_attack_techniques": [TECHNIQUE_WITHOUT_VTI]})
 
@@ -166,7 +166,8 @@ class TestGetSampleMitreAttackTechniques:
 
         assert action_output.results.execution_state == ExecutionState.COMPLETED
         assert action_output.results.result_value is True
-        assert insights == []
+        assert len(insights) == 1
+        assert "<strong>VTI's</strong>: \n" in insights[0]["content"]
 
     @set_metadata(
         integration_config_file_path=CONFIG_PATH,
@@ -268,3 +269,20 @@ class TestGetSampleMitreAttackTechniques:
         assert all(r.request.url.path != MITRE_PATH for r in script_session.request_history)
         assert action_output.results.execution_state == ExecutionState.FAILED
         assert "Invalid API key" in action_output.results.output_message
+
+
+def test_insight_escapes_html_in_technique_values() -> None:
+    """Technique fields come from VMRay data and are HTML-escaped in the insight."""
+    content = get_sample_mitre_techniques.prepare_techniques_for_insight([
+        {
+            "technique_id": "T<1>",
+            "technique": "<script>alert(1)</script>",
+            "tactics": ["<b>x</b>"],
+            "vtis": {"<i>v</i>": {}},
+        }
+    ])
+
+    assert "<script>" not in content
+    assert "&lt;script&gt;" in content
+    assert "<b>x</b>" not in content
+    assert "<i>v</i>" not in content

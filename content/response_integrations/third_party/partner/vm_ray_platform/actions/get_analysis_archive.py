@@ -13,14 +13,13 @@
 # limitations under the License.
 from __future__ import annotations
 
-import sys
 from typing import TYPE_CHECKING
 
 from TIPCommon.base.action import Action, ExecutionState
 
 # Import conntector related libraries
 from ..core.conf import GET_ANALYSIS_ARCHIVE_SCRIPT_NAME, INTEGRATION_NAME, VMRayConfig
-from ..core.utils_manager import binary_to_base64, build_analysis_archive_download_url
+from ..core.utils_manager import binary_to_base64, build_analysis_archive_download_url, validate_integer_param
 from ..core.vmray_api_manager import VMRay
 
 if TYPE_CHECKING:
@@ -82,6 +81,10 @@ class GetAnalysisArchive(Action):
             return
 
         try:
+            if is_sample_id_set:
+                self.sample_id = str(validate_integer_param(self.sample_id, "Sample ID"))
+            if is_analysis_id_set:
+                self.analysis_id = str(validate_integer_param(self.analysis_id, "Analysis ID"))
             self.api_client.authenticate()
             self.api_client.healthcheck()
 
@@ -144,7 +147,7 @@ class GetAnalysisArchive(Action):
         )
 
         output_message = f"Analysis archive retrieved successfully for {analysis_id}."
-        if sys.getsizeof(analysis_archive) / 1000000 < MAX_ATTACHMENT_SIZE_MB:
+        if len(analysis_archive) / 1_000_000 < MAX_ATTACHMENT_SIZE_MB:
             result.add_attachment(
                 title="Analysis Archive",
                 filename="analysis_archive_%s.zip" % analysis_id,

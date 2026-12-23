@@ -287,3 +287,23 @@ class TestGetSampleReport:
         assert action_output.results.output_message == (
             f"Failed to retrieve the report of sample {SAMPLE_ID}. Error: Invalid API key"
         )
+
+
+class TestSampleIdValidation:
+    """Sample ID ends up in a REST path and a temp file name, so it must be an integer."""
+
+    @set_metadata(integration_config_file_path=CONFIG_PATH, parameters={"Sample ID": "../../etc/passwd"})
+    def test_non_integer_sample_id_fails_before_any_request(
+        self,
+        script_session: VMRaySession,
+        action_output: MockActionOutput,
+        vmray: VMRay,
+    ) -> None:
+        """A path-like Sample ID fails the action and no sample request is sent."""
+        vmray.add_ok("GET", "/rest/system_info", {})
+
+        get_sample_report.main()
+
+        assert action_output.results.execution_state == ExecutionState.FAILED
+        assert "valid integer" in action_output.results.output_message
+        assert all("/rest/sample/" not in request.request.url.path for request in script_session.request_history)

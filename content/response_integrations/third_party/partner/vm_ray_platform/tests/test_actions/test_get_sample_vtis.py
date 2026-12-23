@@ -201,7 +201,7 @@ class TestGetSampleVtis:
         assert kwargs["severity"] == 1
         assert "Connects to 192.0.2.10" in kwargs["content"]
         assert "Resolves example.com" not in kwargs["content"]
-        assert WEBIF_URL in kwargs["content"]
+        assert WEBIF_URL in support.html_values(kwargs["content"])
         assert script_session.request_history[-1].request.url.path == SAMPLE_PATH
 
     @set_metadata(

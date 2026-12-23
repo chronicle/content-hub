@@ -20,7 +20,9 @@ from soar_sdk.SiemplifyDataModel import InsightType
 from TIPCommon.base.action import Action, ExecutionState
 
 # Import conntector related libraries
+from ..core import insight_utils as insight
 from ..core.conf import GET_SAMPLE_ATTACK_SCRIPT_NAME, INTEGRATION_NAME, VMRayConfig
+from ..core.utils_manager import validate_integer_param
 from ..core.vmray_api_manager import VMRay
 
 if TYPE_CHECKING:
@@ -38,9 +40,12 @@ def prepare_techniques_for_insight(response_dict: list[SingleJson]) -> str:
     """
     message = "<br>"
     for technique in response_dict:
-        technique_text = "<strong>%s - %s</strong>\n" % (technique["technique_id"], technique["technique"])
-        technique_text += "<strong>Tactics</strong>: %s\n" % ",".join(technique["tactics"])
-        technique_text += "<strong>VTI's</strong>: %s\n" % ",".join(technique["vtis"].keys())
+        technique_text = "<strong>%s - %s</strong>\n" % (
+            insight.esc(technique.get("technique_id")),
+            insight.esc(technique.get("technique")),
+        )
+        technique_text += "<strong>Tactics</strong>: %s\n" % insight.esc(",".join(technique.get("tactics") or []))
+        technique_text += "<strong>VTI's</strong>: %s\n" % insight.esc(",".join((technique.get("vtis") or {}).keys()))
         message += technique_text + "<hr>"
     return message
 
@@ -87,6 +92,7 @@ class GetSampleMitreTechniques(Action):
     def _perform_action(self, _current_entity: Entity | None) -> None:
         """Fetch the sample's MITRE techniques and report them as the action result."""
         try:
+            self.sample_id = str(validate_integer_param(self.sample_id, "Sample ID"))
             self.api_client.authenticate()
             self.api_client.healthcheck()
             techniques = self.api_client.get_sample_mitre_techniques(self.sample_id)

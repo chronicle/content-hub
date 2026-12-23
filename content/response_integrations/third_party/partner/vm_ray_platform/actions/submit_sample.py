@@ -14,7 +14,6 @@
 from __future__ import annotations
 
 import json
-import sys
 import tempfile
 import time
 from pathlib import Path
@@ -52,6 +51,7 @@ SUPPORTED_ANALYZER_MODES: tuple[str, ...] = (
 # Extra buffer (seconds) added on top of the VMRay analysis timeout before this
 # action gives up polling a submission and reports it as timed out.
 POLL_TIMEOUT_BUFFER_SECONDS: int = 60
+ATTACHMENTS_REQUEST_TIMEOUT_SECONDS: int = 30
 
 # Wall-item "type" value of a file attachment in the case-wall metadata.
 FILE_ATTACHMENT_TYPE: int = 4
@@ -187,7 +187,7 @@ def _get_case_attachments_metadata(siemplify: SiemplifyAction, case_id: str) -> 
     }
 
     siemplify.LOGGER.info(f"Calling native 1P attachments endpoint: GET {url}")
-    response = siemplify.session.get(url, params=params)
+    response = siemplify.session.get(url, params=params, timeout=ATTACHMENTS_REQUEST_TIMEOUT_SECONDS)
     response.raise_for_status()
     return response.json()
 
@@ -307,14 +307,8 @@ def _mark_failed(submission: SingleJson, error: str) -> None:
 class SubmitSample(Action):
     """Submit case attachments (or a file path) to VMRay and poll until the analysis ends."""
 
-    def __init__(self, is_first_run: bool = True) -> None:
-        """Create the action.
-
-        Args:
-            is_first_run: Whether this is the first run (submit) or a re-run (poll).
-        """
+    def __init__(self) -> None:
         super().__init__(SUBMIT_SAMPLE_SCRIPT_NAME)
-        self._is_first_run = is_first_run
         self.sample_file_path: str | None = None
         self.file_names: str | None = None
         self.archive_password: str | None = None
@@ -543,7 +537,13 @@ class SubmitSample(Action):
                 )
                 continue
 
-            local_file_path = tmp_dir / display_name
+            # The name comes from untrusted case metadata: keep only its last path component. Each attachment gets
+            # its own sub-directory named after its id, so same-named attachments can't overwrite each other and
+            # VMRay still receives the original file name.
+            safe_name = Path(display_name).name or f"attachment_{attachment_id}"
+            attachment_dir = tmp_dir / str(attachment_id)
+            attachment_dir.mkdir()
+            local_file_path = attachment_dir / safe_name
             local_file_path.write_bytes(content.getvalue())
             sample_files.append(_SampleFile(str(local_file_path), display_name, is_temp=True))
 
@@ -633,16 +633,18 @@ class SubmitSample(Action):
 
     @staticmethod
     def _remove_temp_file(local_file_path: str) -> None:
-        """Delete a downloaded temp file and its temp directory once the directory is empty."""
+        """Delete a downloaded temp file, its per-attachment directory and the temp root once each is empty."""
+        path = Path(local_file_path)
         try:
-            Path(local_file_path).unlink()
+            path.unlink()
         except OSError:
             pass
-        try:
-            # Removes the temp dir once its last file is gone; fails (and is ignored) while others remain.
-            Path(local_file_path).parent.rmdir()
-        except OSError:
-            pass
+        for directory in (path.parent, path.parent.parent):
+            try:
+                # Fails (and is ignored) while other attachments are still in the directory.
+                directory.rmdir()
+            except OSError:
+                break
 
     def _start_operation(self, sample_files: list[_SampleFile]) -> _Outcome:
         """Submit the given sample file(s) to VMRay and build the outcome of the start phase."""
@@ -730,7 +732,8 @@ class SubmitSample(Action):
 
         message = self._finished_message(submissions)
         self.soar_action.result.add_result_json(result_data)
-        return True, ExecutionState.COMPLETED, message
+        has_finished = any(item.get("is_finished") for item in submissions)
+        return has_finished, ExecutionState.COMPLETED, message
 
     def _finished_message(self, submissions: list[SingleJson]) -> str:
         """Build the output message once no submission is running any more (creating the insights)."""
@@ -748,10 +751,10 @@ class SubmitSample(Action):
         return message
 
 
-def main(is_first_run: bool = True) -> None:
+def main() -> None:
     """Run the Submit Sample action."""
-    SubmitSample(is_first_run).run()
+    SubmitSample().run()
 
 
 if __name__ == "__main__":
-    main(len(sys.argv) < 3 or sys.argv[2].lower() == "true")
+    main()

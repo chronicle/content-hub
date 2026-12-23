@@ -231,3 +231,50 @@ def test_get_entities_by_type_filters_target_entities() -> None:
 
     assert [entity.identifier for entity in result] == ["1", "3"]
     assert utils_manager.get_entities_by_type(siemplify, "ADDRESS") == []
+
+
+@pytest.mark.parametrize(
+    ("base_url", "download_url", "expected"),
+    [
+        ("https://vmray.example.com", "/rest/a", "https://vmray.example.com/rest/a"),
+        ("https://vmray.example.com/", "/rest/a", "https://vmray.example.com/rest/a"),
+        ("https://vmray.example.com/", "rest/a", "https://vmray.example.com/rest/a"),
+        ("", "/rest/a", "/rest/a"),
+    ],
+)
+def test_build_analysis_archive_download_url_handles_any_slash_combination(
+    base_url: str, download_url: str, expected: str
+) -> None:
+    """Exactly one slash joins the parts, and an empty base URL does not raise."""
+    assert utils_manager.build_analysis_archive_download_url(base_url, download_url) == expected
+
+
+def test_validate_integer_param_keeps_the_original_error_as_cause() -> None:
+    """The ValueError behind an invalid integer stays chained for tracebacks."""
+    with pytest.raises(InvalidIntegerException) as caught:
+        utils_manager.validate_integer_param("abc", "Sample ID")
+
+    assert isinstance(caught.value.__cause__, ValueError)
+
+
+@pytest.mark.parametrize("value", ["../etc/passwd", "12/34", "1 2", "5; DROP"])
+def test_validate_integer_param_rejects_path_like_values(value: str) -> None:
+    """Values that could change a REST path or a file name are rejected."""
+    with pytest.raises(InvalidIntegerException):
+        utils_manager.validate_integer_param(value, "Sample ID")
+
+
+def test_extract_zip_images_rejects_too_many_entries(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An archive with more entries than the cap is refused before anything is read."""
+    monkeypatch.setattr(utils_manager, "MAX_ZIP_ENTRIES", 2)
+
+    with pytest.raises(zipfile.BadZipFile, match="entries"):
+        utils_manager.extract_zip_images(zip_bytes({"a.png": b"1", "b.png": b"2", "c.png": b"3"}))
+
+
+def test_extract_zip_images_rejects_oversized_expansion(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An archive whose images expand past the cap is refused (decompression-bomb guard)."""
+    monkeypatch.setattr(utils_manager, "MAX_ZIP_UNCOMPRESSED_BYTES", 5)
+
+    with pytest.raises(zipfile.BadZipFile, match="expands"):
+        utils_manager.extract_zip_images(zip_bytes({"a.png": b"123", "b.png": b"456"}))

@@ -27,7 +27,7 @@ from ..core import insight_utils as insight
 
 # Import conntector related libraries
 from ..core.conf import GET_SAMPLE_IOC_SCRIPT_NAME, INTEGRATION_NAME, VMRayConfig
-from ..core.utils_manager import build_csv_content, build_txt_content, csv_to_list
+from ..core.utils_manager import build_csv_content, build_txt_content, csv_to_list, validate_integer_param
 from ..core.vmray_api_manager import VMRay
 
 if TYPE_CHECKING:
@@ -390,6 +390,7 @@ class GetSampleIocs(Action):
     def _perform_action(self, _current_entity: Entity | None) -> None:
         """Fetch the sample's IOCs and report them as the action result."""
         try:
+            self.sample_id = str(validate_integer_param(self.sample_id, "Sample ID"))
             self.api_client.authenticate()
             self.api_client.healthcheck()
             sample_iocs = self.api_client.get_sample_iocs(self.sample_id)

@@ -23,6 +23,7 @@ from TIPCommon.base.action import ExecutionState
 
 from ...actions import submit_url
 from ..common import CONFIG_PATH
+from . import support
 
 if TYPE_CHECKING:
     from integration_testing.platform.script_output import MockActionOutput
@@ -156,7 +157,7 @@ class TestSubmitUrl:
         vmray.add_ok("GET", "/rest/system_info", {})
         vmray.add_ok("POST", "/rest/sample/submit", SUBMIT_OK)
 
-        submit_url.main(True)
+        support.run_as_first_run(submit_url.main)
 
         post = script_session.request_history[-1].request
         assert post.url.path == "/rest/sample/submit"
@@ -190,7 +191,7 @@ class TestSubmitUrl:
         vmray.add_ok("GET", "/rest/system_info", {})
         vmray.add_ok("POST", "/rest/sample/submit", SUBMIT_OK)
 
-        submit_url.main(True)
+        support.run_as_first_run(submit_url.main)
 
         posts = [r.request for r in script_session.request_history if r.request.url.path == "/rest/sample/submit"]
         assert [p.kwargs["data"]["sample_url"] for p in posts] == [URL_A, URL_B]
@@ -210,7 +211,7 @@ class TestSubmitUrl:
         vmray.add_ok("GET", "/rest/system_info", {})
         vmray.add_ok("POST", "/rest/sample/submit", SUBMIT_OK)
 
-        submit_url.main(True)
+        support.run_as_first_run(submit_url.main)
 
         post = script_session.request_history[-1].request
         assert post.kwargs["data"]["sample_url"] in (URL_A, "DUMMY")
@@ -231,7 +232,7 @@ class TestSubmitUrl:
         vmray.add_ok("GET", "/rest/system_info", {})
         vmray.add_error("POST", "/rest/sample/submit", status_code=500, message="boom")
 
-        submit_url.main(True)
+        support.run_as_first_run(submit_url.main)
 
         assert action_output.results.execution_state == ExecutionState.COMPLETED
         assert action_output.results.result_value is False
@@ -254,7 +255,7 @@ class TestSubmitUrl:
         vmray.add_ok("GET", "/rest/system_info", {})
         vmray.add_ok("POST", "/rest/sample/submit", {"errors": [{"error_msg": "bad url"}]})
 
-        submit_url.main(True)
+        support.run_as_first_run(submit_url.main)
 
         assert action_output.results.execution_state == ExecutionState.COMPLETED
         assert action_output.results.result_value is False
@@ -284,7 +285,7 @@ class TestSubmitUrl:
         vmray.routes.pop()
         vmray.add_ok("POST", "/rest/sample/submit", SUBMIT_OK)
 
-        submit_url.main(True)
+        support.run_as_first_run(submit_url.main)
 
         assert action_output.results.execution_state == ExecutionState.IN_PROGRESS
 
@@ -298,7 +299,7 @@ class TestSubmitUrl:
         action_output: MockActionOutput,
     ) -> None:
         """A non-integer Analysis Timeout fails the action without calling VMRay."""
-        submit_url.main(True)
+        support.run_as_first_run(submit_url.main)
 
         assert script_session.request_history == []
         assert action_output.results.execution_state == ExecutionState.FAILED
@@ -314,7 +315,7 @@ class TestSubmitUrl:
         action_output: MockActionOutput,
     ) -> None:
         """An Analysis Timeout below 1 is rejected."""
-        submit_url.main(True)
+        support.run_as_first_run(submit_url.main)
 
         assert action_output.results.execution_state == ExecutionState.FAILED
         assert action_output.results.output_message == "'Analysis Timeout' must be greater than or equal to 1."
@@ -328,7 +329,7 @@ class TestSubmitUrl:
         action_output: MockActionOutput,
     ) -> None:
         """An unknown Analyzer Mode fails and lists the supported values."""
-        submit_url.main(True)
+        support.run_as_first_run(submit_url.main)
 
         assert action_output.results.execution_state == ExecutionState.FAILED
         assert action_output.results.result_value is False
@@ -346,7 +347,7 @@ class TestSubmitUrl:
         """Without a URL parameter or URL entities the action completes with False and an empty JSON result."""
         vmray.add_ok("GET", "/rest/system_info", {})
 
-        submit_url.main(True)
+        support.run_as_first_run(submit_url.main)
 
         assert action_output.results.execution_state == ExecutionState.COMPLETED
         assert action_output.results.result_value is False
@@ -366,7 +367,7 @@ class TestSubmitUrl:
         """A rejected healthcheck fails the action with the common error message."""
         vmray.add_error("GET", "/rest/system_info", status_code=401, message="Invalid API key")
 
-        submit_url.main(True)
+        support.run_as_first_run(submit_url.main)
 
         assert action_output.results.execution_state == ExecutionState.FAILED
         assert action_output.results.output_message.startswith('Error executing action "VMRay - Submit URL". Reason:')
@@ -387,7 +388,7 @@ class TestSubmitUrl:
         """A finished submission completes the action, enriches the entity and creates an insight."""
         _register_finished_submission(vmray)
 
-        submit_url.main(False)
+        support.run_as_continuation(submit_url.main)
 
         entity = update_entities.args[0][0][0]
         assert entity.is_enriched is True
@@ -417,7 +418,7 @@ class TestSubmitUrl:
         """Parameter-driven URLs have no entity to update; Create Insight=false skips the insight."""
         _register_finished_submission(vmray)
 
-        submit_url.main(False)
+        support.run_as_continuation(submit_url.main)
 
         assert update_entities.calls == []
         assert insight.calls == []
@@ -441,7 +442,7 @@ class TestSubmitUrl:
         vmray.add_ok("GET", "/rest/system_info", {})
         vmray.add_ok("GET", "/rest/submission/7", {"submission_finished": False})
 
-        submit_url.main(False)
+        support.run_as_continuation(submit_url.main)
 
         assert action_output.results.execution_state == ExecutionState.IN_PROGRESS
         assert action_output.results.output_message == (
@@ -463,7 +464,7 @@ class TestSubmitUrl:
         vmray.add_ok("GET", "/rest/system_info", {})
         vmray.add_ok("GET", "/rest/submission/7", {"submission_finished": False})
 
-        submit_url.main(False)
+        support.run_as_continuation(submit_url.main)
 
         assert action_output.results.execution_state == ExecutionState.COMPLETED
         assert action_output.results.result_value is False
@@ -484,7 +485,7 @@ class TestSubmitUrl:
         vmray.add_ok("GET", "/rest/system_info", {})
         vmray.add_error("GET", "/rest/submission/7", status_code=500, message="oops")
 
-        submit_url.main(False)
+        support.run_as_continuation(submit_url.main)
 
         assert action_output.results.execution_state == ExecutionState.IN_PROGRESS
 
@@ -502,7 +503,7 @@ class TestSubmitUrl:
         vmray.add_ok("GET", "/rest/submission/7", SUBMISSION_FINISHED)
         vmray.add_ok("GET", "/rest/submission/8", {"submission_finished": False})
 
-        submit_url.main(False)
+        support.run_as_continuation(submit_url.main)
 
         assert action_output.results.execution_state == ExecutionState.IN_PROGRESS
         assert action_output.results.output_message == (
@@ -528,7 +529,7 @@ class TestSubmitUrl:
             monkeypatch.setattr(f"{module_prefix}SiemplifyAction.SiemplifyAction.create_case_insight", failing_recorder)
         _register_finished_submission(vmray)
 
-        submit_url.main(False)
+        support.run_as_continuation(submit_url.main)
 
         assert action_output.results.execution_state == ExecutionState.COMPLETED
         assert action_output.results.result_value is True

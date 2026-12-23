@@ -51,15 +51,17 @@ TAG_MAX_LENGTH: int = 255
 TAG_ALLOWED_CHARS_PATTERN: str = r"^[\w.,!?;:+\-–=/$@%^&)(#\\]+$"
 
 
-# VMRay verdicts enum
 class VERDICT:
+    """VMRay verdict values."""
+
     SUSPICIOUS: str = "suspicious"
     MALICIOUS: str = "malicious"
     CLEAN: str = "clean"
 
 
-# VMRay analyzer modes
 class ANALYZER_MODE:
+    """VMRay analyzer modes."""
+
     REPUTATION: str = "reputation"
     REPUTATION_STATIC: str = "reputation_static"
     REPUTATION_STATIC_DYNAMIC: str = "reputation_static_dynamic"
@@ -67,15 +69,17 @@ class ANALYZER_MODE:
     STATIC: str = "static"
 
 
-# VMRay related hash types
 class HASH:
+    """VMRay hash types."""
+
     MD5: str = "md5"
     SHA1: str = "sha1"
     SHA256: str = "sha256"
 
 
-# VMRay IOC types
 class IOC_TYPES:
+    """VMRay IOC types."""
+
     DOMAINS: str = "domains"
     EMAILS: str = "emails"
     EMAIL_ADDRESSES: str = "email_addresses"
@@ -211,8 +215,9 @@ SUBMISSION_KEY_MAPPINGS: list[str] = [
 ]
 
 
-# VMRay Configuration
 class VMRayConfig:
+    """Runtime VMRay configuration, filled in by each action."""
+
     # VMRay Report or Verdict API KEY
     API_KEY: str | None = None
 

@@ -234,9 +234,10 @@ class TestGetSampleIocs:
         kwargs = siemplify_calls.create_case_insight.calls[0][1]
         assert kwargs["title"] == f"VMRay Indicator of Compromise Values for Sample {SAMPLE_ID}"
         assert kwargs["severity"] == 1
-        assert "evil.example.com" in kwargs["content"]
-        assert "192.0.2.10" in kwargs["content"]
-        assert WEBIF_URL in kwargs["content"]
+        values = support.html_values(kwargs["content"])
+        assert "evil.example.com" in values
+        assert "192.0.2.10" in values
+        assert WEBIF_URL in values
         assert "Download" not in kwargs["content"]
 
     @set_metadata(

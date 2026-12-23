@@ -284,7 +284,7 @@ def hero(verdict: object, score: object = None, options: HeroOptions | None = No
 
     try:
         width = max(0, min(100, int(round(100.0 * float(score) / maximum))))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, ZeroDivisionError):
         width = 0
     right = (
         "<div style='padding:15px; background:%s; border-left:4px solid %s; border-radius:4px;'>"

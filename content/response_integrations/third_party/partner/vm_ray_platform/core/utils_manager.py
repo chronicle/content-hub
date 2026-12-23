@@ -42,6 +42,8 @@ if TYPE_CHECKING:
 # Image file extensions recognized when extracting individual screenshots out of
 # the archive VMRay returns for an analysis.
 IMAGE_EXTENSIONS: tuple[str, ...] = (".png", ".jpg", ".jpeg", ".gif", ".bmp")
+MAX_ZIP_ENTRIES: int = 500
+MAX_ZIP_UNCOMPRESSED_BYTES: int = 50 * 1024 * 1024
 
 IMAGE_MIME_TYPES: dict[str, str] = {
     ".png": "image/png",
@@ -80,7 +82,6 @@ def get_type_of_hash(hash_value: str) -> str | None:
     :param hash_value: hash value
     :return: type of hash (one of HASH.MD5 / HASH.SHA1 / HASH.SHA256) or None
     """
-
     # initializing instance of hashid
     hash_object = hashid.HashID()
 
@@ -127,10 +128,7 @@ def build_analysis_archive_download_url(base_url: str, download_url: str) -> str
     :param download_url: url path to download analysis archive
     :return: concatted download url string
     """
-    if base_url[-1] == "/":
-        return base_url + download_url[1:]
-    else:
-        return base_url + download_url
+    return f"{base_url.rstrip('/')}/{download_url.lstrip('/')}"
 
 
 def validate_integer_param(value: str | int | None, param_name: str, min_value: int | None = None) -> int:
@@ -148,8 +146,8 @@ def validate_integer_param(value: str | int | None, param_name: str, min_value: 
 
     try:
         int_value = int(str(value).strip())
-    except (ValueError, TypeError):
-        raise InvalidIntegerException("Please enter a valid integer value for '%s'." % param_name)
+    except (ValueError, TypeError) as err:
+        raise InvalidIntegerException("Please enter a valid integer value for '%s'." % param_name) from err
 
     if min_value is not None and int_value < min_value:
         raise InvalidIntegerException("'%s' must be greater than or equal to %s." % (param_name, min_value))
@@ -174,7 +172,7 @@ def validate_optional_integer_param(
 
 
 def validate_tag(tag_name: str) -> None:
-    """
+    r"""
     Validate a single VMRay tag against VMRay's tag constraints:
     max length of 255 characters, and only alphanumeric characters and the
     special characters: _ . , ! ? ; : + - – = / $ @ % ^ & ) ( # \\.
@@ -260,16 +258,26 @@ def extract_zip_images(zip_bytes: bytes) -> list[tuple[str, bytes]]:
     entries.
     :param zip_bytes: raw bytes of the zip archive
     :return: list of (filename, image_bytes) tuples, in archive order
-    :raise zipfile.BadZipFile: when zip_bytes is not a valid zip archive
+    :raise zipfile.BadZipFile: when zip_bytes is not a valid zip archive, or it holds more than MAX_ZIP_ENTRIES
+        entries or more than MAX_ZIP_UNCOMPRESSED_BYTES of image data once extracted (decompression bomb guard)
     """
     images: list[tuple[str, bytes]] = []
+    total_size = 0
     with zipfile.ZipFile(io.BytesIO(zip_bytes)) as archive:
-        for info in archive.infolist():
+        entries = archive.infolist()
+        if len(entries) > MAX_ZIP_ENTRIES:
+            raise zipfile.BadZipFile(f"The archive has more than {MAX_ZIP_ENTRIES} entries.")
+        for info in entries:
             if info.is_dir():
                 continue
             name = info.filename
             if not name.lower().endswith(IMAGE_EXTENSIONS):
                 continue
+            total_size += info.file_size
+            if total_size > MAX_ZIP_UNCOMPRESSED_BYTES:
+                raise zipfile.BadZipFile(
+                    f"The archive expands to more than {MAX_ZIP_UNCOMPRESSED_BYTES // (1024 * 1024)} MB."
+                )
             images.append((name, archive.read(info)))
     return images
 

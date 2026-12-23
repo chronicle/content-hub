@@ -25,14 +25,14 @@ from ..core import insight_utils as insight
 
 # Import conntector related libraries
 from ..core.conf import GET_SAMPLE_REPORT_SCRIPT_NAME, INTEGRATION_NAME, VMRayConfig
-from ..core.utils_manager import binary_to_base64
+from ..core.utils_manager import binary_to_base64, validate_integer_param
 from ..core.vmray_api_manager import VMRay
 
 if TYPE_CHECKING:
-    from TIPCommon.types import Entity
+    from TIPCommon.types import Entity, SingleJson
 
 
-def prepare_report_for_insight(sample_id: str, sample_data: dict | None) -> str:
+def prepare_report_for_insight(sample_id: str, sample_data: SingleJson | None) -> str:
     """Build the Case Wall insight for a sample report.
 
     The insight shows the verdict and VTI score, detections, SHA256 and a link to the
@@ -111,6 +111,7 @@ class GetSampleReport(Action):
     def _perform_action(self, _current_entity: Entity | None) -> None:
         """Download the sample report and publish it, reporting the outcome as the action result."""
         try:
+            self.sample_id = str(validate_integer_param(self.sample_id, "Sample ID"))
             self.api_client.authenticate()
             self.api_client.healthcheck()
             sample_report = self.api_client.get_sample_report(self.sample_id)
@@ -201,7 +202,7 @@ class GetSampleReport(Action):
             return ((warning + " | ") if warning else "") + message
         return warning
 
-    def _fetch_sample_data(self) -> dict | None:
+    def _fetch_sample_data(self) -> SingleJson | None:
         """Fetch the parsed sample summary, or None when it can't be retrieved."""
         try:
             return self.api_client.parse_sample_data(self.api_client.get_sample(self.sample_id, sample_id=True))

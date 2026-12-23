@@ -20,9 +20,10 @@ from soar_sdk.SiemplifyDataModel import InsightType
 from TIPCommon.base.action import Action, ExecutionState
 
 from ..core import insight_utils as insight
+from ..core.conf import GET_SAMPLE_VTI_SCRIPT_NAME, INTEGRATION_NAME, VMRayConfig
 
 # Import conntector related libraries
-from ..core.conf import GET_SAMPLE_VTI_SCRIPT_NAME, INTEGRATION_NAME, VMRayConfig
+from ..core.utils_manager import validate_integer_param
 from ..core.vmray_api_manager import VMRay
 
 if TYPE_CHECKING:
@@ -141,6 +142,7 @@ class GetSampleVtis(Action):
     def _perform_action(self, _current_entity: Entity | None) -> None:
         """Retrieve the sample VTIs, reporting the outcome as the action result."""
         try:
+            self.sample_id = str(validate_integer_param(self.sample_id, "Sample ID"))
             self.api_client.authenticate()
             self.api_client.healthcheck()
             sample_vtis = self.api_client.get_sample_vtis(self.sample_id)
