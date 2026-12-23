@@ -59,12 +59,31 @@ def test_is_block_card_variants(card: SingleJson, expected: bool) -> None:
     [
         ("IMPORT 1 - Case Triage", "Case Triage"),
         ("import 23 - Shared Block", "Shared Block"),
+        ("IMPORT 2 - IMPORT 1 - Shared Block", "Shared Block"),
         ("Regular Playbook", "Regular Playbook"),
         ("IMPORT 2 - Nested - Name", "Nested - Name"),
     ],
 )
 def test_strip_import_prefix(raw_name: str, expected: str) -> None:
     assert categories.strip_import_prefix(raw_name) == expected
+
+
+@pytest.mark.parametrize(
+    ("raw_name", "expected_names", "expected"),
+    [
+        ("Copy of Shared Block", {"shared block"}, "Shared Block"),
+        ("Copy of Shared Block - 2", {"shared block"}, "Shared Block"),
+        ("Copy of Block - 2", {"block - 2"}, "Block - 2"),
+        ("Copy of Dev Triage", {"copy of dev triage"}, "Copy of Dev Triage"),
+        ("Copy of Dev Triage - 2", {"dev triage", "copy of dev triage"}, "Copy of Dev Triage"),
+        ("IMPORT 1 - Copy of Dev Triage", {"copy of dev triage"}, "Copy of Dev Triage"),
+        ("IMPORT 1 - Copy of Dev Triage - 2", {"dev triage", "copy of dev triage"}, "Copy of Dev Triage"),
+        ("Copy of Copy of Dev Triage", {"copy of dev triage"}, "Copy of Dev Triage"),
+        ("Copy of Unrelated", {"shared block"}, "Copy of Unrelated"),
+    ],
+)
+def test_resolve_imported_canonical_name(raw_name: str, expected_names: set[str], expected: str) -> None:
+    assert categories.resolve_imported_canonical_name(raw_name, expected_names) == expected
 
 
 def test_filter_cards_by_folder_excludes_blocks_by_default() -> None:
