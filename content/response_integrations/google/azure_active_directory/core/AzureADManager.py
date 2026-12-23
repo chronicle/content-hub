@@ -785,9 +785,12 @@ class AzureADManager:
             self.validate_response(response, err_msg, handle_404=True)
         except AzureADNotFoundError as error:
             payload = response.json()
-            graph_error = payload.get("error") if isinstance(payload, dict) else None
-            message = (graph_error or {}).get("message", "No error message.")
-            raise AzureADNotFoundError(f"{err_msg} {message}") from error
+            error_detail = (
+                payload.get("error", "No error message.")
+                if isinstance(payload, dict)
+                else payload
+            )
+            raise AzureADNotFoundError(f"{err_msg} {error_detail}") from error
 
     def _paginate_user_groups_membership(
         self,
