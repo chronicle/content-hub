@@ -32,7 +32,7 @@ from mp.dev_env.chronicle_models import (
     ListIntegrationsResponse,
     WorkflowMenuCardsResponse,
 )
-from mp.dev_env.interfaces import DevEnvClient
+from mp.dev_env.interfaces import DevEnvClient, raise_for_failed_delete_response
 
 logger: logging.Logger = logging.getLogger(__name__)
 
@@ -527,6 +527,7 @@ class ChronicleClient(DevEnvClient):
         url: str = self._endpoint("legacyPlaybooks:legacyDeleteWorkflows", version="v1alpha")
         resp: requests.Response = self.session.post(url, json={"identifiers": identifiers}, timeout=DEFAULT_TIMEOUT)
         resp.raise_for_status()
+        raise_for_failed_delete_response(resp)
 
     def _media_upload(
         self,

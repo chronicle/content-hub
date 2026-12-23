@@ -283,3 +283,140 @@ def test_playbook_builder_skips_missing_html_widget_file(tmp_path: Path) -> None
     builder = PlaybookBuilder(playbook=playbook, playbook_path=tmp_path, out_path=tmp_path)
     builder._load_widgets_html_content()  # ruff:ignore[private-member-access]
     assert widget.data_definition.html_content == ""
+
+
+@pytest.mark.parametrize(
+    ("raw_type", "expected"),
+    [
+        ("List", ActionParamType.DDL.value),
+        ("LIST", ActionParamType.DDL.value),
+        ("MultipleChoiceParameter", ActionParamType.MULTI_CHOICE_PARAMETER.value),
+        ("WFS_Repository", ActionParamType.PLAYBOOK_NAME.value),
+        ("User_Repository", ActionParamType.USER.value),
+        ("Stages_Repository", ActionParamType.STAGE.value),
+        ("CloseCase_Reason_Repository", ActionParamType.CLOSE_CASE_REASONS.value),
+        ("CloseCase_RootCause_Repository", ActionParamType.CLOSE_ROOT_CAUSE.value),
+        ("Priorities_Repository", ActionParamType.CASE_PRIORITIES.value),
+    ],
+)
+def test_1p_action_param_type_aliases(raw_type: str, expected: int) -> None:
+    norm_action = integration_utils._normalize_action_param_type  # ruff:ignore[private-member-access]
+    assert norm_action(raw_type) == expected
+
+
+@pytest.mark.parametrize(
+    ("raw_type", "expected"),
+    [
+        ("Int", ScriptParamType.INTEGER.value),
+        ("INT", ScriptParamType.INTEGER.value),
+        ("ValuesList", ScriptParamType.VALUES.value),
+        ("ValuesAsSemicolonSeparatedString", ScriptParamType.VALUES_AS_SEMICOLON_SEPARATED.value),
+        ("VALUES_AS_SEMI_COLON_SEPARATED_STRING", ScriptParamType.VALUES_AS_SEMICOLON_SEPARATED.value),
+        ("MultiValuesSelection", ScriptParamType.MULTI_VALUE_SELECTION.value),
+    ],
+)
+def test_1p_script_param_type_aliases(raw_type: str, expected: int) -> None:
+    norm_script = integration_utils._normalize_script_param_type  # ruff:ignore[private-member-access]
+    assert norm_script(raw_type) == expected
+
+
+def test_1p_action_def_normalization() -> None:
+    action_def: SingleJson = {
+        "DisplayName": "Enrich Host",
+        "DocumentationLink": "",
+        "DynamicResults": [{"ResultName": "JsonResult", "DisplayResult": False, "ResultExample": "{}"}],
+        "Parameters": [
+            {"DisplayName": "Mode", "Type": "List", "OptionalValues": ["Fast", "Deep"]},
+            {"DisplayName": "Host", "Type": "String", "OptionalValues": []},
+            {"DisplayName": "Flags", "Type": "MultipleChoiceParameter", "OptionalValues": ["A", "B"]},
+        ],
+    }
+    integration_utils._normalize_action_def(action_def, "DemoInt")  # ruff:ignore[private-member-access]
+    assert action_def["DocumentationLink"] is None
+    assert action_def["DynamicResultsMetadata"][0]["ShowResult"] is False
+    assert action_def["Parameters"][0]["Type"] == ActionParamType.DDL.value
+    assert action_def["Parameters"][0]["OptionalValues"] == ["Fast", "Deep"]
+    assert action_def["Parameters"][1]["Type"] == ActionParamType.STRING.value
+    assert action_def["Parameters"][1]["OptionalValues"] is None
+    assert action_def["Parameters"][2]["Type"] == ActionParamType.MULTI_CHOICE_PARAMETER.value
+    assert action_def["Parameters"][2]["OptionalValues"] == ["A", "B"]
+
+
+def test_1p_connector_def_normalization() -> None:
+    conn_def: SingleJson = {
+        "DisplayName": "Alert Connector",
+        "DocumentationLink": "",
+        "Rules": [{"DisplayName": "Block Rule", "Type": "BLOCK_LIST"}],
+        "Parameters": [{"DisplayName": "Retries", "Type": "Int", "Advanced": True}],
+    }
+    integration_utils._normalize_connector_def(conn_def, "DemoInt")  # ruff:ignore[private-member-access]
+    assert conn_def["DocumentationLink"] is None
+    assert conn_def["IsConnectorRulesSupported"] is True
+    assert conn_def["Rules"][0]["RuleName"] == "Block Rule"
+    assert conn_def["Rules"][0]["RuleType"] == ConnectorRuleType.DISALLOW_LIST.value
+    assert conn_def["Parameters"][0]["IsAdvanced"] is True
+    assert conn_def["Parameters"][0]["Type"] == ScriptParamType.INTEGER.value
+
+
+def test_1p_integration_metadata_normalization(caplog: pytest.LogCaptureFixture) -> None:
+    int_def: SingleJson = {"Custom": False, "PythonVersion": "V3_7"}
+    with caplog.at_level("WARNING"):
+        integration_utils._apply_integration_def_defaults(int_def, "DemoInt")  # ruff:ignore[private-member-access]
+    assert int_def["IsCustom"] is False
+    assert int_def["PythonVersion"] == 3
+    assert "3.7" in caplog.text
+
+
+def test_1p_widget_def_normalization() -> None:
+    widget_def: SingleJson = {
+        "Title": "1P Widget",
+        "Type": "JSON_RESULTS",
+        "DefaultSize": "ONE_THIRD_WIDTH",
+        "DataDefinition": {"type": "ENTITIES_HIGHLIGHT", "widgetDefinitionScope": "ALERT"},
+        "ConditionsGroup": {
+            "LogicalOperator": "OR",
+            "Conditions": [{"FieldName": "score", "Value": "5", "MatchType": "LESSER_THAN"}],
+        },
+    }
+    integration_utils._normalize_widget_def(widget_def, "DemoInt")  # ruff:ignore[private-member-access]
+    parsed_widget = ActionWidgetMetadata.from_built("1P Widget", widget_def)
+    assert parsed_widget.type_ is WidgetType.JSON_RESULT
+    assert parsed_widget.default_size is WidgetSize.THIRD_WIDTH
+    assert parsed_widget.data_definition.type is WidgetType.ENTITIES_HIGHLIGHTS
+    assert parsed_widget.condition_group is not None
+    assert parsed_widget.condition_group.logical_operator.value == 1
+    assert parsed_widget.condition_group.conditions[0].match_type.value == 4
+
+
+def test_normalize_1p_null_rule_type_show_result_and_omitted_proto3_condition_defaults() -> None:
+    dyn_results: list[SingleJson] = [
+        {"ResultName": "JsonResult", "ShowResult": None, "DisplayResult": False},
+        {"ResultName": "ScriptResult", "ShowResult": True, "DisplayResult": False},
+    ]
+    integration_utils._normalize_dynamic_results(dyn_results)  # ruff:ignore[private-member-access]
+    assert dyn_results[0]["ShowResult"] is False
+    assert dyn_results[1]["ShowResult"] is True
+
+    conn_def: SingleJson = {
+        "Name": "Null RuleType Conn",
+        "Rules": [{"Name": "Block Rule", "RuleType": None, "Type": "BLOCK_LIST"}],
+        "Parameters": [],
+    }
+    integration_utils._normalize_connector_def(conn_def, "DemoInt")  # ruff:ignore[private-member-access]
+    assert conn_def["Rules"][0]["RuleType"] == ConnectorRuleType.DISALLOW_LIST.value
+
+    widget_omitted_defaults: SingleJson = {
+        "Title": "Proto3 Default Widget",
+        "Type": "HTML",
+        "DefaultSize": "FULL_WIDTH",
+        "DataDefinition": {"type": "HTML"},
+        "ConditionsGroup": {
+            "Conditions": [{"FieldName": "status"}],
+        },
+    }
+    integration_utils._normalize_widget_def(widget_omitted_defaults, "DemoInt")  # ruff:ignore[private-member-access]
+    parsed = ActionWidgetMetadata.from_built("Proto3 Default Widget", widget_omitted_defaults)
+    assert parsed.condition_group is not None
+    assert parsed.condition_group.logical_operator.value == 0
+    assert parsed.condition_group.conditions[0].match_type.value == 0
+    assert parsed.condition_group.conditions[0].value is None
