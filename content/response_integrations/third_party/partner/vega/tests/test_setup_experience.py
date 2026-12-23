@@ -102,13 +102,20 @@ def test_an_alert_names_its_signal_and_carries_where_it_came_from(world):
     assert alert.name == signal.name
     assert alert.extensions["vega_signal_id"] == signal.display_id
     assert alert.extensions["vega_data_sources"] == "Okta"
-    assert alert.extensions["vega_detection_source"] == "Built-in"
+    assert alert.extensions["vega_detection_source"] == "Security product"
     assert alert.extensions["vega_signal_labels"] == "vip, okta"
     assert alert.extensions["Severity"] == alert.extensions["vega_signal_severity"].capitalize()
 
 
 @pytest.mark.parametrize(
-    ("from_vega", "shown"), [("builtin", "Built-in"), ("custom", "Custom"), ("partner", "partner"), (None, "")]
+    ("from_vega", "shown"),
+    [
+        ("custom", "Vega detection"),
+        ("builtin", "Security product"),
+        ("agent", "Vega agent"),
+        ("partner", "partner"),
+        (None, ""),
+    ],
 )
 def test_an_alert_shows_the_detection_origin_in_words(from_vega, shown):
     assert AlertPackager._detection_source_label(from_vega) == shown

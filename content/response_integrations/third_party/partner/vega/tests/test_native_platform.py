@@ -73,6 +73,50 @@ def _priority(author, at, text="Case priority changed from High to Critical", al
     return _record("PRIORITY_CHANGED", author, at, {"kind": 11, "comment": text, "newValueJson": "100"}, alert)
 
 
+# ------------------------------------------------------------------ what the analyst wrote on a close
+
+
+_CLOSE_ENDING = " \nAll attached playbooks and playbook blocks have been terminated.\nAll Alerts were closed."
+_TWO_PARAGRAPHS = "The sign-in is the user's own travel.\n\nConfirmed with the manager:\n- same laptop\n- same phone"
+
+
+@pytest.mark.parametrize(
+    ("recorded", "read"),
+    [
+        ("Approved scan." + _CLOSE_ENDING, "Approved scan."),
+        (_TWO_PARAGRAPHS + _CLOSE_ENDING, _TWO_PARAGRAPHS),
+        (_CLOSE_ENDING, ""),
+        ("", ""),
+        (" \nA line a later SecOps version adds by itself.", ""),
+        ("Approved scan.", "Approved scan."),
+    ],
+)
+def test_a_closing_comment_is_read_whole_and_without_what_secops_adds(monkeypatch, recorded, read):
+    closed = _record("CASE_CLOSED", "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", 1000, {"kind": 9, "comment": recorded})
+    api = _platform(monkeypatch, {("GET", "/cases/1023/caseWallRecords"): _Response({"caseWallRecords": [closed]})})
+    monkeypatch.setattr(secops_cases, "get_soar_client", lambda soar: api)
+    assert secops_cases.read_closing_comment(object(), 1023) == read
+
+    legacy = {
+        "activityKind": 9,
+        "description": f"Case closed root cause: Other\nReason: Not Malicious\nComment: {recorded}",
+    }
+    soar_only = SimpleNamespace(get_case_close_comment=lambda case_id: _Response({"objectsList": [{}, legacy]}))
+    monkeypatch.setattr(secops_cases, "get_soar_client", lambda soar: soar_only)
+    assert secops_cases.read_closing_comment(object(), 1023) == read
+
+
+def test_a_close_record_that_cannot_be_read_is_an_error_and_a_missing_one_is_no_comment(monkeypatch):
+    api = _platform(monkeypatch, {("GET", "/cases/1023/caseWallRecords"): _Response({"error": {"code": 503}}, 503)})
+    monkeypatch.setattr(secops_cases, "get_soar_client", lambda soar: api)
+    with pytest.raises(Exception):
+        secops_cases.read_closing_comment(object(), 1023)
+    for answer in ({"caseWallRecords": []}, {}, {"objectsList": []}):
+        empty = SimpleNamespace(get_case_close_comment=lambda case_id, answer=answer: _Response(answer))
+        monkeypatch.setattr(secops_cases, "get_soar_client", lambda soar, empty=empty: empty)
+        assert secops_cases.read_closing_comment(object(), 1023) == ""
+
+
 # ---------------------------------------------------------------------- who changed a priority
 
 

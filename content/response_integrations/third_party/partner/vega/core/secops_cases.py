@@ -16,6 +16,7 @@ from TIPCommon.rest.soar_api import (
     rename_case,
     validate_response,
 )
+from TIPCommon.rest.soar_platform_clients.api_client_factory import get_soar_client
 from TIPCommon.utils import get_sdk_api_uri, platform_supports_1p_api
 
 from .constants import ALERT_GROUPING_LIMIT_PATH, ALERT_GROUPING_REOPEN_PATH
@@ -46,6 +47,13 @@ BY_SYSTEM, BY_AUTOMATION, BY_PERSON = "system", "automation", "person"
 # SecOps sets a reopened case to its highest alert's priority right after it records the reopening.
 _REOPEN_RESET_MS = 5000
 _SETTINGS_PAGE_SIZE = 1000
+_CASE_CLOSED_KIND = 9
+_COMMENT_LABEL_RE = re.compile(r"^Comment:", re.MULTILINE)
+# SecOps writes these below the analyst's comment when it records a close.
+_CLOSE_RECORD_ENDINGS = (
+    "all attached playbooks and playbook blocks have been terminated",
+    "all alerts were closed",
+)
 _PRODUCT_CATEGORY = "PRODUCT_NAME"
 _GROUP_BY_SOURCE_ID = "SOURCE_GROUPING_IDENTIFIER"
 _DATA_FIELDS = ("activityData", "newValue")
@@ -154,6 +162,29 @@ def merged_sources(soar: Any, case_id: Any) -> set[str] | None:
     for record in records:
         sources.update(_merged_case_ids(record))
     return sources
+
+
+def read_closing_comment(soar: Any, case_id: Any) -> str:
+    """What the analyst wrote when the case was last closed, or "" when nothing was written.
+
+    TIPCommon's own reader keeps the first line only, which cuts a reasoning
+    of several paragraphs short.
+    """
+    response = get_soar_client(soar).get_case_close_comment(case_id)
+    validate_response(response, validate_json=True)
+    answer = response.json()
+    if "objectsList" in answer:
+        closed = (row for row in answer["objectsList"] or [] if row.get("activityKind") == _CASE_CLOSED_KIND)
+        _, *after_label = _COMMENT_LABEL_RE.split(str(next(closed, {}).get("description") or ""), maxsplit=1)
+        text = "".join(after_label)
+    else:
+        record = next(iter(answer.get("caseWallRecords") or []), {})
+        text = str(json.loads(record.get("activityDataJson") or "{}").get("comment") or "")
+    lines = text.splitlines()
+    if not lines or not lines[0].strip():
+        return ""
+    endings = (at for at, line in enumerate(lines) if line.strip().casefold().startswith(_CLOSE_RECORD_ENDINGS))
+    return "\n".join(lines[: next(endings, len(lines))]).strip()
 
 
 def _expand(fields: list[str]) -> SingleJson | None:

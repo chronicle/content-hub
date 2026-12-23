@@ -2,9 +2,21 @@
 
 from __future__ import annotations
 
+import re
+
+_EMAIL_RE = re.compile(r"([A-Za-z0-9])[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+\.[A-Za-z]{2,})")
+
+
+def mask_emails(text: object) -> str:
+    """``dana@example.com`` as ``d***@example.com``: enough to tell who is meant, and no address in a log."""
+    return _EMAIL_RE.sub(r"\1***@\2", str(text or "").strip())
+
 
 class VegaException(Exception):
-    """General exception for Vega manager operations."""
+    """General exception for Vega manager operations. Vega's messages repeat what they were asked, emails too."""
+
+    def __init__(self, message: object = "") -> None:
+        super().__init__(mask_emails(message))
 
 
 class VegaValidationException(VegaException):

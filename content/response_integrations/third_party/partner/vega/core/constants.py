@@ -294,6 +294,10 @@ MSG_INVALID_ACCESS_KEY_ID = "The Access Key ID is incorrect. Enter a valid Acces
 MSG_INVALID_API_ROOT = (
     "The API Root is incorrect or unreachable. Enter a valid Vega HTTPS URL, for example https://api.vega.io."
 )
+MSG_REDIRECTED = (
+    "The API Root answered with a redirect, which is not followed so that the Access Key goes nowhere else. Enter the "
+    "address of the Vega API itself, for example https://api.vega.io."
+)
 MSG_LOGIN_FAILED = (
     "Vega did not accept the Access Key, or Vega is temporarily unavailable. "
     "Check the Access Key and the Access Key ID, then try again."

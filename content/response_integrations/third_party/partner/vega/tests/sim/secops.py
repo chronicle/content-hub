@@ -593,7 +593,7 @@ class SecOps:
         definition = (self.custom_field_definitions or {}).get(name)
         return case.custom_fields.get(int(definition["id"])) if definition else None
 
-    def get_case_close_comment(self, chronicle_soar: Any, case_id: Any) -> str:
+    def read_closing_comment(self, soar: Any, case_id: Any) -> str:
         return self._case(case_id).closure.get("comment", "")
 
     def list_secops_users(self, soar: Any) -> list[dict[str, Any]]:

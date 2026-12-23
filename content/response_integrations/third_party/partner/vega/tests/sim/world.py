@@ -41,7 +41,7 @@ JOB_PATCHES = (
     "ensure_product_tag_rule",
     "alert_grouping_limit",
     "reopens_closed_cases",
-    "get_case_close_comment",
+    "read_closing_comment",
     "set_case_description",
     "set_case_title",
     "list_secops_users",

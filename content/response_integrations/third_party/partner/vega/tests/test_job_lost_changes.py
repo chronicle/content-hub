@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 
-from vega.tests.sim.modules import constants
+import pytest
+
+from vega.tests.sim.modules import constants, job_step_modules
 from vega.tests.sim.secops import CLOSED
 from vega.tests.sim.vega import _error
 
@@ -183,6 +185,117 @@ def test_a_late_close_reason_that_agrees_with_the_verdict_changes_nothing(world)
     assert incident.user_status == "RESOLVED"
     assert world.vega.verdicts_received == []
     assert incident.verdict == "SUSPICIOUS"
+
+
+def _closure_answers(world, rows):
+    """SecOps answers without an error, and what it answers does not say how the case was closed."""
+    served = world._soar_job.get_case_closure_details
+    answer = {"rows": rows}
+    world._soar_job.get_case_closure_details = lambda case_ids: (
+        served(case_ids) if answer["rows"] is None else answer["rows"]
+    )
+    return answer
+
+
+_WITHOUT_A_REASON = pytest.mark.parametrize(
+    "rows", [[], [{}], [{"reason": None, "rootCause": "", "comment": ""}], [{"reason": " ", "rootCause": "Other"}]]
+)
+
+
+@_WITHOUT_A_REASON
+def test_a_close_waits_for_a_reason_secops_shows_a_moment_later(world, rows):
+    """Resolved at once, the incident would keep Suspicious and Vega would never get the analyst's reasoning."""
+    incident, case = _one_case(world, ai_verdict="SUSPICIOUS")
+    world.secops.analyst_close(case, "NotMalicious", "Legit action", "Confirmed with the user.")
+    answer = _closure_answers(world, rows)
+    world.cycle(1, connector=False)
+    assert incident.user_status == "OPEN"
+    answer["rows"] = None
+    world.cycle(5, connector=False)
+    assert incident.user_status == "RESOLVED"
+    assert world.vega.verdicts_received == [
+        {
+            "value": "BENIGN",
+            "reasoning": "Closed in Google SecOps as Not malicious (Legit action): Confirmed with the user.",
+        }
+    ]
+    assert len([row for row in incident.comments if "Closed in Google SecOps" in row["text"]]) == 1
+
+
+def test_a_close_that_keeps_suspicious_still_teaches_vega_when_its_reason_shows_a_moment_later(world):
+    incident, case = _one_case(world, ai_verdict="SUSPICIOUS")
+    world.secops.analyst_close(case, "Malicious", "Phishing", "Credentials reset")
+    answer = _closure_answers(world, [])
+    world.cycle(1, connector=False)
+    answer["rows"] = None
+    world.cycle(5, connector=False)
+    assert incident.verdict == "SUSPICIOUS"
+    assert world.vega.verdicts_received == [
+        {"value": "SUSPICIOUS", "reasoning": "Closed in Google SecOps as Malicious (Phishing): Credentials reset"}
+    ]
+
+
+@_WITHOUT_A_REASON
+def test_a_close_whose_reason_shows_after_the_incident_was_resolved_still_sets_the_verdict(world, rows):
+    incident, case = _one_case(world, ai_verdict="SUSPICIOUS")
+    world.secops.analyst_close(case, "NotMalicious", "Legit action", "Confirmed with the user.")
+    answer = _closure_answers(world, rows)
+    world.cycle(10, connector=False)
+    assert incident.user_status == "RESOLVED"
+    assert world.vega.verdicts_received == []
+    answer["rows"] = None
+    world.cycle(35, connector=False)
+    assert incident.analyst_verdict == "BENIGN"
+    assert len(world.vega.verdicts_received) == 1
+
+
+def test_a_case_closed_without_any_reason_resolves_its_incident_once_and_is_then_left_alone(world):
+    incident, case = _one_case(world, ai_verdict="SUSPICIOUS")
+    world.secops.analyst_close(case, "Malicious")
+    _closure_answers(world, [])
+    _runs_45_minutes_apart(world, 16)
+    comments = len(incident.comments)
+    world.logger.lines.clear()
+    _runs_45_minutes_apart(world, 6)
+    assert incident.user_status == "RESOLVED"
+    assert incident.verdict == "SUSPICIOUS"
+    assert len(incident.comments) == comments
+    assert not world.logger.messages("warn") and not world.logger.messages("error")
+
+
+def test_a_closing_comment_secops_could_not_show_at_first_becomes_the_reasoning(world, monkeypatch):
+    incident, case = _one_case(world, ai_verdict="SUSPICIOUS")
+    world.secops.analyst_close(case, "NotMalicious", "Legit action", "Confirmed with the user.")
+    _closure_answers(world, [{"reason": "NotMalicious", "rootCause": "Legit action"}])
+    served = world.secops.read_closing_comment
+    outage = {"on": True}
+
+    def read_closing_comment(soar, case_id):
+        if outage["on"]:
+            raise RuntimeError("502 Server Error: Bad Gateway")
+        return served(soar, case_id)
+
+    monkeypatch.setattr(job_step_modules["two_way"], "read_closing_comment", read_closing_comment)
+    world.cycle(1, connector=False)
+    assert incident.user_status == "OPEN"
+    outage["on"] = False
+    world.cycle(5, connector=False)
+    assert incident.user_status == "RESOLVED"
+    assert world.vega.verdicts_received[0]["reasoning"].endswith("Confirmed with the user.")
+
+
+def test_a_closing_comment_secops_never_shows_does_not_hold_the_resolution_back(world, monkeypatch):
+    incident, case = _one_case(world, ai_verdict="SUSPICIOUS")
+    world.secops.analyst_close(case, "NotMalicious", "Legit action", "Confirmed with the user.")
+    _closure_answers(world, [{"reason": "NotMalicious", "rootCause": "Legit action"}])
+
+    def unreadable(soar, case_id):
+        raise RuntimeError("502 Server Error: Bad Gateway")
+
+    monkeypatch.setattr(job_step_modules["two_way"], "read_closing_comment", unreadable)
+    world.cycle(10, connector=False)
+    assert incident.user_status == "RESOLVED"
+    assert world.vega.verdicts_received == [{"value": "BENIGN"}]
 
 
 def test_an_assignment_vega_refused_once_is_sent_again_when_the_case_changes(world):

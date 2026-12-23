@@ -150,7 +150,7 @@ class TestTags:
         world.secops.analyst_add_tag(case, "SecOps test")
         world.settle()
         assert incident.labels == ["finance", "SecOps test"]
-        assert any("SecOps test" in line for line in world.logger.messages("info"))
+        assert any("1 Vega label(s) added to" in line for line in world.logger.messages("info"))
         world.secops.analyst_remove_tag(case, "finance")
         world.settle()
         assert incident.labels == ["SecOps test"]

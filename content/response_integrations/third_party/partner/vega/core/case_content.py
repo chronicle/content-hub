@@ -369,6 +369,8 @@ def _reasoning(incident: SingleJson) -> str:
 
 # The forms status_sync.secops_closure_summary writes, and nothing else that starts with the same words.
 _OWN_CLOSING_NOTE = re.compile(r"Closed in Google SecOps(?: as [A-Za-z ]+)?(?: \([^)]*\))?(?::|\.$)")
+# SecOps shows a link in an insight in the browser's own dark blue, which its dark theme makes unreadable.
+_LINK_COLOR = "#4285F4"
 _INSIGHT_LINK_MAX_CHARS = 500
 # Fingerprints of this insight carry this mark. One without it was taken of an earlier form of the insight.
 INSIGHT_FINGERPRINT_MARK = "4:"
@@ -430,7 +432,10 @@ def build_incident_insight(incident: SingleJson, timeline: list[SingleJson] | No
     if link:
         target = html.escape(link, quote=True)
         label = html.escape(f"Open {display_id} in Vega" if display_id else "Open in Vega")
-        head = f"<p><a href='{target}' target='_blank' rel='noopener noreferrer'>{label}</a></p>"
+        head = (
+            f"<p><a href='{target}' target='_blank' rel='noopener noreferrer' style='color:{_LINK_COLOR}'>"
+            f"{label}</a></p>"
+        )
     # Vega correlates almost every incident itself: one a person created says so.
     creator = _text(record.get("createdBy"))
     origin = f"<p>Created in Vega by {html.escape(creator)}</p>" if creator and creator.casefold() != "vega" else ""

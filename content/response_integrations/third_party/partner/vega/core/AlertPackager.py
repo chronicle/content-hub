@@ -35,7 +35,7 @@ from .mapping import (
     signal_ticket_id,
     soar_meta,
 )
-from .utils import parse_iso_timestamp, safe_log
+from .utils import parse_iso_timestamp, write_log
 
 
 def _source_url(link: str) -> str:
@@ -68,7 +68,7 @@ def _also_in_incidents(record: SingleJson, current_incident_id: str) -> str:
     return ",".join(others)
 
 
-_DETECTION_SOURCE_LABELS = {"builtin": "Built-in", "custom": "Custom"}
+_DETECTION_SOURCE_LABELS = {"custom": "Vega detection", "builtin": "Security product", "agent": "Vega agent"}
 
 
 def _detection_source_label(value: Any) -> str:
@@ -208,7 +208,7 @@ def _attach_vega_alert_events(
         alert.events.append(build_signal_summary_event_dict(record, parent_start, parent_end))
         return
     if len(record.get("alert_events") or []) > cap:
-        safe_log(
+        write_log(
             logger_instance,
             "info",
             "Vega signal %s has %s raw events; attaching the first %s (Max Events in Alert).",

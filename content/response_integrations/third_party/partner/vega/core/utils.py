@@ -466,7 +466,7 @@ def validate_connector_fields(config: ConnectorConfig) -> None:
         raise VegaValidationException(format_connector_field_errors(errors))
 
 
-def safe_log(logger_obj, level: str, msg: str, *args) -> None:
+def write_log(logger_obj, level: str, msg: str, *args) -> None:
     text = msg
     if args:
         try:

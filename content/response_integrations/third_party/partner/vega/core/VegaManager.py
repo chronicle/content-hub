@@ -44,6 +44,7 @@ from .constants import (
     MSG_LOGIN_FAILED,
     MSG_NOT_FOUND,
     MSG_RATE_LIMIT,
+    MSG_REDIRECTED,
     MSG_SERVER_ERROR,
     MSG_TIMEOUT,
     OPEN_USER_STATUSES,
@@ -72,6 +73,7 @@ from .exceptions import (
     VegaUnauthorizedException,
     VegaUnavailableException,
     VegaValidationException,
+    mask_emails,
 )
 from .mapping import is_graphql_alert_id, record_display_id, record_id
 from .rate_limit import (
@@ -82,7 +84,7 @@ from .rate_limit import (
     retry_after_from_response,
 )
 from .session_cache import SessionCache, session_expiry
-from .utils import classify_credential_error, normalize_api_root, require_secret, safe_log
+from .utils import classify_credential_error, normalize_api_root, require_secret, write_log
 from .vega_events import read_alerts_events
 
 logger = logging.getLogger(__name__)
@@ -159,7 +161,7 @@ class VegaManager:
         self.origin_filter_supported = True
 
     def log(self, level: str, msg: str, *args: Any) -> None:
-        safe_log(self.logger, level, msg, *args)
+        write_log(self.logger, level, msg, *args)
 
     def _url(self, path: str) -> str:
         return f"{self.api_root}{path}"
@@ -185,6 +187,8 @@ class VegaManager:
 
     def _raise_http(self, response: Any, path: str = "") -> None:
         status = response.status_code
+        if 300 <= status < 400:
+            raise VegaConnectionException(MSG_REDIRECTED)
         classified = classify_credential_error(self._response_error_text(response))
         if classified:
             raise VegaUnauthorizedException(classified)
@@ -216,6 +220,9 @@ class VegaManager:
         requests = _requests()
         kwargs.setdefault("timeout", self.timeout)
         kwargs.setdefault("verify", self.verify_ssl)
+        # requests drops only the Authorization header when a redirect leads to another host: the access key of a
+        # login and the session header of a query would go along.
+        kwargs["allow_redirects"] = False
         self.pacer.wait(self.deadline)
         if self.deadline is not None and self._clock() >= self.deadline:
             raise VegaDeadlineException("The time limit of this run was reached.")
@@ -336,7 +343,7 @@ class VegaManager:
                 classified = classify_credential_error(message)
                 if classified:
                     raise VegaUnauthorizedException(classified)
-                detail = str(message or "").strip() or "Vega request failed. Please try again."
+                detail = mask_emails(message) or "Vega request failed. Please try again."
                 if is_rate_limit_error(first):
                     self._wait_rate_limit("GraphQL", retry_after_from_error(first))
                     continue

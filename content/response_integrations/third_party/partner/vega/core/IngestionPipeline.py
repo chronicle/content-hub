@@ -58,10 +58,10 @@ from .utils import (
     parse_iso_timestamp,
     parse_lookback_minutes,
     resolve_incident_filters,
-    safe_log,
     to_graphql_enum,
     to_iso,
     utc_now,
+    write_log,
 )
 
 if TYPE_CHECKING:
@@ -156,7 +156,7 @@ class IngestionPipeline:
         self._sent = 0
 
     def _log(self, level: str, msg: str, *args: Any) -> None:
-        safe_log(self.logger, level, msg, *args)
+        write_log(self.logger, level, msg, *args)
 
     # ------------------------------------------------------------------ Vega reads
 

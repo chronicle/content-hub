@@ -122,7 +122,7 @@ def sync_title(
     if not _same_text(current, expected):
         try:
             set_case_title(run.soar, int(detail.id_), expected)
-            run.log.info(f"Case {detail.id_}: title set to {expected!r}.")
+            run.log.info(f"Case {detail.id_}: title updated.")
         except Exception as exc:
             run.log.warn(f"Unable to set the title of case {detail.id_}: {exc}")
             return
@@ -227,7 +227,7 @@ def sync_tags(
     if pending:
         try:
             add_tags_to_case_in_bulk(run.soar, [case_id], pending)
-            run.log.info(f"Case {case_id}: added tag(s) {', '.join(pending)}.")
+            run.log.info(f"Case {case_id}: added {len(pending)} tag(s).")
             case_now.update({name.casefold(): name for name in pending if not is_integration_tag(name)})
             linked |= {name.casefold() for name in pending if name.casefold() in vega_now}
         except Exception as exc:
@@ -321,7 +321,7 @@ def sync_vega_labels(
                 continue
             written.update(dict.fromkeys(found, attached))
             run.log.info(
-                f"Case {case_id}: Vega label(s) {', '.join(found)} {'added to' if attached else 'removed from'} "
+                f"Case {case_id}: {len(found)} Vega label(s) {'added to' if attached else 'removed from'} "
                 "the incident, as on the case."
             )
         run.index.pop(constants.LABELS_REFUSED_INDEX_KEY, None)
@@ -496,9 +496,12 @@ def sync_custom_fields(run: SyncRun, case_id: int, state: CaseSyncState, inciden
         # SecOps refused the request itself, for example a value that is not among the options of a list
         # field an administrator defined differently. Each field is tried by itself, once; a refused value
         # is not sent again until it changes.
+        names = {field_id: name for name, field_id in run.field_ids.items()}
         for field_id, value in values.items():
             try:
                 set_case_custom_fields(run.soar, case_id, {field_id: value})
             except Exception as error:
-                run.log.warn(f"SecOps did not accept {value!r} for a Vega custom field of case {case_id}: {error}")
+                run.log.warn(
+                    f"SecOps did not accept the value of custom field '{names[field_id]}' of case {case_id}: {error}"
+                )
     state.custom_fields = fingerprint

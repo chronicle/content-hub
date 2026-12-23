@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 from collections import Counter
+from contextlib import suppress
 from typing import TYPE_CHECKING
 
 from TIPCommon.base.job.job_case import JobCase
-from TIPCommon.rest.soar_api import (
-    get_case_close_comment,
-)
 
 from . import constants
 from .case_content import (
@@ -34,6 +32,7 @@ from .mapping import (
 from .secops_cases import (
     list_secops_users,
     read_case_comments,
+    read_closing_comment,
     reopen_case,
 )
 from .status_sync import (
@@ -55,7 +54,14 @@ _OPEN, _CLOSED = "open", "closed"
 
 # Syncs that wait for SecOps to say how a case was closed before its incident is resolved without a verdict.
 _CLOSURE_READ_RETRIES = 2
+# Later syncs, about three hours of them, on which SecOps may answer without a reason before the case counts as
+# closed without one.
+_CLOSURE_EMPTY_ANSWERS = 10
 _OWED_VERDICT = "owed_verdict"
+
+
+class _NoCloseReason(Exception):
+    """SecOps answered, but its answer does not say how the case was closed."""
 
 
 def _note_earlier(copied: list[str], texts: list[str]) -> None:
@@ -168,13 +174,13 @@ def secops_user_for(run: SyncRun, emails: list[str]) -> tuple[str, list[str]]:
     return "", []
 
 
-def assign_case(run: SyncRun, case_id: int, names: list[str], alert_identifier: str) -> str:
-    """Assign the case, trying the display name first and then the user name. Returns the name that worked."""
+def assign_case(run: SyncRun, case_id: int, names: list[str], alert_identifier: str) -> None:
+    """Assign the case, trying the display name first and then the user name."""
     error: Exception | None = None
     for name in names[:3]:
         try:
             run.soar.assign_case(name, str(case_id), alert_identifier)
-            return name
+            return
         except Exception as exc:
             error = error or exc
     raise error or RuntimeError("no user name to assign")
@@ -258,16 +264,20 @@ def sync_assignee(
             wanted_owner = role
         else:
             if added:
-                run.log.info(f"Case {case_id}: no SecOps user has the email of the Vega assignee ({', '.join(added)}).")
+                run.log.info(f"Case {case_id}: no SecOps user has the email of its new Vega assignee.")
             wanted_owner = owner
     if wanted_owner != owner and writable:
         names = secops_user_for(run, [wanted_owner])[1] if _is_person(wanted_owner) else [wanted_owner]
         alerts = list(job_case.case_detail.alerts or [])
         try:
-            used = assign_case(run, case_id, names, str(getattr(alerts[0], "identifier", None) or "") if alerts else "")
+            assign_case(run, case_id, names, str(getattr(alerts[0], "identifier", None) or "") if alerts else "")
             run.log.info(
-                f"Case {case_id}: assigned to {used}, "
-                + ("the Vega assignee." if _is_person(wanted_owner) else "as the Vega incident has no assignee here.")
+                f"Case {case_id}: assigned to "
+                + (
+                    "the Vega assignee."
+                    if _is_person(wanted_owner)
+                    else f"{wanted_owner}, as the Vega incident has no assignee here."
+                )
             )
         except Exception as exc:
             run.log.warn(f"Unable to assign case {case_id}: {exc}")
@@ -285,12 +295,13 @@ def sync_assignee(
                 # only taken off the previous owner's place.
                 if not _not_a_vega_user(exc) or owner not in wanted_vega or owner in vega:
                     raise
-                run.log.info(f"Case {case_id}: {owner} is not a Vega user, so the Vega incident does not get them.")
+                run.log.info(f"Case {case_id}: its owner is not a Vega user, so the Vega incident does not get them.")
                 wanted_vega = [email for email in wanted_vega if email != owner]
                 if wanted_vega != vega:
                     run.vega.update_incidents({"incidentIds": [str(incident["id"])], "assigneeEmails": wanted_vega})
             run.log.info(
-                f"Case {case_id}: Vega assignees set to {', '.join(wanted_vega) or 'nobody'}, the case is with {owner}."
+                f"Case {case_id}: Vega assignees updated, "
+                + (f"{len(wanted_vega)} on the incident now." if wanted_vega else "nobody is on the incident now.")
             )
             vega = wanted_vega
         except STOP_ERRORS:
@@ -326,35 +337,45 @@ def _closure_row(run: SyncRun, case_id: int | str) -> SingleJson:
     return details[0] if details and isinstance(details[0], dict) else {}
 
 
-def _closure_texts(run: SyncRun, case_id: int | str, row: SingleJson) -> tuple[str, str, str]:
+def _close_reason(row: SingleJson) -> tuple[str, str]:
     reason = str(row.get("reason") or row.get("closeReason") or "").strip()
-    root_cause = str(row.get("rootCause") or row.get("root_cause") or "").strip()
+    if not reason:
+        raise _NoCloseReason("SecOps gives no close reason for it")
+    return reason, str(row.get("rootCause") or row.get("root_cause") or "").strip()
+
+
+def _closing_comment(run: SyncRun, case_id: int | str, row: SingleJson) -> str:
     comment = str(row.get("comment") or row.get("closingComment") or "").strip()
-    if not comment:
-        try:
-            comment = str(get_case_close_comment(run.soar, case_id) or "").strip()
-        except Exception as exc:
-            run.log.warn(f"Unable to read the closing comment of case {case_id}: {exc}")
-    return reason, root_cause, comment
+    return comment or read_closing_comment(run.soar, case_id)
 
 
 def secops_closure(run: SyncRun, job_case: JobCase) -> tuple[str, str, str, bool]:
     """Reason, root cause and closing comment of a closed SecOps case, and whether SecOps told how it was closed."""
     case_id = job_case.case_detail.id_
+    row: SingleJson = {}
+    reason = root_cause = comment = ""
     try:
-        return (*_closure_texts(run, case_id, _closure_row(run, case_id)), True)
+        row = _closure_row(run, case_id)
+        reason, root_cause = _close_reason(row)
+        comment = _closing_comment(run, case_id, row)
     except Exception as exc:
-        # The close reason is the analyst's verdict, so the sync is repeated first. Where SecOps still does not
-        # answer, the incident is resolved now and gets the verdict on the run that can read the reason.
+        # The close reason is the analyst's verdict and the closing comment its reasoning, and Vega takes a
+        # reasoning only with the resolution. So the sync is repeated first. Where SecOps still does not tell,
+        # the incident is resolved now and gets the verdict on the run that can read the reason.
         entry = run.index["retry"].setdefault(str(case_id), {"f": 0})
         entry["cr"] = int(entry.get("cr") or 0) + 1
         if entry["cr"] <= _CLOSURE_READ_RETRIES:
             raise
-        run.log.warn(
-            f"Unable to read how case {case_id} was closed; its incident is resolved now and gets the verdict "
-            f"once SecOps answers: {exc}"
-        )
-        return (*_closure_texts(run, case_id, {}), False)
+        if reason:
+            run.log.warn(f"Unable to read the closing comment of case {case_id}; Vega gets the verdict only: {exc}")
+        else:
+            run.log.warn(
+                f"Unable to read how case {case_id} was closed; its incident is resolved now and gets the verdict "
+                f"once SecOps tells: {exc}"
+            )
+            with suppress(Exception):
+                comment = _closing_comment(run, case_id, row)
+    return reason, root_cause, comment, bool(reason)
 
 
 def _send_owed_verdict(
@@ -367,11 +388,18 @@ def _send_owed_verdict(
     state.fields[_OWED_VERDICT] = owed
     try:
         row = _closure_row(run, case_id)
+        reason, root_cause = _close_reason(row)
+        comment = _closing_comment(run, case_id, row)
     except Exception as exc:
+        if isinstance(exc, _NoCloseReason):
+            owed["e"] = int(owed.get("e") or 0) + 1
+            if owed["e"] >= _CLOSURE_EMPTY_ANSWERS:
+                run.log.warn(f"Case {case_id} was closed without a reason; its Vega incident keeps its verdict.")
+                del state.fields[_OWED_VERDICT]
+                return
         run.log.warn(f"Still unable to read how case {case_id} was closed; its verdict is owed to Vega: {exc}")
         run.failed_writes.append("verdict")
         return
-    reason, root_cause, comment = _closure_texts(run, case_id, row)
     verdict = closure_verdict(
         reason=reason, root_cause=root_cause, comment=comment, current=str(incident.get("verdict") or "")
     )

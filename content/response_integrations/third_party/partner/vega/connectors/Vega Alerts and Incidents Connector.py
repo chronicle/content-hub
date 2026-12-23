@@ -393,7 +393,7 @@ def _secops_alert_limit(siemplify: SiemplifyConnectorExecution) -> int | None:
     """SecOps's own limit of alerts per case, or None when it cannot be read.
 
     Above it SecOps starts a second case for the same incident. The Sync
-    Alerts job merges such cases again, but a case that never splits is
+    Cases job merges such cases again, but a case that never splits is
     better, so the connector stays within the limit where it can read it.
     """
     identifier = _connector_id(siemplify)

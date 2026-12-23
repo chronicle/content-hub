@@ -21,7 +21,6 @@ class AddCaseComment(Action):
             self.soar_action,
             param_name="Comment",
             is_mandatory=True,
-            print_value=True,
             default_value="",
         )
 
