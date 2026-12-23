@@ -15,7 +15,6 @@
 from __future__ import annotations
 import json
 
-import requests
 from TIPCommon import extract_action_param
 
 from soar_sdk.ScriptResult import EXECUTION_STATE_FAILED, EXECUTION_STATE_COMPLETED
@@ -27,6 +26,7 @@ from ..core.consts import (
     NONE_CONTENT_TYPE,
     APPLICATION_JSON_CONTENT_TYPE,
 )
+from ..core.ssrf_protection import send_safe_request
 
 
 @output_handler
@@ -108,7 +108,7 @@ def main():
         else:
             request_attributes["data"] = data.encode("utf-8")
 
-        response = requests.post(**request_attributes)
+        response = send_safe_request("POST", **request_attributes)
 
         # Check for bad status code
         try:
