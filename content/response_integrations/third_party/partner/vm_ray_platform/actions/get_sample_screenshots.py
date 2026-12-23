@@ -35,7 +35,13 @@ from TIPCommon.base.action import Action, ExecutionState
 from ..core import insight_utils as insight
 
 # Import conntector related libraries
-from ..core.conf import COMMON_ACTION_ERROR_MESSAGE, GET_SAMPLE_SCREENSHOTS_SCRIPT_NAME, INTEGRATION_NAME, VMRayConfig
+from ..core.conf import (
+    CASE_WALL_ATTACHMENT_PREFIX,
+    COMMON_ACTION_ERROR_MESSAGE,
+    GET_SAMPLE_SCREENSHOTS_SCRIPT_NAME,
+    INTEGRATION_NAME,
+    VMRayConfig,
+)
 from ..core.utils_manager import (
     binary_to_base64,
     extract_zip_images,
@@ -306,7 +312,7 @@ class GetSampleScreenshots(Action):
     def _attach_zip(self, screenshots_archive: bytes, analysis_id: int | None, label: str) -> None:
         """Write the zip archive to a temporary file and attach it to the Case Wall."""
         tmp_dir = Path(tempfile.mkdtemp(prefix="vmray_screenshots_"))
-        zip_path = tmp_dir / f"screenshots_{analysis_id}.zip"
+        zip_path = tmp_dir / f"{CASE_WALL_ATTACHMENT_PREFIX}screenshots_{analysis_id}.zip"
         try:
             zip_path.write_bytes(screenshots_archive)
             self.soar_action.add_attachment(

@@ -26,7 +26,7 @@ from TIPCommon.base.action import Action, ExecutionState
 from ..core import insight_utils as insight
 
 # Import conntector related libraries
-from ..core.conf import GET_SAMPLE_IOC_SCRIPT_NAME, INTEGRATION_NAME, VMRayConfig
+from ..core.conf import CASE_WALL_ATTACHMENT_PREFIX, GET_SAMPLE_IOC_SCRIPT_NAME, INTEGRATION_NAME, VMRayConfig
 from ..core.utils_manager import build_csv_content, build_txt_content, csv_to_list, validate_integer_param
 from ..core.vmray_api_manager import VMRay
 
@@ -438,7 +438,7 @@ class GetSampleIocs(Action):
 
         try:
             for suffix, content in (("csv", csv_content), ("txt", txt_content)):
-                tmp_file_path = tmp_dir / f"sample_{self.sample_id}_iocs.{suffix}"
+                tmp_file_path = tmp_dir / f"{CASE_WALL_ATTACHMENT_PREFIX}sample_{self.sample_id}_iocs.{suffix}"
                 try:
                     self._attach_file(tmp_file_path, suffix, content)
                 except Exception as err:

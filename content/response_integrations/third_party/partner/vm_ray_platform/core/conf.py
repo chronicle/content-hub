@@ -51,6 +51,11 @@ TAG_MAX_LENGTH: int = 255
 TAG_ALLOWED_CHARS_PATTERN: str = r"^[\w.,!?;:+\-–=/$@%^&)(#\\]+$"
 
 
+# Case Wall attachments created by the actions start with this prefix. The "VMRayPlatform - Submit and Enrich Samples"
+# trigger ignores comments whose attachment name contains it, so the files we create are not submitted again.
+CASE_WALL_ATTACHMENT_PREFIX: str = "vmrayplatform_"
+
+
 class VERDICT:
     """VMRay verdict values."""
 

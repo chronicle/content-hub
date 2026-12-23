@@ -93,7 +93,7 @@ class TestGetSampleReport:
         assert result_kwargs["filename"] == f"sample_{SAMPLE_ID}.pdf"
         assert base64.b64decode(result_kwargs["file_contents"]) == PDF_BYTES
         args, kwargs = siemplify_calls.add_attachment.calls[0]
-        assert args[0].endswith(f"sample_{SAMPLE_ID}.pdf")
+        assert Path(args[0]).name == f"vmrayplatform_sample_{SAMPLE_ID}.pdf"
         assert kwargs == {"description": f"PDF report for sample {SAMPLE_ID}", "is_favorite": True}
         assert siemplify_calls.add_attachment.file_contents == [PDF_BYTES]
 

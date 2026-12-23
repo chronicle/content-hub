@@ -167,6 +167,8 @@ class TestGetSampleIocs:
         assert action_output.results.execution_state == ExecutionState.COMPLETED
         calls = siemplify_calls.add_attachment.calls
         assert [call[0][0].rsplit(".", 1)[1] for call in calls] == ["csv", "txt"]
+        # the playbook trigger ignores attachments carrying this prefix, so they are not submitted again
+        assert all(call[0][0].rsplit("/", 1)[1].startswith("vmrayplatform_") for call in calls)
         assert calls[0][1]["is_favorite"] is False
         csv_text = siemplify_calls.add_attachment.file_contents[0].decode()
         assert csv_text.splitlines()[0] == "verdict,type,value"

@@ -92,7 +92,7 @@ class TestGetSampleScreenshotsByAnalysis:
         assert action_output.results.result_value is True
         assert action_output.results.output_message == "Found 2 screenshot(s) from 1 analysis(es)."
         args, kwargs = siemplify_calls.add_attachment.calls[0]
-        assert args[0].endswith("screenshots_77.zip")
+        assert args[0].rsplit("/", 1)[1] == "vmrayplatform_screenshots_77.zip"
         assert kwargs == {"description": "Screenshots archive (sample_id=5 analysis_id=77)", "is_favorite": False}
         assert siemplify_calls.add_attachment.file_contents == [SCREENSHOTS_ZIP]
         assert siemplify_calls.create_case_insight.calls == []

@@ -24,7 +24,7 @@ from TIPCommon.base.action import Action, ExecutionState
 from ..core import insight_utils as insight
 
 # Import conntector related libraries
-from ..core.conf import GET_SAMPLE_REPORT_SCRIPT_NAME, INTEGRATION_NAME, VMRayConfig
+from ..core.conf import CASE_WALL_ATTACHMENT_PREFIX, GET_SAMPLE_REPORT_SCRIPT_NAME, INTEGRATION_NAME, VMRayConfig
 from ..core.utils_manager import binary_to_base64, validate_integer_param
 from ..core.vmray_api_manager import VMRay
 
@@ -159,7 +159,10 @@ class GetSampleReport(Action):
             The error message if the attachment failed, otherwise None.
         """
         attachment_error: str | None = None
-        tmp_file_path = Path(tempfile.mkdtemp(prefix="vmray_sample_report_")) / f"sample_{self.sample_id}.pdf"
+        tmp_file_path = (
+            Path(tempfile.mkdtemp(prefix="vmray_sample_report_"))
+            / f"{CASE_WALL_ATTACHMENT_PREFIX}sample_{self.sample_id}.pdf"
+        )
         try:
             tmp_file_path.write_bytes(sample_report)
             result = self.soar_action.add_attachment(
