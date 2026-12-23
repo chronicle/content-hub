@@ -37,6 +37,7 @@ from ..core.constants import ErrorType
 from ..core.exceptions import DefenderException, DefenderNotFoundException
 from ..core.UtilsManager import (
     ActionResultSummaryInput,
+    EndpointFailureTracker,
     classify_exception,
     classify_live_response_failure,
     get_summary_scope,
@@ -76,6 +77,7 @@ class AcquireFileAction(BaseAction):
         super().__init__(constants.ACQUIRE_FILE_SCRIPT_NAME)
         self.state: SingleJson = {}
         self.target_results: dict[str, str | None] = {}
+        self.endpoint_failures: EndpointFailureTracker = EndpointFailureTracker()
         self.run_error: Exception | None = None
         self.timeout_marker_due: bool = False
         self.summary_logged: bool = False
@@ -101,6 +103,12 @@ class AcquireFileAction(BaseAction):
             param_name="additional_data",
             default_value="{}",
         )
+        raw_save_to_case_wall = self.soar_action.parameters.get("Save To Case Wall")
+        self.params.save_to_case_wall = not (
+            raw_save_to_case_wall is False
+            or (isinstance(raw_save_to_case_wall, str) and raw_save_to_case_wall.lower() == "false")
+        )
+        self.logger.info(f"Save To Case Wall: {self.params.save_to_case_wall}")
 
     def _perform_action(self, _: Never) -> None:
         """Start the acquisition on the first run, poll it on later runs."""
@@ -163,18 +171,22 @@ class AcquireFileAction(BaseAction):
                 )
             except DefenderNotFoundException:
                 self.state["not_found"].append(identifier)
+                self.endpoint_failures.discard(identifier)
                 continue
             except Exception as error:
                 self.logger.exception(error)
                 self.state["failed"][identifier] = str(error)
-                self.state[constants.ERROR_TYPES_STATE_KEY][identifier] = classify_exception(error)[0]
+                error_type = classify_exception(error)[0]
+                self.state[constants.ERROR_TYPES_STATE_KEY][identifier] = error_type
+                self.endpoint_failures.record(identifier, error_type, error)
                 continue
 
             target = self.state["targets"].setdefault(
                 machine.id,
                 {"entities": [], "status": constants.LIVE_RESPONSE_WAITING_STATUS, "action_id": None, "error": None},
             )
-            target["entities"].append(machine.id if entity_type is None else identifier)
+            entity_key = machine.id if entity_type is None else identifier
+            target["entities"].append(entity_key)
 
     def _dispatch(self, machine_id: str, target: SingleJson) -> None:
         """Adopt an identical active GetFile, wait for another active action, or start one.
@@ -201,7 +213,10 @@ class AcquireFileAction(BaseAction):
             reason = str(error)
             self.logger.info(f"Failed to acquire file on {', '.join(target['entities'])}: {reason}")
             self.logger.exception(error)
-            _record_target_failure(target, reason, classify_exception(error)[0])
+            error_type = classify_exception(error)[0]
+            _record_target_failure(target, reason, error_type)
+            for entity in target["entities"]:
+                self.endpoint_failures.record(entity, error_type, error)
             return
 
         self.logger.info(f"Tracking GetFile action {action['id']} on machine {machine_id}.")
@@ -249,7 +264,10 @@ class AcquireFileAction(BaseAction):
             reason = str(error)
             self.logger.info(f"Failed to acquire file on {', '.join(target['entities'])}: {reason}")
             self.logger.exception(error)
-            _record_target_failure(target, reason, classify_exception(error)[0])
+            error_type = classify_exception(error)[0]
+            _record_target_failure(target, reason, error_type)
+            for entity in target["entities"]:
+                self.endpoint_failures.record(entity, error_type, error)
             return
 
         target["status"] = action.get("status")
@@ -280,14 +298,18 @@ class AcquireFileAction(BaseAction):
             reason = f"Failed to retrieve the acquired file: {error}"
             self.logger.info(f"Failed to acquire file on {', '.join(target['entities'])}: {reason}")
             self.logger.exception(error)
-            _record_target_failure(target, reason, classify_exception(error)[0])
+            error_type = classify_exception(error)[0]
+            _record_target_failure(target, reason, error_type)
+            for entity in target["entities"]:
+                self.endpoint_failures.record(entity, error_type, error)
             return
 
-        try:
-            self.soar_action.add_attachment(download_path)
-        except Exception as error:
-            # The SDK raises a bare Exception; the file is still saved locally.
-            self.logger.warn(f"Failed to attach {download_path} to the case: {error}")
+        if self.params.save_to_case_wall:
+            try:
+                self.soar_action.add_attachment(download_path)
+            except Exception as error:
+                # The SDK raises a bare Exception; the file is still saved locally.
+                self.logger.warn(f"Failed to attach {download_path} to the case: {error}")
 
         target["result"] = {
             "action": constants.ACQUIRE_FILE_ACTION_NAME,
@@ -330,6 +352,8 @@ class AcquireFileAction(BaseAction):
         """
         self.logger.error(f"Failed to acquire file on {', '.join(target['entities'])}: {reason}")
         _record_target_failure(target, reason, error_type)
+        for entity in target["entities"]:
+            self.endpoint_failures.discard(entity)
 
     def _fail_pending_targets(self, reason: str, error_type: str) -> None:
         """Mark every machine whose acquisition has not finished as failed.
@@ -510,6 +534,7 @@ class AcquireFileAction(BaseAction):
             unfinished=unfinished,
             error=self.run_error,
             error_type=ErrorType.TIMEOUT if is_marker else None,
+            endpoint_failures=self.endpoint_failures.surviving(self.target_results.get),
         )
 
     def _request_timeout_marker(self) -> None:

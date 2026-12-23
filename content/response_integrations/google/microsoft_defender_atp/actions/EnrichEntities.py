@@ -39,6 +39,7 @@ if TYPE_CHECKING:
     from TIPCommon.types import SingleJson
 
     from ..core.datamodels import Machine
+    from ..core.UtilsManager import EndpointFailureTracker
 
 
 def _enrich_machine_isolation_status(
@@ -110,6 +111,7 @@ def _enrich_by_machine_id(
     siemplify: SiemplifyAction,
     manager: MicrosoftDefenderATPManager,
     machine_id: str,
+    endpoint_failures: EndpointFailureTracker | None = None,
 ) -> tuple[dict[str, SingleJson], list[str], str, str | None]:
     """Enrich a machine directly by Machine ID, skipping the entity loop.
 
@@ -117,6 +119,7 @@ def _enrich_by_machine_id(
         siemplify: SiemplifyAction instance for action results.
         manager: Defender manager instance.
         machine_id: Target machine ID to look up and enrich.
+        endpoint_failures: Optional tracker to record caught endpoint failures for the result summary.
 
     Returns:
         Tuple of (json_result, output_messages, result, error_type), where error_type is None on success.
@@ -125,14 +128,21 @@ def _enrich_by_machine_id(
         found_machine = manager.get_machine_by_id(machine_id)
     except DefenderNotFoundException:
         siemplify.LOGGER.info(f"Machine ID {machine_id} was not enriched because nothing was found")
+        if endpoint_failures is not None:
+            endpoint_failures.discard(machine_id)
         return {}, _build_machine_id_messages(missing=machine_id), "false", ErrorType.ENDPOINT_NOT_FOUND
     except (MicrosoftDefenderATPError, DefenderException) as error:
         siemplify.LOGGER.info(f"Failed to enrich Machine ID {machine_id}: {error}")
         siemplify.LOGGER.exception(error)
-        return {}, _build_machine_id_messages(failed=machine_id), "false", classify_exception(error)[0]
+        error_type = classify_exception(error)[0]
+        if endpoint_failures is not None:
+            endpoint_failures.record(machine_id, error_type, error)
+        return {}, _build_machine_id_messages(failed=machine_id), "false", error_type
 
     _enrich_machine_isolation_status(manager, found_machine, siemplify.LOGGER)
     json_result = {machine_id: _record_enriched_machine(siemplify, found_machine, machine_id)}
+    if endpoint_failures is not None:
+        endpoint_failures.discard(machine_id)
 
     return json_result, _build_machine_id_messages(enriched=machine_id), "true", None
 
@@ -143,45 +153,75 @@ def main():
     siemplify.script_name = ENRICH_ENTITIES_SCRIPT_NAME
     siemplify.LOGGER.info("----------------- Main - Param Init -----------------")
 
-    login_api_root = extract_configuration_param(
-        siemplify,
-        provider_name=PROVIDER_NAME,
-        param_name="Login API Root",
-        default_value=LOGIN_API_ROOT_DEFAULT,
-        is_mandatory=True,
-    )
+    summary = ScopedSummaryLogger(siemplify, ENRICH_ENTITY_TYPES, None)
 
-    api_root = extract_configuration_param(
-        siemplify, provider_name=PROVIDER_NAME, param_name="Api Root", input_type=str
-    )
+    try:
+        login_api_root = extract_configuration_param(
+            siemplify,
+            provider_name=PROVIDER_NAME,
+            param_name="Login API Root",
+            default_value=LOGIN_API_ROOT_DEFAULT,
+            is_mandatory=True,
+        )
+    except Exception as error:
+        summary.log(EXECUTION_STATE_FAILED, error, ErrorType.CONFIGURATION_ERROR)
+        raise
 
-    client_id = extract_configuration_param(
-        siemplify, provider_name=PROVIDER_NAME, param_name="Client ID", input_type=str
-    )
+    try:
+        api_root = extract_configuration_param(
+            siemplify, provider_name=PROVIDER_NAME, param_name="Api Root", input_type=str
+        )
+    except Exception as error:
+        summary.log(EXECUTION_STATE_FAILED, error, ErrorType.CONFIGURATION_ERROR)
+        raise
 
-    client_secret = extract_configuration_param(
-        siemplify,
-        provider_name=PROVIDER_NAME,
-        param_name="Client Secret",
-        input_type=str,
-    )
+    try:
+        client_id = extract_configuration_param(
+            siemplify, provider_name=PROVIDER_NAME, param_name="Client ID", input_type=str
+        )
+    except Exception as error:
+        summary.log(EXECUTION_STATE_FAILED, error, ErrorType.CONFIGURATION_ERROR)
+        raise
 
-    tenant_id = extract_configuration_param(
-        siemplify,
-        provider_name=PROVIDER_NAME,
-        param_name="Azure Active Directory ID",
-        input_type=str,
-    )
+    try:
+        client_secret = extract_configuration_param(
+            siemplify,
+            provider_name=PROVIDER_NAME,
+            param_name="Client Secret",
+            input_type=str,
+        )
+    except Exception as error:
+        summary.log(EXECUTION_STATE_FAILED, error, ErrorType.CONFIGURATION_ERROR)
+        raise
 
-    verify_ssl = extract_configuration_param(
-        siemplify,
-        provider_name=PROVIDER_NAME,
-        param_name="Verify SSL",
-        input_type=bool,
-        default_value=False,
-    )
+    try:
+        tenant_id = extract_configuration_param(
+            siemplify,
+            provider_name=PROVIDER_NAME,
+            param_name="Azure Active Directory ID",
+            input_type=str,
+        )
+    except Exception as error:
+        summary.log(EXECUTION_STATE_FAILED, error, ErrorType.CONFIGURATION_ERROR)
+        raise
 
-    machine_id: str | None = extract_action_param(siemplify, param_name="Machine ID", print_value=True)
+    try:
+        verify_ssl = extract_configuration_param(
+            siemplify,
+            provider_name=PROVIDER_NAME,
+            param_name="Verify SSL",
+            input_type=bool,
+            default_value=False,
+        )
+    except Exception as error:
+        summary.log(EXECUTION_STATE_FAILED, error, ErrorType.CONFIGURATION_ERROR)
+        raise
+
+    try:
+        machine_id: str | None = extract_action_param(siemplify, param_name="Machine ID", print_value=True)
+    except Exception as error:
+        summary.log(EXECUTION_STATE_FAILED, error, ErrorType.INVALID_INPUT)
+        raise
 
     siemplify.LOGGER.info("----------------- Main - Started -----------------")
 
@@ -189,7 +229,7 @@ def main():
     failed_entities = []
     missing_entities = []
     enriched_entities = []
-    summary = ScopedSummaryLogger(siemplify, ENRICH_ENTITY_TYPES, machine_id)
+    summary.machine_id = machine_id
     error: Exception | None = None
 
     try:
@@ -224,6 +264,7 @@ def main():
 
                     enriched_entities.append(entity)
                     summary.target_results[entity.identifier] = None
+                    summary.endpoint_failures.discard(entity.identifier)
 
                     json_result[entity.identifier] = found_machine.to_json()
                     siemplify.result.add_entity_json(
@@ -238,6 +279,7 @@ def main():
                 else:
                     missing_entities.append(entity)
                     summary.target_results[entity.identifier] = ErrorType.ENDPOINT_NOT_FOUND
+                    summary.endpoint_failures.discard(entity.identifier)
                     siemplify.LOGGER.info(
                         f"Entity {entity.identifier} was not enriched because nothing was found"
                     )
@@ -253,6 +295,7 @@ def main():
 
                     enriched_entities.append(entity)
                     summary.target_results[entity.identifier] = None
+                    summary.endpoint_failures.discard(entity.identifier)
 
                     json_result[entity.identifier] = file_data.to_json()
                     siemplify.result.add_entity_json(
@@ -268,7 +311,9 @@ def main():
                     siemplify.LOGGER.error(e)
                     siemplify.LOGGER.exception(e)
                     failed_entities.append(entity)
-                    summary.target_results[entity.identifier] = classify_exception(e)[0]
+                    error_type = classify_exception(e)[0]
+                    summary.target_results[entity.identifier] = error_type
+                    summary.endpoint_failures.record(entity.identifier, error_type, e)
 
             else:
                 siemplify.LOGGER.info(
@@ -310,6 +355,7 @@ def main():
                 siemplify,
                 microsoft_defender_atp,
                 machine_id,
+                summary.endpoint_failures,
             )
             summary.target_results = {machine_id: error_type}
 

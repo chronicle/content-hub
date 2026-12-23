@@ -15,12 +15,14 @@
 from __future__ import annotations
 
 import copy
+import unittest.mock
 from typing import TYPE_CHECKING
 
 import pytest
 import requests
 from integration_testing.common import create_entity
 from integration_testing.set_meta import set_metadata
+from soar_sdk.SiemplifyAction import SiemplifyAction
 from TIPCommon.base.action import EntityTypesEnum, ExecutionState
 
 from microsoft_defender_atp.actions import CreateIsolateMachineTask
@@ -302,7 +304,7 @@ def test_create_isolate_machine_task_opposite_request_pending(
     assert common.logged_levels(caplog, error) == ["ERROR"]
     assert not _isolate_tasks(microsoft_defender_atp)
     assert common.get_summary_lines(caplog) == [
-        common.expected_summary("FAILURE", "VENDOR_ERROR", "COMPLETED", targets=1, failed=1),
+        common.expected_summary("FAILURE", "VENDOR_ERROR", "COMPLETED", targets=1, failed=1, exc_type="DefenderException"),
     ]
 
 
@@ -412,7 +414,14 @@ def test_create_isolate_machine_task_lookup_error_is_failure(
     assert "not found in ATP" not in action_output.results.output_message
     assert [task["machineId"] for task in _isolate_tasks(microsoft_defender_atp)] == [MACHINE_IP_ID]
     assert common.get_summary_lines(caplog) == [
-        common.expected_summary("PARTIAL_SUCCESS", "VENDOR_ERROR", "COMPLETED", targets=2, failed=1),
+        common.expected_summary(
+            "PARTIAL_SUCCESS",
+            "VENDOR_ERROR",
+            "COMPLETED",
+            targets=2,
+            failed=1,
+            exc_type="MicrosoftDefenderATPError",
+        ),
     ]
 
 
@@ -462,7 +471,14 @@ def test_create_isolate_machine_task_machine_id_lookup_error_is_failure(
     ]
     assert common.logged_levels(caplog, "Internal server error") == ["ERROR"]
     assert common.get_summary_lines(caplog) == [
-        common.expected_summary("FAILURE", "VENDOR_ERROR", "COMPLETED", targets=1, failed=1),
+        common.expected_summary(
+            "FAILURE",
+            "VENDOR_ERROR",
+            "COMPLETED",
+            targets=1,
+            failed=1,
+            exc_type="MicrosoftDefenderATPError",
+        ),
     ]
 
 
@@ -605,5 +621,426 @@ def test_create_isolate_machine_task_unexpected_error_summary(
             targets=1,
             failed=1,
             exc_type="ConnectionError",
+        ),
+    ]
+
+
+@set_metadata(integration_config=common.CONFIG, parameters=DEFAULT_PARAMS, entities=[HOSTNAME_ENTITY])
+def test_create_isolate_machine_task_task_error_records_http_status(
+    microsoft_defender_atp: MicrosoftDefenderATP,
+    _script_session: MicrosoftDefenderATPSession,
+    action_output: MockActionOutput,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An HTTP error while starting an isolate task records exc_type and http_status."""
+    microsoft_defender_atp.add_machine(copy.deepcopy(common.MOCK_DATA["machine_data"]))
+    monkeypatch.setattr(
+        manager_module.MicrosoftDefenderATPManager,
+        "isolate_machine",
+        common.raise_error(manager_module.MicrosoftDefenderATPError("Forbidden", status_code=403)),
+    )
+
+    CreateIsolateMachineTask.main()
+
+    assert action_output.results.result_value in (False, "false")
+    assert common.get_summary_lines(caplog) == [
+        common.expected_summary(
+            "FAILURE",
+            "PERMISSION_DENIED",
+            "COMPLETED",
+            targets=1,
+            failed=1,
+            exc_type="MicrosoftDefenderATPError",
+            http_status="403",
+        ),
+    ]
+
+
+@set_metadata(integration_config=common.CONFIG, parameters={**DEFAULT_PARAMS, "Machine ID": MACHINE_ID}, entities=[])
+def test_create_isolate_machine_task_machine_id_error_records_http_status(
+    _microsoft_defender_atp: MicrosoftDefenderATP,
+    _script_session: MicrosoftDefenderATPSession,
+    action_output: MockActionOutput,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An HTTP error in the Machine ID helper records exc_type and http_status."""
+    monkeypatch.setattr(
+        manager_module.MicrosoftDefenderATPManager,
+        "get_machine_by_id",
+        common.raise_error(manager_module.MicrosoftDefenderATPError("Bad Gateway", status_code=502)),
+    )
+
+    CreateIsolateMachineTask.main()
+
+    assert action_output.results.result_value in (False, "false")
+    assert common.get_summary_lines(caplog) == [
+        common.expected_summary(
+            "FAILURE",
+            "VENDOR_ERROR",
+            "COMPLETED",
+            targets=1,
+            failed=1,
+            exc_type="MicrosoftDefenderATPError",
+            http_status="502",
+        ),
+    ]
+
+
+_ISOLATE_GUARD_SETTINGS = [
+    "Login API Root",
+    "Api Root",
+    "Client ID",
+    "Client Secret",
+    "Azure Active Directory ID",
+    "Verify SSL",
+]
+_ISOLATE_GUARD_INPUTS = ["Isolation Type", "Comment"]
+
+
+def _guard_input_context() -> SingleJson:
+    return {
+        "target_entities": [{"item1": HOSTNAME_ENTITY.identifier, "item2": HOSTNAME_ENTITY.entity_type}],
+    }
+
+
+@pytest.mark.parametrize("param_name", _ISOLATE_GUARD_SETTINGS)
+@pytest.mark.parametrize("mode", ["missing", "empty"])
+def test_create_isolate_machine_task_guard_setting_error(
+    _microsoft_defender_atp: MicrosoftDefenderATP,
+    _script_session: MicrosoftDefenderATPSession,
+    caplog: pytest.LogCaptureFixture,
+    param_name: str,
+    mode: str,
+) -> None:
+    """A missing or empty mandatory setting logs CONFIGURATION_ERROR and re-raises the original error."""
+    config = dict(common.CONFIG)
+    if mode == "missing":
+        config.pop(param_name)
+    else:
+        config[param_name] = ""
+
+    @set_metadata(
+        integration_config=config,
+        parameters=DEFAULT_PARAMS,
+        entities=[HOSTNAME_ENTITY],
+        input_context=_guard_input_context(),
+    )
+    def _run() -> None:
+        with pytest.raises(Exception, match=f"Missing mandatory parameter {param_name}"):
+            CreateIsolateMachineTask.main()
+
+    _run()
+
+    assert common.get_summary_lines(caplog) == [
+        common.expected_summary(
+            "FAILURE",
+            "CONFIGURATION_ERROR",
+            "FAILED",
+            targets=1,
+            failed=1,
+            exc_type="Exception",
+        ),
+    ]
+
+
+@pytest.mark.parametrize("param_name", _ISOLATE_GUARD_INPUTS)
+@pytest.mark.parametrize("mode", ["missing", "empty"])
+def test_create_isolate_machine_task_guard_input_error(
+    _microsoft_defender_atp: MicrosoftDefenderATP,
+    _script_session: MicrosoftDefenderATPSession,
+    caplog: pytest.LogCaptureFixture,
+    param_name: str,
+    mode: str,
+) -> None:
+    """A missing or empty mandatory input logs INVALID_INPUT and re-raises the original error."""
+    params = dict(DEFAULT_PARAMS)
+    if mode == "missing":
+        params.pop(param_name)
+    else:
+        params[param_name] = ""
+
+    @set_metadata(
+        integration_config=common.CONFIG,
+        parameters=params,
+        entities=[HOSTNAME_ENTITY],
+        input_context=_guard_input_context(),
+    )
+    def _run() -> None:
+        with pytest.raises(Exception, match=f"Missing mandatory parameter {param_name}"):
+            CreateIsolateMachineTask.main()
+
+    _run()
+
+    assert common.get_summary_lines(caplog) == [
+        common.expected_summary(
+            "FAILURE",
+            "INVALID_INPUT",
+            "FAILED",
+            targets=1,
+            failed=1,
+            exc_type="Exception",
+        ),
+    ]
+
+
+@set_metadata(
+    integration_config=common.CONFIG,
+    parameters={},
+    entities=[HOSTNAME_ENTITY],
+    input_context=_guard_input_context(),
+)
+def test_create_isolate_machine_task_guard_preserves_first_bad_input(
+    _microsoft_defender_atp: MicrosoftDefenderATP,
+    _script_session: MicrosoftDefenderATPSession,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """When both Isolation Type and Comment are missing, Isolation Type fails first in original order."""
+    with pytest.raises(Exception, match="Missing mandatory parameter Isolation Type"):
+        CreateIsolateMachineTask.main()
+
+    assert common.get_summary_lines(caplog) == [
+        common.expected_summary("FAILURE", "INVALID_INPUT", "FAILED", targets=1, failed=1, exc_type="Exception"),
+    ]
+
+
+@set_metadata(
+    integration_config=common.CONFIG,
+    parameters=DEFAULT_PARAMS,
+    entities=[HOSTNAME_ENTITY],
+    input_context=_guard_input_context(),
+)
+def test_create_isolate_machine_task_guard_optional_machine_id_error(
+    _microsoft_defender_atp: MicrosoftDefenderATP,
+    _script_session: MicrosoftDefenderATPSession,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A failure reading optional Machine ID logs INVALID_INPUT and re-raises the original error."""
+    real_extract = CreateIsolateMachineTask.extract_action_param
+
+    def _fail_machine_id(*args: object, **kwargs: object) -> object:
+        if kwargs.get("param_name") == "Machine ID":
+            raise RuntimeError("bad machine id")
+        return real_extract(*args, **kwargs)
+
+    monkeypatch.setattr(CreateIsolateMachineTask, "extract_action_param", _fail_machine_id)
+
+    with pytest.raises(RuntimeError, match="bad machine id"):
+        CreateIsolateMachineTask.main()
+
+    assert common.get_summary_lines(caplog) == [
+        common.expected_summary("FAILURE", "INVALID_INPUT", "FAILED", targets=1, failed=1, exc_type="RuntimeError"),
+    ]
+
+
+@set_metadata(
+    integration_config={k: v for k, v in common.CONFIG.items() if k != "Api Root"},
+    parameters=DEFAULT_PARAMS,
+    entities=[HOSTNAME_ENTITY],
+    input_context=_guard_input_context(),
+)
+def test_create_isolate_machine_task_guard_broken_logger_reraises_original(
+    _microsoft_defender_atp: MicrosoftDefenderATP,
+    _script_session: MicrosoftDefenderATPSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """If summary logging raises inside a setup guard, the original parameter error still propagates."""
+    real_info = __import__("integration_testing.logger", fromlist=["Logger"]).Logger.info
+    real_warn = __import__("integration_testing.logger", fromlist=["Logger"]).Logger.warn
+
+    def _fail_summary_info(self: object, message: str, *args: object, **kwargs: object) -> None:
+        if str(message).startswith("ACTION_RESULT_SUMMARY"):
+            raise RuntimeError("logger boom")
+        real_info(self, message, *args, **kwargs)
+
+    def _fail_summary_warn(self: object, message: str, *args: object, **kwargs: object) -> None:
+        if str(message).startswith("Failed to log action result summary:"):
+            raise RuntimeError("warn boom")
+        real_warn(self, message, *args, **kwargs)
+
+    monkeypatch.setattr("integration_testing.logger.Logger.info", _fail_summary_info)
+    monkeypatch.setattr("integration_testing.logger.Logger.warn", _fail_summary_warn)
+
+    with pytest.raises(Exception, match="Missing mandatory parameter Api Root"):
+        CreateIsolateMachineTask.main()
+
+
+@set_metadata(
+    integration_config={k: v for k, v in common.CONFIG.items() if k != "Api Root"},
+    parameters=DEFAULT_PARAMS,
+    input_context={
+        "target_entities": [
+            {"item1": HOSTNAME_ENTITY.identifier, "item2": HOSTNAME_ENTITY.entity_type},
+            {"item1": "a" * 64, "item2": EntityTypesEnum.FILE_HASH.value},
+        ],
+    },
+)
+def test_create_isolate_machine_task_guard_no_lazy_load(
+    _microsoft_defender_atp: MicrosoftDefenderATP,
+    _script_session: MicrosoftDefenderATPSession,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Setup guard counts from target_entity_ids without touching target_entities or _load_target_entities."""
+    with (
+        unittest.mock.patch.object(
+            SiemplifyAction,
+            "target_entities",
+            new_callable=unittest.mock.PropertyMock,
+            side_effect=AssertionError("target_entities must not be accessed"),
+        ) as target_entities_mock,
+        unittest.mock.patch.object(SiemplifyAction, "_load_target_entities") as load_mock,
+        pytest.raises(Exception, match="Missing mandatory parameter Api Root"),
+    ):
+        CreateIsolateMachineTask.main()
+
+    assert target_entities_mock.call_count == 0
+    assert load_mock.call_count == 0
+    assert common.get_summary_lines(caplog) == [
+        common.expected_summary(
+            "FAILURE",
+            "CONFIGURATION_ERROR",
+            "FAILED",
+            targets=1,
+            failed=1,
+            skipped=1,
+            exc_type="Exception",
+        ),
+    ]
+
+
+@set_metadata(
+    integration_config=common.CONFIG,
+    parameters=DEFAULT_PARAMS,
+    entities=[HOSTNAME_ENTITY, copy.deepcopy(HOSTNAME_ENTITY), IP_ENTITY],
+)
+def test_create_isolate_machine_task_repeated_key_recovered_peer_502(
+    microsoft_defender_atp: MicrosoftDefenderATP,
+    _script_session: MicrosoftDefenderATPSession,
+    action_output: MockActionOutput,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A repeated key that fails 500 then succeeds drops its record, so the peer 502 is reported."""
+    microsoft_defender_atp.add_machine(copy.deepcopy(common.MOCK_DATA["machine_data"]))
+    microsoft_defender_atp.add_machine(copy.deepcopy(common.MOCK_DATA["machine_data_ip"]))
+    real_get_by_name = manager_module.MicrosoftDefenderATPManager.get_machines_by_name
+    calls = 0
+
+    def _fail_once(self: manager_module.MicrosoftDefenderATPManager, starts_with_name: str) -> object:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise manager_module.MicrosoftDefenderATPError("first fail", status_code=500)
+        return real_get_by_name(self, starts_with_name)
+
+    real_get_machines = manager_module.MicrosoftDefenderATPManager.get_machines
+
+    def _fail_ip_lookup(
+        self: manager_module.MicrosoftDefenderATPManager,
+        *args: object,
+        **kwargs: object,
+    ) -> object:
+        if kwargs.get("ip") is not None:
+            raise manager_module.MicrosoftDefenderATPError("peer fail", status_code=502)
+        return real_get_machines(self, *args, **kwargs)
+
+    monkeypatch.setattr(manager_module.MicrosoftDefenderATPManager, "get_machines_by_name", _fail_once)
+    monkeypatch.setattr(manager_module.MicrosoftDefenderATPManager, "get_machines", _fail_ip_lookup)
+
+    CreateIsolateMachineTask.main()
+
+    assert action_output.results.execution_state == ExecutionState.COMPLETED
+    assert common.get_summary_lines(caplog) == [
+        common.expected_summary(
+            "PARTIAL_SUCCESS",
+            "VENDOR_ERROR",
+            "COMPLETED",
+            targets=2,
+            failed=1,
+            exc_type="MicrosoftDefenderATPError",
+            http_status="502",
+        ),
+    ]
+
+
+@set_metadata(
+    integration_config=common.CONFIG,
+    parameters=DEFAULT_PARAMS,
+    entities=[HOSTNAME_ENTITY, copy.deepcopy(HOSTNAME_ENTITY)],
+)
+def test_create_isolate_machine_task_repeated_key_replaced_500_to_502(
+    _microsoft_defender_atp: MicrosoftDefenderATP,
+    _script_session: MicrosoftDefenderATPSession,
+    action_output: MockActionOutput,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A repeated key failing 500 then 502 reports the surviving 502."""
+    responses = iter(
+        [
+            manager_module.MicrosoftDefenderATPError("first fail", status_code=500),
+            manager_module.MicrosoftDefenderATPError("second fail", status_code=502),
+        ]
+    )
+
+    def _fail_each(self: manager_module.MicrosoftDefenderATPManager, starts_with_name: str) -> object:
+        raise next(responses)
+
+    monkeypatch.setattr(manager_module.MicrosoftDefenderATPManager, "get_machines_by_name", _fail_each)
+
+    CreateIsolateMachineTask.main()
+
+    assert action_output.results.execution_state == ExecutionState.COMPLETED
+    assert common.get_summary_lines(caplog) == [
+        common.expected_summary(
+            "FAILURE",
+            "VENDOR_ERROR",
+            "COMPLETED",
+            targets=1,
+            failed=1,
+            exc_type="MicrosoftDefenderATPError",
+            http_status="502",
+        ),
+    ]
+
+
+@set_metadata(
+    integration_config=common.CONFIG,
+    parameters=DEFAULT_PARAMS,
+    entities=[HOSTNAME_ENTITY, IP_ENTITY],
+)
+def test_create_isolate_machine_task_two_keys_reports_first_written(
+    _microsoft_defender_atp: MicrosoftDefenderATP,
+    _script_session: MicrosoftDefenderATPSession,
+    action_output: MockActionOutput,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """When two distinct keys both remain failed, the first-written failure is reported."""
+    monkeypatch.setattr(
+        manager_module.MicrosoftDefenderATPManager,
+        "get_machines_by_name",
+        common.raise_error(manager_module.MicrosoftDefenderATPError("first fail", status_code=500)),
+    )
+    monkeypatch.setattr(
+        manager_module.MicrosoftDefenderATPManager,
+        "get_machines",
+        common.raise_error(manager_module.MicrosoftDefenderATPError("second fail", status_code=502)),
+    )
+
+    CreateIsolateMachineTask.main()
+
+    assert action_output.results.execution_state == ExecutionState.COMPLETED
+    assert common.get_summary_lines(caplog) == [
+        common.expected_summary(
+            "FAILURE",
+            "VENDOR_ERROR",
+            "COMPLETED",
+            targets=2,
+            failed=2,
+            exc_type="MicrosoftDefenderATPError",
+            http_status="500",
         ),
     ]

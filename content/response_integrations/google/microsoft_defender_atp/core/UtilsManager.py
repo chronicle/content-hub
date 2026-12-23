@@ -49,7 +49,7 @@ from .MicrosoftDefenderATPManager import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping
+    from collections.abc import Callable, Iterable, Mapping, Sequence
 
     from soar_sdk.SiemplifyAction import SiemplifyAction
     from soar_sdk.SiemplifyDataModel import DomainEntityInfo
@@ -245,6 +245,7 @@ def create_containment_task_by_machine_id(
     manager: MicrosoftDefenderATPManager,
     machine_id: str,
     spec: ContainmentTaskSpec,
+    endpoint_failures: EndpointFailureTracker | None = None,
 ) -> ContainmentByMachineIdResult:
     """Look up a machine by Machine ID and start an isolate or unisolate task on it.
 
@@ -252,6 +253,7 @@ def create_containment_task_by_machine_id(
         manager: Defender manager instance.
         machine_id: Target machine ID.
         spec: Containment task specification.
+        endpoint_failures: Optional tracker to record caught endpoint failures for the result summary.
 
     Returns:
         The containment result containing tasks, output messages, result value,
@@ -263,6 +265,8 @@ def create_containment_task_by_machine_id(
         except DefenderNotFoundException:
             msg = f"Failed to find machine ATP by Machine ID: {machine_id}"
             spec.logger.warn(msg)
+            if endpoint_failures is not None:
+                endpoint_failures.discard(machine_id)
 
             return ContainmentByMachineIdResult(
                 tasks=[],
@@ -274,16 +278,21 @@ def create_containment_task_by_machine_id(
     except (MicrosoftDefenderATPError, DefenderException) as error:
         spec.logger.info(f"Failed to process Machine ID {machine_id}: {error}")
         spec.logger.exception(error)
+        error_type = classify_exception(error)[0]
+        if endpoint_failures is not None:
+            endpoint_failures.record(machine_id, error_type, error)
 
         return ContainmentByMachineIdResult(
             tasks=[],
             output_messages=[f"Failed to process Machine ID {machine_id}. {error}"],
             result_value="false",
-            error_type=classify_exception(error)[0],
+            error_type=error_type,
         )
 
     msg = f"{spec.action_type} machine task {task.id} {outcome} on Defender ATP Server for {machine_id}"
     spec.logger.info(msg)
+    if endpoint_failures is not None:
+        endpoint_failures.discard(machine_id)
 
     return ContainmentByMachineIdResult(tasks=[task], output_messages=[msg], result_value="true")
 
@@ -450,6 +459,67 @@ def dominant_error_type(error_types: Iterable[str]) -> str | None:
     return dominant if dominant is None or dominant in _ERROR_PRECEDENCE else ErrorType.UNKNOWN_ERROR
 
 
+@dataclasses.dataclass(frozen=True, slots=True)
+class EndpointFailure:
+    """Exception details recorded from one endpoint failure in the current invocation.
+
+    Attributes:
+        key: Final result/state key for the target.
+        error_type: Saved error type recorded for the failed target.
+        exc_type: Exception class name from classify_exception.
+        http_status: HTTP error status (>= 400) from classify_exception, or None.
+    """
+
+    key: str
+    error_type: str
+    exc_type: str
+    http_status: int | None
+
+
+class EndpointFailureTracker:
+    """Track per-target endpoint failures in write order without raising."""
+
+    def __init__(self) -> None:
+        self._records: dict[str, EndpointFailure] = {}
+
+    def record(self, key: str, error_type: str, error: BaseException) -> None:
+        """Record a caught endpoint failure for key, moving it to the end in write order. Never raise."""
+        with contextlib.suppress(Exception):
+            _, exc_type, http_status = classify_exception(error)
+            if http_status is not None and http_status < 400:
+                http_status = None
+            self._records.pop(key, None)
+            self._records[key] = EndpointFailure(key, error_type, exc_type, http_status)
+
+    def discard(self, key: str) -> None:
+        """Remove any recorded endpoint failure for key. Never raise."""
+        with contextlib.suppress(Exception):
+            self._records.pop(key, None)
+
+    def surviving(self, current_error_type: Callable[[str], str | None]) -> list[EndpointFailure]:
+        """Return recorded failures in write order whose current saved type still matches. Never raise."""
+        try:
+            return [
+                failure
+                for failure in self._records.values()
+                if current_error_type(failure.key) == failure.error_type
+            ]
+        except Exception:
+            return []
+
+
+def _get_endpoint_exception_fields(
+    failures: Sequence[EndpointFailure],
+    error_type: str | None,
+) -> tuple[str, int | None]:
+    """Return exc_type and http_status of the first failure matching error_type, or (NONE, None)."""
+    for failure in failures:
+        if failure.error_type == error_type:
+            return failure.exc_type, failure.http_status
+
+    return SUMMARY_NONE, None
+
+
 @dataclasses.dataclass(slots=True)
 class ActionResultSummaryInput:
     """Inputs required to format an ACTION_RESULT_SUMMARY log line.
@@ -463,6 +533,8 @@ class ActionResultSummaryInput:
         error_type: Error type to report instead of the dominant one.
         fallback_error_type: Run-level error type to report if nothing succeeded and no failure has a
             reason. Defaults to INVALID_INPUT.
+        run_error_type: Error type to report for error in place of its classified type.
+        endpoint_failures: Endpoint failures recorded in this invocation, in order.
     """
 
     execution_state: ExecutionState | int
@@ -472,6 +544,8 @@ class ActionResultSummaryInput:
     error: BaseException | None = None
     error_type: str | None = None
     fallback_error_type: str | None = None
+    run_error_type: str | None = None
+    endpoint_failures: Sequence[EndpointFailure] = ()
 
 
 def build_action_result_summary(summary: ActionResultSummaryInput) -> str:
@@ -483,15 +557,20 @@ def build_action_result_summary(summary: ActionResultSummaryInput) -> str:
     Returns:
         The summary line. It holds only enums and counts.
     """
+    state = ExecutionState(summary.execution_state)
+    is_marker = state is ExecutionState.IN_PROGRESS
     run_type, exc_type, http_status = classify_exception(summary.error) if summary.error else (None, SUMMARY_NONE, None)
+    if summary.error is not None and summary.run_error_type:
+        run_type = summary.run_error_type
     failed_types = [etype for etype in summary.target_results.values() if etype]
     succeeded = len(summary.target_results) - len(failed_types)
     failed = len(failed_types) + summary.unfinished
     reason = summary.error_type or dominant_error_type([*failed_types, run_type] if run_type else failed_types)
     if reason is None and not succeeded:
         reason = summary.fallback_error_type or ErrorType.INVALID_INPUT
+    if summary.error is None and not is_marker:
+        exc_type, http_status = _get_endpoint_exception_fields(summary.endpoint_failures, reason)
     outcome = "FAILURE" if not succeeded else "PARTIAL_SUCCESS" if failed else "SUCCESS"
-    state = ExecutionState(summary.execution_state)
     state_name = "TIMEDOUT" if state is ExecutionState.TIMED_OUT else state.name
 
     return (
@@ -526,6 +605,36 @@ def get_summary_scope(
     return supported, len(entities) - supported
 
 
+def get_summary_scope_from_ids(
+    siemplify: object,
+    supported_types: Iterable[str],
+    target_id: str | None = None,
+) -> tuple[int, int]:
+    """Count targets and skipped entities from siemplify.target_entity_ids without lazy-loading.
+
+    Handles (identifier, entity_type) tuples, old string format (counted as targets),
+    and a missing target_entity_ids attribute. Never raises.
+    """
+    if target_id:
+        return 1, 0
+    try:
+        raw_ids = getattr(siemplify, "target_entity_ids", None) or []
+        supported = set(supported_types)
+        targets = 0
+        skipped = 0
+        for item in raw_ids:
+            if isinstance(item, tuple) and len(item) >= 2:
+                if item[1] in supported:
+                    targets += 1
+                else:
+                    skipped += 1
+            else:
+                targets += 1
+        return targets, skipped
+    except Exception:
+        return 0, 0
+
+
 def log_action_result_summary(logger: SiemplifyLogger, get_summary: Callable[[], ActionResultSummaryInput]) -> None:
     """Log the ACTION_RESULT_SUMMARY line. Never raise.
 
@@ -555,16 +664,26 @@ class ScopedSummaryLogger:
     supported_types: tuple[str, ...]
     machine_id: str | None
     target_results: dict[str, str | None] = dataclasses.field(default_factory=dict)
+    endpoint_failures: EndpointFailureTracker = dataclasses.field(default_factory=EndpointFailureTracker)
 
-    def log(self, execution_state: ExecutionState | int, error: BaseException | None = None) -> None:
+    def log(
+        self,
+        execution_state: ExecutionState | int,
+        error: BaseException | None = None,
+        error_type: str | None = None,
+    ) -> None:
         """Build and log the ACTION_RESULT_SUMMARY line.
 
         Args:
             execution_state: Final execution state of the run.
             error: Exception that ended the run, if any.
+            error_type: Error type to report for error in place of its classified type.
         """
         def _build() -> ActionResultSummaryInput:
-            targets, skipped = get_summary_scope(self.siemplify.target_entities, self.supported_types, self.machine_id)
+            if error_type is not None:
+                targets, skipped = get_summary_scope_from_ids(self.siemplify, self.supported_types, self.machine_id)
+            else:
+                targets, skipped = get_summary_scope(self.siemplify.target_entities, self.supported_types, self.machine_id)
             unfinished = max(targets - len(self.target_results), 0) if error else 0
 
             return ActionResultSummaryInput(
@@ -573,6 +692,8 @@ class ScopedSummaryLogger:
                 skipped=skipped,
                 unfinished=unfinished,
                 error=error,
+                run_error_type=error_type,
+                endpoint_failures=self.endpoint_failures.surviving(self.target_results.get),
             )
 
         log_action_result_summary(self.siemplify.LOGGER, _build)
