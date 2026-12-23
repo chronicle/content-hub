@@ -1506,13 +1506,17 @@ List User's Groups Membership:
 
     2. Initialize the Azure Active Directory manager to establish an API connection.
 
-    3. Fetch all groups from the directory and apply the specified filters (Filter
-    Key, Logic, and Value) to create a master list of relevant groups.
+    3. For each target user (from parameter or entity), query the Microsoft Graph
+    `transitiveMemberOf` endpoint for the groups that the user is a direct or nested
+    member of, applying the 'Security Enabled Only' flag as a server-side filter and
+    requesting only summary fields unless detailed group information is requested.
 
-    4. For each target user (from parameter or entity), query Azure AD for the IDs
-    of groups they belong to, respecting the 'Security Enabled Only' flag.
+    4. Apply the specified filters (Filter Key, Logic, and Value) to the returned
+    groups and page through the results until 'Max Records To Return' is reached.
 
-    5. Match the user's group IDs against the pre-filtered list of directory groups.
+    5. Stop and report a timeout if the action execution deadline is reached, and
+    report a failure for a user whose request timed out or whose results could not
+    be fully retrieved.
 
     6. Create a data table for each user showing their memberships and attach the
     raw JSON results to the case.

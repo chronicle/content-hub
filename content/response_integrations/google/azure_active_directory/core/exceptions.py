@@ -43,3 +43,11 @@ class AzureWrongFiltersError(AzureADError):
     """
 
     pass
+
+
+class AzureADTimeoutError(AzureADError):
+    """Raised when the action execution deadline is exceeded during pagination."""
+
+
+class AzureADPaginationError(AzureADError):
+    """Raised when pagination stops early due to page limits or repeated nextLink."""
