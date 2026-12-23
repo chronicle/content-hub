@@ -137,6 +137,17 @@ class TestKeycloakManager:
         assert realm["realm"] == "corp"
         assert any("expires_in" in msg for msg in logger.warn_messages)
 
+    def test_non_dict_token_response_raises_auth_error(
+        self,
+        script_session: KeycloakSession,
+        keycloak_product: KeycloakProduct,
+    ) -> None:
+        keycloak_product.issue_token = lambda: (200, ["unexpected-list"])  # type: ignore[method-assign]
+        manager = _make_manager(script_session)
+
+        with pytest.raises(KeycloakAuthError, match="not a JSON object"):
+            manager.test_connectivity()
+
     def test_secret_is_redacted_on_token_error(
         self,
         script_session: KeycloakSession,

@@ -396,7 +396,11 @@ class KeycloakManager:
             msg = "Keycloak token endpoint returned a non-JSON response."
             raise KeycloakAuthError(msg) from exc
 
-        token = payload.get("access_token") if isinstance(payload, dict) else None
+        if not isinstance(payload, dict):
+            msg = "Keycloak token response is not a JSON object."
+            raise KeycloakAuthError(msg)
+
+        token = payload.get("access_token")
         if not isinstance(token, str) or not token:
             msg = "Keycloak token response did not include an access_token."
             raise KeycloakAuthError(msg)

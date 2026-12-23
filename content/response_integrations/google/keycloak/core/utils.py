@@ -20,6 +20,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from soar_sdk.SiemplifyDataModel import EntityTypes
+from TIPCommon.transformation import string_to_multi_value
 
 from .constants import (
     ENRICHMENT_PREFIX,
@@ -115,16 +116,7 @@ def parse_csv(raw_value: str | None) -> list[str]:
         Deduplicated list of trimmed non-empty strings preserving order.
 
     """
-    if not raw_value:
-        return []
-    seen: set[str] = set()
-    items: list[str] = []
-    for part in raw_value.split(","):
-        cleaned = part.strip()
-        if cleaned and cleaned not in seen:
-            seen.add(cleaned)
-            items.append(cleaned)
-    return items
+    return string_to_multi_value(raw_value or "", only_unique=True)
 
 
 def merge_target_users(
