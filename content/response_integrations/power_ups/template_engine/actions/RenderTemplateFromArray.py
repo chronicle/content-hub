@@ -15,14 +15,12 @@
 from __future__ import annotations
 
 import json
-from inspect import getmembers, isfunction
 
-from jinja2 import Environment
 from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
 from soar_sdk.SiemplifyAction import SiemplifyAction
 from soar_sdk.SiemplifyUtils import output_handler
 
-from ..core import JinjaFilters
+from ..core.jinja_environment import build_jinja_environment
 
 # Example Consts:
 INTEGRATION_NAME = "TemplateEngine"
@@ -87,31 +85,7 @@ def main():
         if not isinstance(input_json, list):
             input_json = [input_json]
 
-        jinja_env = Environment(
-            autoescape=True,
-            extensions=["jinja2.ext.do", "jinja2.ext.loopcontrols"],
-            trim_blocks=True,
-            lstrip_blocks=True,
-        )
-        filters = {
-            name: function
-            for name, function in getmembers(JinjaFilters)
-            if isfunction(function)
-        }
-
-        jinja_env.filters.update(filters)
-        try:
-            import CustomFilters
-
-            custom_filters = {
-                name: function
-                for name, function in getmembers(CustomFilters)
-                if isfunction(function)
-            }
-            jinja_env.filters.update(custom_filters)
-        except Exception as e:
-            siemplify.LOGGER.info("Unable to load CustomFilters")
-            siemplify.LOGGER.info(e)
+        jinja_env = build_jinja_environment(siemplify.LOGGER)
 
         result_value = ""
 
