@@ -39,6 +39,7 @@ class Product(abc.ABC):
 
     def __init__(self) -> None:
         self._users: dict[str, User] = {}
+        self._bad_request_users: set[str] = set()
         self._user_activity_events: list[UserActivityEvent] = []
         self._host_browser_details: list[Browser] = []
         self._extension_details: list[ExtensionDetails] = []
@@ -67,6 +68,14 @@ class Product(abc.ABC):
 
     def get_user(self, username: str) -> User:
         return self._users[username]
+
+    def add_bad_request_user(self, username: str) -> None:
+        """Mark a username to trigger an HTTP 400 validation error on sign-out."""
+        self._bad_request_users.add(username)
+
+    def is_bad_request_user(self, username: str) -> bool:
+        """Return whether the username should trigger an HTTP 400 error."""
+        return username in self._bad_request_users
 
     # --- user activity events ---
 
