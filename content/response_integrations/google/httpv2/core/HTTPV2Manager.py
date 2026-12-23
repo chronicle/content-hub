@@ -23,6 +23,7 @@ from TIPCommon.base.interfaces import ScriptLogger
 from . import api_utils
 from . import constants
 from .exceptions import HTTPV2DomainMismatchException
+from .ssrf_protection import RequestPolicy, normalize_host, send_safe_request
 
 
 @dataclasses.dataclass
@@ -54,15 +55,30 @@ class ApiManager:
         self.restrict_domain = api_params.restrict_domain
         self.logger = logger
 
+    def _get_allowed_host(self) -> str | None:
+        """Return normalized allowed host when restrict_domain is enabled."""
+        if not self.restrict_domain:
+            return None
+        if not self.test_url:
+            raise HTTPV2DomainMismatchException
+        return normalize_host(parse_url(self.test_url).host)
+
     def test_connectivity(self) -> None:
         """Test connectivity"""
         if (
             self.test_url is not None
             and self.auth_method != constants.AUTH_METHOD.get("ACCESS_TOKEN")
         ):
-            response = self.session.request(
+            allowed_host: str | None = self._get_allowed_host()
+            response = send_safe_request(
                 method=constants.API_REQUEST_METHODS_MAPPING.get("GET"),
                 url=self.test_url,
+                session=self.session,
+                policy=RequestPolicy(
+                    follow_redirects=True,
+                    allowed_host=allowed_host,
+                    domain_mismatch_exc=HTTPV2DomainMismatchException,
+                ),
             )
             api_utils.validate_response(response)
 
@@ -95,20 +111,13 @@ class ApiManager:
         if headers and headers.get("Cookie") and cookies:
             del headers["Cookie"]
 
-        if self.restrict_domain:
-            url_domain = parse_url(url_path).host
-            test_url_domain = parse_url(self.test_url).host
-            if url_domain != test_url_domain:
-                raise HTTPV2DomainMismatchException
+        allowed_host: str | None = self._get_allowed_host()
 
         args = {
-            "method": method,
-            "url": url_path,
             "params": params,
             "headers": headers,
             "cookies": cookies,
             "timeout": timeout,
-            "allow_redirects": follow_redirects,
             **(
                 api_utils.prepare_body_payload(body_payload, headers)
                 if body_payload
@@ -116,4 +125,14 @@ class ApiManager:
             ),
         }
 
-        return self.session.request(**args)
+        return send_safe_request(
+            method=method,
+            url=url_path,
+            session=self.session,
+            policy=RequestPolicy(
+                follow_redirects=follow_redirects,
+                allowed_host=allowed_host,
+                domain_mismatch_exc=HTTPV2DomainMismatchException,
+            ),
+            **args,
+        )
