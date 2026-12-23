@@ -658,14 +658,12 @@ class AzureADManager:
             and query.filter_value
             and query.filter_logic in (FILTER_LOGIC_EQUALS, FILTER_LOGIC_CONTAINS)
         )
-        if query.limit is not None:
-            params["$top"] = (
-                min(max(query.limit, DEFAULT_PAGE_SIZE), MAX_PAGE_SIZE)
-                if has_client_filter
-                else min(query.limit, MAX_PAGE_SIZE)
-            )
+        if has_client_filter:
+            params["$top"] = MAX_PAGE_SIZE
         else:
-            params["$top"] = DEFAULT_PAGE_SIZE
+            params["$top"] = (
+                min(query.limit, MAX_PAGE_SIZE) if query.limit else DEFAULT_PAGE_SIZE
+            )
 
         return self._paginate_user_groups_membership(
             url=url,
@@ -786,16 +784,10 @@ class AzureADManager:
         try:
             self.validate_response(response, err_msg, handle_404=True)
         except AzureADNotFoundError as error:
-            try:
-                payload = response.json()
-                error_detail = (
-                    payload.get("error", "No error message.")
-                    if isinstance(payload, dict)
-                    else payload
-                )
-            except ValueError:
-                error_detail = response.text or "No content."
-            raise AzureADNotFoundError(f"{err_msg}: {error_detail}") from error
+            payload = response.json()
+            graph_error = payload.get("error") if isinstance(payload, dict) else None
+            message = (graph_error or {}).get("message", "No error message.")
+            raise AzureADNotFoundError(f"{err_msg} {message}") from error
 
     def _paginate_user_groups_membership(
         self,

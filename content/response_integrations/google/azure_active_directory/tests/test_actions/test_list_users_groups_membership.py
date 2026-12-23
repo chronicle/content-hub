@@ -427,8 +427,10 @@ class TestListUsersGroupsMembership:
         json_results: LegacyJsonResults,
         mock_siemplify: MagicMock,
         action_params: dict[str, Any],
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """Test that client-side filtering continues across nextLink pages."""
+        monkeypatch.setattr(manager_module, "MAX_PAGE_SIZE", 100)
         group_ids = []
         for idx in range(120):
             gid = f"grp-{idx}"
@@ -811,6 +813,7 @@ class TestListUsersGroupsMembership:
         mock_siemplify.execution_deadline_unix_time_ms = 1500
         monkeypatch.setattr(ListUsersGroupsMembership, "unix_now", lambda: 1000)
         monkeypatch.setattr(manager_module, "unix_now", lambda: 2000)
+        monkeypatch.setattr(manager_module, "MAX_PAGE_SIZE", 100)
         _set_default_params(
             action_params,
             **{
@@ -859,6 +862,7 @@ class TestListUsersGroupsMembership:
             MockSiemplifyEntity(identifier=USER_EMAIL, entity_type=EntityTypes.USER)
         ]
         monkeypatch.setattr(manager_module, "MAX_PAGINATION_PAGES", 1)
+        monkeypatch.setattr(manager_module, "MAX_PAGE_SIZE", 100)
         _set_default_params(
             action_params,
             **{

@@ -31,7 +31,6 @@ from azure_active_directory.core.AzureADManager import (
 from azure_active_directory.core.AzureADParser import AzureADParser
 from azure_active_directory.core.constants import (
     CONSISTENCY_LEVEL_HEADER,
-    DEFAULT_PAGE_SIZE,
     DEFAULT_REQUEST_TIMEOUT,
     FILTER_LOGIC_CONTAINS,
     MAX_PAGE_SIZE,
@@ -719,7 +718,7 @@ def test_get_user_groups_membership_summary_params_and_headers(
 def test_get_user_groups_membership_detailed_and_security_filter(
     azure_ad_manager: AzureADManager,
 ) -> None:
-    """Checks detailed query omits $select, applies securityEnabled filter, and widens page size for client filters."""
+    """Checks detailed query omits $select, applies securityEnabled filter, and uses the max page size for client filters."""
     mock_response = MagicMock()
     mock_response.status_code = 200
     mock_response.json.return_value = {"value": []}
@@ -742,7 +741,7 @@ def test_get_user_groups_membership_detailed_and_security_filter(
     assert call_kwargs["params"] == {
         "$count": "true",
         "$filter": "securityEnabled eq true",
-        "$top": DEFAULT_PAGE_SIZE,
+        "$top": MAX_PAGE_SIZE,
     }
     assert "$select" not in call_kwargs["params"]
 
@@ -847,7 +846,7 @@ def test_get_user_groups_membership_non_positive_limit_makes_no_request(
 def test_get_user_groups_membership_raises_not_found_on_404(
     azure_ad_manager: AzureADManager,
 ) -> None:
-    """Verify HTTP 404 from transitiveMemberOf raises AzureADNotFoundError."""
+    """Verify HTTP 404 from transitiveMemberOf raises AzureADNotFoundError with the Graph message."""
     mock_response = MagicMock()
     mock_response.status_code = 404
     mock_response.json.return_value = {
@@ -856,7 +855,7 @@ def test_get_user_groups_membership_raises_not_found_on_404(
     mock_response.raise_for_status.side_effect = HTTPError("404 Not Found")
     azure_ad_manager.session.request.return_value = mock_response
 
-    with pytest.raises(AzureADNotFoundError):
+    with pytest.raises(AzureADNotFoundError, match="Azure Active Directory. User not found$"):
         azure_ad_manager.get_user_groups_membership(
             username=USER_IDENTIFIER,
             query=GroupMembershipQuery(limit=10),
@@ -873,26 +872,7 @@ def test_get_user_groups_membership_404_with_non_dict_json_raises_not_found(
     mock_response.raise_for_status.side_effect = HTTPError("404 Not Found")
     azure_ad_manager.session.request.return_value = mock_response
 
-    with pytest.raises(AzureADNotFoundError, match="unexpected"):
-        azure_ad_manager.get_user_groups_membership(
-            username=USER_IDENTIFIER,
-            query=GroupMembershipQuery(limit=10),
-        )
-
-
-def test_get_user_groups_membership_404_falls_back_to_text_when_json_unreadable(
-    azure_ad_manager: AzureADManager,
-) -> None:
-    """Verify the 404 detail falls back to the response text if the body cannot be re-read as JSON."""
-    mock_response = MagicMock()
-    mock_response.status_code = 404
-    mock_response.text = "Not Found page"
-    # First json() call (inside validate_response) succeeds; the second one fails.
-    mock_response.json.side_effect = [{"error": "x"}, ValueError("No JSON")]
-    mock_response.raise_for_status.side_effect = HTTPError("404 Not Found")
-    azure_ad_manager.session.request.return_value = mock_response
-
-    with pytest.raises(AzureADNotFoundError, match="Not Found page"):
+    with pytest.raises(AzureADNotFoundError, match="No error message."):
         azure_ad_manager.get_user_groups_membership(
             username=USER_IDENTIFIER,
             query=GroupMembershipQuery(limit=10),
