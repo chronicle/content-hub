@@ -50,22 +50,41 @@ if TYPE_CHECKING:
     from ..core.session import KeycloakSession
 
 
+class _RecordingLogger:
+    def __init__(self) -> None:
+        self.debug_messages: list[str] = []
+        self.info_messages: list[str] = []
+        self.warn_messages: list[str] = []
+        self.error_messages: list[str] = []
+
+    def debug(self, message: str) -> None:
+        self.debug_messages.append(message)
+
+    def info(self, message: str) -> None:
+        self.info_messages.append(message)
+
+    def warn(self, message: str) -> None:
+        self.warn_messages.append(message)
+
+    def error(self, message: str) -> None:
+        self.error_messages.append(message)
+
+
 def _make_manager(
     session: KeycloakSession,
     *,
     api_root: str = "https://keycloak.example.com/",
-    default_realm: str = "corp",
-    auth_realm: str | None = "master",
     client_secret: str | None = None,
+    logger: _RecordingLogger | None = None,
 ) -> KeycloakManager:
     config = KeycloakConfig(
         api_root=api_root,
-        default_realm=default_realm,
-        auth_realm=auth_realm,
+        default_realm="corp",
+        auth_realm="master",
         client_id="secops-sa",
         client_secret=str(CONFIG["Client Secret"]) if client_secret is None else client_secret,
     )
-    return KeycloakManager(config, session=session)
+    return KeycloakManager(config, logger=logger, session=session)
 
 
 class TestKeycloakManager:
@@ -94,12 +113,29 @@ class TestKeycloakManager:
         keycloak_product: KeycloakProduct,
     ) -> None:
         keycloak_product.expire_first_api_call = True
-        manager = _make_manager(script_session)
+        logger = _RecordingLogger()
+        manager = _make_manager(script_session, logger=logger)
 
         realm = manager.test_connectivity()
 
         assert realm["realm"] == "corp"
         assert keycloak_product.token_counter == 2
+        assert any("HTTP 401" in msg and "refreshing access token" in msg for msg in logger.info_messages)
+        assert all("mock-token" not in msg for msg in logger.info_messages)
+
+    def test_invalid_expires_in_logs_warning_and_uses_default_ttl(
+        self,
+        script_session: KeycloakSession,
+        keycloak_product: KeycloakProduct,
+    ) -> None:
+        keycloak_product.token_expires_in = None
+        logger = _RecordingLogger()
+        manager = _make_manager(script_session, logger=logger)
+
+        realm = manager.test_connectivity()
+
+        assert realm["realm"] == "corp"
+        assert any("expires_in" in msg for msg in logger.warn_messages)
 
     def test_secret_is_redacted_on_token_error(
         self,
@@ -149,10 +185,12 @@ class TestKeycloakManager:
         script_session: KeycloakSession,
         keycloak_product: KeycloakProduct,
     ) -> None:
-        manager = _make_manager(script_session)
+        logger = _RecordingLogger()
+        manager = _make_manager(script_session, logger=logger)
 
         user = manager.resolve_user("alice@example.com")
         assert user["id"] == "u-alice"
+        assert any("exact email" in msg for msg in logger.info_messages)
 
         keycloak_product.users_by_realm["corp"]["u-alice-2"] = {
             "id": "u-alice-2",
@@ -227,6 +265,25 @@ class TestKeycloakManager:
         params = event_req.request.kwargs["params"]
         assert params["dateFrom"] == "2025-12-14"
         assert params["dateTo"] == "2025-12-14"
+
+    def test_get_user_events_skips_and_logs_malformed_events(
+        self,
+        script_session: KeycloakSession,
+        keycloak_product: KeycloakProduct,
+    ) -> None:
+        keycloak_product.events_by_user["u-alice"].append({"type": "LOGIN_NO_TIME"})
+        logger = _RecordingLogger()
+        manager = _make_manager(script_session, logger=logger)
+        start = datetime(2025, 12, 14, 11, 30, 0, tzinfo=UTC)
+        end = datetime(2025, 12, 14, 12, 30, 0, tzinfo=UTC)
+
+        events = manager.get_user_events(
+            "u-alice",
+            query=UserEventsQuery(start_time=start, end_time=end, max_results=10),
+        )
+
+        assert len(events) == 1
+        assert any("malformed Keycloak event" in msg for msg in logger.warn_messages)
 
     def test_execute_actions_email_requires_client_id_with_redirect_uri(
         self,

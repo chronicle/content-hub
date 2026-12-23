@@ -159,7 +159,7 @@ class KeycloakProduct:
         }
 
         self.token_counter = 0
-        self.token_expires_in = 300
+        self.token_expires_in: Any = 300
         self.fail_token_status: int | None = None
         self.fail_token_body: Any = None
         self.fail_api_status: int | None = None

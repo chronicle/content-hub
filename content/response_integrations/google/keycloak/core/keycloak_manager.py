@@ -19,7 +19,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass
 from http import HTTPStatus
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import quote, urlparse
 
 import requests
@@ -52,6 +52,21 @@ if TYPE_CHECKING:
     from datetime import datetime
 
     from soar_sdk.SiemplifyAction import SiemplifyAction
+
+    class KeycloakLogger(Protocol):
+        """Minimal logger interface compatible with ``SiemplifyLogger`` and ``TIPCommon``."""
+
+        def debug(self, message: str, /) -> None:
+            """Log a debug message."""
+
+        def info(self, message: str, /) -> None:
+            """Log an informational message."""
+
+        def warn(self, message: str, /) -> None:
+            """Log a warning message."""
+
+        def error(self, message: str, /) -> None:
+            """Log an error message."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -199,25 +214,38 @@ def _expect_dict(payload: object, path: str) -> dict[str, Any]:
     return payload
 
 
-def _event_in_window(
-    event: object,
-    start_ms: int | None,
-    end_ms: int | None,
-) -> bool:
-    """Check whether a Keycloak event timestamp falls within the millisecond window.
+def _extract_event_timestamp(event: object) -> float | None:
+    """Extract a valid numeric epoch-millisecond timestamp from a Keycloak event.
 
     Args:
         event: Candidate event object from the Keycloak API.
-        start_ms: Inclusive lower timestamp bound in epoch milliseconds.
-        end_ms: Inclusive upper timestamp bound in epoch milliseconds.
 
     Returns:
-        True when the event has a numeric timestamp within the requested bounds.
+        Numeric timestamp in epoch milliseconds, or None when malformed.
 
     """
     event_time = event.get("time") if isinstance(event, dict) else None
     if isinstance(event_time, bool) or not isinstance(event_time, (int, float)):
-        return False
+        return None
+    return event_time
+
+
+def _timestamp_in_window(
+    event_time: float,
+    start_ms: int | None,
+    end_ms: int | None,
+) -> bool:
+    """Check whether an epoch-millisecond timestamp falls within the requested bounds.
+
+    Args:
+        event_time: Numeric event timestamp in epoch milliseconds.
+        start_ms: Inclusive lower timestamp bound in epoch milliseconds.
+        end_ms: Inclusive upper timestamp bound in epoch milliseconds.
+
+    Returns:
+        True when ``event_time`` lies within ``[start_ms, end_ms]``.
+
+    """
     if start_ms is not None and event_time < start_ms:
         return False
     return not (end_ms is not None and event_time > end_ms)
@@ -230,7 +258,7 @@ class KeycloakManager:
         self,
         config: KeycloakConfig,
         *,
-        logger: object = None,
+        logger: KeycloakLogger | None = None,
         session: requests.Session | None = None,
     ) -> None:
         """Initialize the Keycloak API manager.
@@ -289,6 +317,26 @@ class KeycloakManager:
         if self._access_token and self._access_token in message:
             message = message.replace(self._access_token, "[REDACTED]")
         return message
+
+    def _log_info(self, message: str) -> None:
+        """Emit a redacted informational log entry when a logger is configured.
+
+        Args:
+            message: Informational message to record.
+
+        """
+        if self.logger is not None:
+            self.logger.info(self._redact(message))
+
+    def _log_warn(self, message: str) -> None:
+        """Emit a redacted warning log entry when a logger is configured.
+
+        Args:
+            message: Warning message to record.
+
+        """
+        if self.logger is not None:
+            self.logger.warn(self._redact(message))
 
     def resolve_realm(self, realm: str | None = None) -> str:
         """Return the explicit realm override when supplied, else default_realm.
@@ -357,6 +405,9 @@ class KeycloakManager:
         try:
             ttl = max(0.0, float(raw_ttl))
         except (TypeError, ValueError):
+            self._log_warn(
+                f"Invalid 'expires_in' value in Keycloak token response; defaulting to {DEFAULT_TOKEN_TTL_SECONDS}s."
+            )
             ttl = float(DEFAULT_TOKEN_TTL_SECONDS)
 
         self._access_token = token
@@ -441,6 +492,9 @@ class KeycloakManager:
                 raise KeycloakManagerError(msg) from exc
 
             if response.status_code == HTTPStatus.UNAUTHORIZED and attempt == 0:
+                self._log_info(
+                    f"Keycloak API returned HTTP 401 for {method} {path}; refreshing access token and retrying once."
+                )
                 self._access_token = None
                 self._token_expires_at = 0.0
                 continue
@@ -595,6 +649,9 @@ class KeycloakManager:
 
         matches = self._search_users_exact(encoded_realm, "username", cleaned)
         if not matches and "@" in cleaned:
+            self._log_info(
+                f"No exact username match for '{cleaned}' in realm '{target_realm}'; retrying lookup by exact email."
+            )
             matches = self._search_users_exact(encoded_realm, "email", cleaned)
 
         if not matches:
@@ -739,7 +796,11 @@ class KeycloakManager:
             if not page:
                 break
             for event in page:
-                if _event_in_window(event, start_ms, end_ms):
+                event_time = _extract_event_timestamp(event)
+                if event_time is None:
+                    self._log_warn("Skipping malformed Keycloak event missing a numeric 'time' field.")
+                    continue
+                if _timestamp_in_window(event_time, start_ms, end_ms):
                     collected.append(event)
                     if max_results is not None and len(collected) >= max_results:
                         return collected[:max_results]
@@ -870,7 +931,13 @@ class KeycloakManager:
             brief_representation=True,
         )
         field = "path" if cleaned.startswith("/") else "name"
-        matches = [group for group in groups if isinstance(group, dict) and group.get(field) == cleaned]
+        matches: list[dict[str, Any]] = []
+        for group in groups:
+            if not isinstance(group, dict):
+                self._log_warn("Skipping malformed non-object group entry returned by Keycloak.")
+                continue
+            if group.get(field) == cleaned:
+                matches.append(group)
         if not matches:
             msg = f"User '{user_id}' is not a member of group '{cleaned}' in realm '{target_realm}'."
             raise KeycloakNotFoundError(msg)
