@@ -14,7 +14,6 @@
 
 from __future__ import annotations
 
-import logging
 from unittest.mock import MagicMock, Mock
 from urllib.parse import quote, urljoin
 
@@ -751,30 +750,18 @@ def test_get_user_groups_membership_detailed_and_security_filter(
 def test_get_user_groups_membership_paginates_with_headers_and_stops_at_limit(
     azure_ad_manager: AzureADManager,
 ) -> None:
-    """Verify pagination preserves headers/timeout on nextLink, filters non-groups, and stops at limit."""
+    """Verify pagination preserves headers/timeout on nextLink and stops at limit."""
     azure_ad_manager.timeout = DEFAULT_REQUEST_TIMEOUT
     page_1 = MagicMock()
     page_1.status_code = 200
     page_1.json.return_value = {
         "value": [
             {
-                "@odata.type": "#microsoft.graph.directoryRole",
-                "id": "role-1",
-                "displayName": "Admin Role",
-            },
-            {
                 "@odata.type": "#microsoft.graph.group",
                 "id": "g-1",
                 "displayName": "Admin Group 1",
                 "description": "First",
                 "securityEnabled": True,
-            },
-            {
-                "@odata.type": "#microsoft.graph.group",
-                "id": "g-non-sec",
-                "displayName": "Admin Non-Sec",
-                "description": "Not security",
-                "securityEnabled": False,
             },
         ],
         "@odata.nextLink": "https://graph.microsoft.com/v1.0/page2",
@@ -912,11 +899,10 @@ def test_get_user_groups_membership_404_falls_back_to_text_when_json_unreadable(
         )
 
 
-def test_get_user_groups_membership_stops_on_repeated_next_link_and_logs_warning(
+def test_get_user_groups_membership_stops_on_repeated_next_link(
     azure_ad_manager: AzureADManager,
-    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Verify pagination raises AzureADPaginationError and logs a warning on repeated nextLink."""
+    """Verify pagination raises AzureADPaginationError on repeated nextLink."""
     page_1 = MagicMock()
     page_1.status_code = 200
     page_1.json.return_value = {
@@ -945,7 +931,7 @@ def test_get_user_groups_membership_stops_on_repeated_next_link_and_logs_warning
     }
     azure_ad_manager.session.request.side_effect = [page_1, page_2]
 
-    with caplog.at_level(logging.WARNING), pytest.raises(
+    with pytest.raises(
         AzureADPaginationError, match="repeated @odata.nextLink"
     ):
         azure_ad_manager.get_user_groups_membership(
@@ -954,15 +940,13 @@ def test_get_user_groups_membership_stops_on_repeated_next_link_and_logs_warning
         )
 
     assert azure_ad_manager.session.request.call_count == 2
-    assert "repeated @odata.nextLink" in caplog.text
 
 
-def test_get_user_groups_membership_stops_at_max_pagination_pages_and_logs_warning(
+def test_get_user_groups_membership_stops_at_max_pagination_pages(
     azure_ad_manager: AzureADManager,
     monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Verify pagination raises AzureADPaginationError at MAX_PAGINATION_PAGES and logs a warning."""
+    """Verify pagination raises AzureADPaginationError at MAX_PAGINATION_PAGES."""
     monkeypatch.setattr(manager_module, "MAX_PAGINATION_PAGES", 2)
 
     def _make_page(page_index: int) -> MagicMock:
@@ -987,7 +971,7 @@ def test_get_user_groups_membership_stops_at_max_pagination_pages_and_logs_warni
         _make_page(3),
     ]
 
-    with caplog.at_level(logging.WARNING), pytest.raises(
+    with pytest.raises(
         AzureADPaginationError, match="maximum pagination page limit"
     ):
         azure_ad_manager.get_user_groups_membership(
@@ -996,16 +980,12 @@ def test_get_user_groups_membership_stops_at_max_pagination_pages_and_logs_warni
         )
 
     assert azure_ad_manager.session.request.call_count == 2
-    assert "maximum pagination page limit (2)" in caplog.text
 
 
-def test_get_user_groups_membership_stops_on_execution_deadline_and_logs_warning(
+def test_get_user_groups_membership_stops_on_execution_deadline(
     azure_ad_manager: AzureADManager,
 ) -> None:
-    """Verify pagination raises AzureADTimeoutError and logs via manager logger when deadline passes."""
-    mock_logger = MagicMock()
-    azure_ad_manager.logger = mock_logger
-
+    """Verify pagination raises AzureADTimeoutError when the execution deadline passes."""
     page_1 = MagicMock()
     page_1.status_code = 200
     page_1.json.return_value = {
@@ -1031,32 +1011,6 @@ def test_get_user_groups_membership_stops_on_execution_deadline_and_logs_warning
         )
 
     assert azure_ad_manager.session.request.call_count == 1
-    mock_logger.warn.assert_called_once()
-    assert "Execution deadline reached during pagination" in mock_logger.warn.call_args.args[0]
-
-
-def test_build_user_groups_membership_list_skips_non_dict_entries() -> None:
-    """Verify parser skips None or non-dict entries in 'value' without raising AttributeError."""
-    parser = AzureADParser()
-    raw_data = {
-        "value": [
-            None,
-            "malformed-entry",
-            42,
-            {
-                "@odata.type": "#microsoft.graph.group",
-                "id": GROUP_ID,
-                "displayName": "Valid Group",
-                "securityEnabled": True,
-            },
-        ]
-    }
-
-    groups = parser.build_user_groups_membership_list(raw_data)
-
-    assert len(groups) == 1
-    assert groups[0].id == GROUP_ID
-    assert groups[0].name == "Valid Group"
 
 
 def _make_next_link_page(page_index: int, has_next: bool) -> MagicMock:

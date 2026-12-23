@@ -686,7 +686,7 @@ class TestListUsersGroupsMembership:
         ]
         assert len(membership_calls) == 1
 
-    def test_list_groups_http_timeout_reports_timeout_not_no_groups(
+    def test_list_groups_http_timeout_reports_entity_failure_not_no_groups(
         self,
         _product: AzureADProduct,
         script_session: AzureADSession,
@@ -694,7 +694,7 @@ class TestListUsersGroupsMembership:
         mock_siemplify: MagicMock,
         action_params: dict[str, Any],
     ) -> None:
-        """Test that a 60s HTTP timeout surfaces TIMEDOUT instead of 'No groups were found'."""
+        """Test that a request timeout is reported as an entity failure, not 'No groups were found'."""
         mock_siemplify.target_entities = [
             MockSiemplifyEntity(identifier=USER_EMAIL, entity_type=EntityTypes.USER)
         ]
@@ -705,10 +705,10 @@ class TestListUsersGroupsMembership:
 
         main()
 
-        assert action_output.status == EXECUTION_STATE_TIMEDOUT
+        assert action_output.status == EXECUTION_STATE_COMPLETED
         assert action_output.result_value is False
-        assert "timed out" in action_output.output_message.lower()
-        assert USER_EMAIL in action_output.output_message
+        assert "Failed to retrieve groups" in action_output.output_message
+        assert f"{USER_EMAIL}: Request timed out." in action_output.output_message
         assert "No groups were found" not in action_output.output_message
         assert "were not found" not in action_output.output_message
 
@@ -810,7 +810,7 @@ class TestListUsersGroupsMembership:
         ]
         mock_siemplify.execution_deadline_unix_time_ms = 1500
         monkeypatch.setattr(ListUsersGroupsMembership, "unix_now", lambda: 1000)
-        monkeypatch.setattr(manager_module.time, "time", lambda: 2.0)
+        monkeypatch.setattr(manager_module, "unix_now", lambda: 2000)
         _set_default_params(
             action_params,
             **{

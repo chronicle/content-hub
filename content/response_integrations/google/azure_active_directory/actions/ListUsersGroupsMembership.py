@@ -177,7 +177,6 @@ def main():
             login_api_root=login_api_root,
             force_check_connectivity=True,
             timeout=DEFAULT_REQUEST_TIMEOUT,
-            logger=siemplify.LOGGER,
         )
 
         usernames = (
@@ -188,8 +187,8 @@ def main():
 
         mapped_filter_key = GROUP_FILTER_KEYS_MAPPING.get(filter_key)
         membership_query = GroupMembershipQuery(
-            only_security_enabled_groups=bool(only_security_enabled_groups),
-            detailed_groups_information=bool(detailed_groups_information),
+            only_security_enabled_groups=only_security_enabled_groups,
+            detailed_groups_information=detailed_groups_information,
             filter_key=mapped_filter_key,
             filter_value=filter_value,
             filter_logic=filter_logic,
@@ -248,10 +247,8 @@ def main():
                 skipped_entities = usernames[idx + 1 :]
                 break
             except requests.Timeout as e:
-                siemplify.LOGGER.error(
-                    f"Request timed out while processing entity {username}: {e}"
-                )
-                timed_out_entities.append(username)
+                siemplify.LOGGER.exception(e)
+                error_entities.append(f"{username}: Request timed out.")
             except AzureADPaginationError as e:
                 siemplify.LOGGER.error(
                     f"Pagination stopped early while processing entity {username}: {e}"
@@ -310,13 +307,10 @@ def main():
 
         if not successful_entities:
             result_value = False
-            if status != EXECUTION_STATE_TIMEDOUT:
-                if timed_out_entities:
-                    status = EXECUTION_STATE_TIMEDOUT
-                elif not error_entities:
-                    output_messages = [
-                        f"No groups were found in {INTEGRATION_DISPLAY_NAME}."
-                    ]
+            if status != EXECUTION_STATE_TIMEDOUT and not error_entities:
+                output_messages = [
+                    f"No groups were found in {INTEGRATION_DISPLAY_NAME}."
+                ]
 
         if filter_value is None and filter_key != SELECT_ONE_FILTER_KEY:
             output_messages.append(
@@ -325,15 +319,6 @@ def main():
 
         output_message = "\n".join(output_messages)
 
-    except requests.Timeout as e:
-        siemplify.LOGGER.error(
-            f"Action {LIST_USERS_GROUPS_MEMBERSHIPS_SCRIPT_NAME} timed out: {e}"
-        )
-        status = EXECUTION_STATE_TIMEDOUT
-        result_value = False
-        output_message = (
-            f"Action {LIST_USERS_GROUPS_MEMBERSHIPS_SCRIPT_NAME} timed out. Reason: {e}."
-        )
     except Exception as e:
         siemplify.LOGGER.error(
             f"Error executing action {LIST_USERS_GROUPS_MEMBERSHIPS_SCRIPT_NAME}."

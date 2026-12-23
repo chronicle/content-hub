@@ -77,10 +77,9 @@ PERMISSION_ERROR_INDICATORS: list[str] = [
     "403", "Forbidden", "Insufficient privileges", "Authorization_RequestDenied"
 ]
 
-DEFAULT_REQUEST_TIMEOUT = 60
-DEFAULT_PAGE_SIZE = 100
-MAX_PAGE_SIZE = 999
-MAX_PAGINATION_PAGES = 100
-USER_GROUPS_SUMMARY_SELECT_FIELDS = "id,displayName,description,securityEnabled"
-CONSISTENCY_LEVEL_HEADER = {"ConsistencyLevel": "eventual"}
-GRAPH_GROUP_ODATA_TYPE = "#microsoft.graph.group"
+DEFAULT_REQUEST_TIMEOUT: int = 60
+DEFAULT_PAGE_SIZE: int = 100
+MAX_PAGE_SIZE: int = 999
+MAX_PAGINATION_PAGES: int = 100
+USER_GROUPS_SUMMARY_SELECT_FIELDS: str = "id,displayName,description,securityEnabled"
+CONSISTENCY_LEVEL_HEADER: dict[str, str] = {"ConsistencyLevel": "eventual"}

@@ -17,7 +17,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from .constants import (
-    GRAPH_GROUP_ODATA_TYPE,
     GROUP_MEMBERS_FILTER_USER_DISPLAY_NAME,
     GROUP_MEMBERS_FILTER_USER_MAIL_NAME,
     GROUP_MEMBERS_FILTER_USER_PRINCIPAL_NAME,
@@ -191,7 +190,6 @@ class AzureADParser:
         filter_value: str | None = None,
         filter_logic: str | None = None,
         filter_key: str | None = None,
-        only_security_enabled_groups: bool = False,
     ) -> list[Group]:
         """Build a filtered list of Group objects from a user's transitiveMemberOf page.
 
@@ -200,8 +198,6 @@ class AzureADParser:
             filter_value: Optional filter value applied against ``filter_key``.
             filter_logic: Optional filter logic (``Equal`` or ``Contains``).
             filter_key: Optional Group attribute name (``name`` or ``description``).
-            only_security_enabled_groups: If True, keep only groups with
-                ``securityEnabled`` set to True.
 
         Returns:
             Filtered Group objects for the page.
@@ -209,13 +205,6 @@ class AzureADParser:
         raw_items = raw_data.get("value") or []
         groups: list[Group] = []
         for item in raw_items:
-            if not isinstance(item, dict):
-                continue
-            odata_type = item.get("@odata.type")
-            if odata_type and odata_type != GRAPH_GROUP_ODATA_TYPE:
-                continue
-            if only_security_enabled_groups and not item.get("securityEnabled"):
-                continue
             groups.append(self.build_siemplify_group_object(item))
 
         return filter_items(

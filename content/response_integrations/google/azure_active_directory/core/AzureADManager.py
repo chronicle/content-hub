@@ -15,14 +15,13 @@
 from __future__ import annotations
 
 import itertools
-import logging
-import time
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Union
 from urllib.parse import urljoin
 
 import requests
+from soar_sdk.SiemplifyUtils import unix_now
 
 from . import datamodels
 from .AzureADParser import AzureADParser
@@ -52,15 +51,7 @@ from .exceptions import (
 from .utils import sanitize_odata_filter_value
 
 if TYPE_CHECKING:
-    from typing import Protocol
-
-    from TIPCommon.base.interfaces.logger import Logger
     from TIPCommon.types import SingleJson
-
-    class _WarnLogger(Protocol):
-        def warn(self, msg: str, /) -> None: ...
-
-_LOGGER = logging.getLogger(__name__)
 
 DEFAULT_ORDER_BY = "ASC"
 DEFAULT_ORDER_BY_FIELD = "displayName"
@@ -129,7 +120,6 @@ class AzureADManager:
         login_api_root=DEFAULT_LOGIN_API_ROOT,
         force_check_connectivity=False,
         timeout: int | float | None = None,
-        logger: Logger | logging.Logger | _WarnLogger | None = None,
     ):
         self.api_root = api_root.rstrip("/") + "/"
         self.login_api_root = login_api_root.rstrip("/") + "/"
@@ -137,7 +127,6 @@ class AzureADManager:
         self.client_secret = client_secret
         self.tenant = tenant
         self.timeout = timeout
-        self.logger = logger
         self.session = requests.Session()
         self.session.verify = verify_ssl
         self.access_token = self.generate_token(
@@ -693,7 +682,6 @@ class AzureADManager:
             filter_key=query.filter_key,
             max_pages=MAX_PAGINATION_PAGES,
             execution_deadline_unix_time_ms=execution_deadline_unix_time_ms,
-            only_security_enabled_groups=query.only_security_enabled_groups,
         )
 
     def test_connectivity(self):
@@ -782,15 +770,6 @@ class AzureADManager:
         if not response.status_code == NO_CONTENT_STATUS_CODE:
             raise AzureADError(error_message)
 
-    def _log_warning(self, message: str) -> None:
-        if self.logger is not None:
-            if hasattr(self.logger, "warn"):
-                self.logger.warn(message)
-            else:
-                self.logger.warning(message)
-        else:
-            _LOGGER.warning(message)
-
     def _validate_user_groups_membership_response(
         self, response: requests.Response, err_msg: str
     ) -> None:
@@ -822,9 +801,7 @@ class AzureADManager:
         self,
         url,
         parser_method,
-        method=None,
         params=None,
-        body=None,
         headers: dict[str, str] | None = None,
         limit=None,
         err_msg=None,
@@ -833,43 +810,49 @@ class AzureADManager:
         filter_key=None,
         max_pages: int | None = None,
         execution_deadline_unix_time_ms: int | None = None,
-        **parser_kwargs: object,
     ):
-        """
-        Paginate a user's transitive group memberships with bounded paging.
+        """Paginate a user's transitive group memberships with bounded paging.
 
         Used only by ``get_user_groups_membership``; other listing methods keep
         using ``_paginate_results``.
-        :param method: {str} The method of the request (GET, POST, PUT, DELETE, PATCH)
-        :param url: {str} The url to send request to
-        :param parser_method: {str} The name of parser method to build the result
-        :param params: {dict} The params of the request
-        :param body: {dict} The json payload of the request
-        :param headers: {dict} Additional headers for the request (also sent on nextLink pages)
-        :param limit: {int} The limit of the results to fetch
-        :param err_msg: {str} The message to display on error
-        :param filter_value: {string} What value should be used in the filter
-        :param filter_logic: {string} What filter logic should be applied.
-        :param filter_key: {string} What filter key should be applied.
-        :param max_pages: {int} Maximum number of pages to fetch before raising
-            AzureADPaginationError. None (default) means no page limit.
-        :param execution_deadline_unix_time_ms: {int} Optional Unix ms deadline to stop pagination.
-        :return: {list} List of results
+
+        Args:
+            url: The url to send the request to.
+            parser_method: The name of the parser method that builds the result.
+            params: The query params of the first request.
+            headers: Additional headers for the request (also sent on nextLink
+                pages).
+            limit: The maximum number of results to return.
+            err_msg: The message to display on error.
+            filter_value: What value should be used in the filter.
+            filter_logic: What filter logic should be applied.
+            filter_key: What filter key should be applied.
+            max_pages: Maximum number of pages to fetch. None (default) means
+                no page limit.
+            execution_deadline_unix_time_ms: Optional Unix ms deadline to stop
+                pagination.
+
+        Returns:
+            List of results, up to ``limit``.
+
+        Raises:
+            AzureADPaginationError: If the page limit is reached or Graph
+                returns a repeated ``@odata.nextLink``.
+            AzureADTimeoutError: If the execution deadline is reached before
+                all pages are fetched.
         """
-        method = method or "GET"
         err_msg = err_msg or "Unable to get results"
         params = params or {}
         page_limit = max(max_pages, 1) if max_pages is not None else None
 
         request_kwargs = {
             "params": params,
-            "json": body,
             **self._timeout_kwargs(),
         }
         if headers:
             request_kwargs["headers"] = headers
 
-        response = self.session.request(method, url, **request_kwargs)
+        response = self.session.request("GET", url, **request_kwargs)
         self._validate_user_groups_membership_response(response, err_msg)
         response_json: SingleJson = response.json()
         results = getattr(self.parser, parser_method)(
@@ -877,7 +860,6 @@ class AzureADManager:
             filter_value=filter_value,
             filter_logic=filter_logic,
             filter_key=filter_key,
-            **parser_kwargs,
         )
         seen_next_links: set[str] = {url}
 
@@ -890,31 +872,25 @@ class AzureADManager:
                 break
 
             if next_link in seen_next_links:
-                warning_msg = (
+                raise AzureADPaginationError(
                     f"Detected repeated @odata.nextLink during pagination; "
                     f"stopping after {page_num} page(s)."
                 )
-                self._log_warning(warning_msg)
-                raise AzureADPaginationError(warning_msg)
 
             if page_limit is not None and page_num >= page_limit:
-                warning_msg = (
+                raise AzureADPaginationError(
                     f"Reached maximum pagination page limit ({page_limit}); "
                     f"stopping with {len(results)} result(s)."
                 )
-                self._log_warning(warning_msg)
-                raise AzureADPaginationError(warning_msg)
 
             if (
                 execution_deadline_unix_time_ms is not None
-                and int(time.time() * 1000) >= execution_deadline_unix_time_ms
+                and unix_now() >= execution_deadline_unix_time_ms
             ):
-                warning_msg = (
+                raise AzureADTimeoutError(
                     f"Execution deadline reached during pagination after "
                     f"{page_num} page(s); stopping with {len(results)} result(s)."
                 )
-                self._log_warning(warning_msg)
-                raise AzureADTimeoutError(warning_msg)
 
             seen_next_links.add(next_link)
 
@@ -922,7 +898,7 @@ class AzureADManager:
             if headers:
                 next_kwargs["headers"] = headers
 
-            response = self.session.request(method, next_link, **next_kwargs)
+            response = self.session.request("GET", next_link, **next_kwargs)
             self._validate_user_groups_membership_response(response, err_msg)
             response_json: SingleJson = response.json()
             results.extend(
@@ -931,7 +907,6 @@ class AzureADManager:
                     filter_value=filter_value,
                     filter_logic=filter_logic,
                     filter_key=filter_key,
-                    **parser_kwargs,
                 )
             )
         return results[:limit] if limit else results
