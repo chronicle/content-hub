@@ -22,6 +22,7 @@ connector's "Include Plaintext Secrets" option:
     view on the case wall, and the JSON result. Those values are stored in the
     SecOps case permanently; enable the option only with explicit sign-off.
 """
+
 from __future__ import annotations
 
 from soar_sdk.ScriptResult import (
@@ -36,7 +37,7 @@ from TIPCommon.transformation import construct_csv
 from ..core import datamodels
 from ..core.Constants import (
     GET_WATCHLIST_EXPOSURES_SCRIPT_NAME,
-    INTEGRATION_NAME,
+    INTEGRATION_IDENTIFIER,
 )
 
 SCRIPT_NAME = GET_WATCHLIST_EXPOSURES_SCRIPT_NAME
@@ -78,7 +79,7 @@ def main() -> None:
             # see the exposures at a glance, then keep the full detail in the
             # case-wall data table and JSON result.
             siemplify.create_case_insight(
-                triggered_by=INTEGRATION_NAME,
+                triggered_by=INTEGRATION_IDENTIFIER,
                 title=EXPOSURES_TABLE_NAME,
                 content=datamodels.build_case_insight_html(rows),
                 entity_identifier="",
@@ -88,13 +89,9 @@ def main() -> None:
             siemplify.result.add_data_table(EXPOSURES_TABLE_NAME, construct_csv(rows))
             siemplify.result.add_result_json({"exposures": json_rows})
             result_value = len(rows)
-            output_message = (
-                f"Presented {len(rows)} SpyCloud Watchlist exposure(s) from the case."
-            )
+            output_message = f"Presented {len(rows)} SpyCloud Watchlist exposure(s) from the case."
         else:
-            output_message = (
-                "No SpyCloud Watchlist exposures were found on the alerts in this case."
-            )
+            output_message = "No SpyCloud Watchlist exposures were found on the alerts in this case."
 
     except Exception as error:
         siemplify.LOGGER.error(f'Error executing action "{SCRIPT_NAME}". Reason: {error}')
@@ -104,9 +101,7 @@ def main() -> None:
         output_message = f'Error executing action "{SCRIPT_NAME}". Reason: {error}'
 
     siemplify.LOGGER.info("----------------- Main - Finished -----------------")
-    siemplify.LOGGER.info(
-        f"status: {status}, result_value: {result_value}, output_message: {output_message}"
-    )
+    siemplify.LOGGER.info(f"status: {status}, result_value: {result_value}, output_message: {output_message}")
     siemplify.end(output_message, result_value, status)
 
 

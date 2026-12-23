@@ -10,6 +10,13 @@ from soar_sdk.SiemplifyConnectorsDataModel import AlertInfo
 VENDOR = "SpyCloud"
 PRODUCT = "SpyCloud Enterprise"
 
+# Readable name for the pull that collected a record, used for case tags.
+COLLECTION_LABELS = {
+    "watchlist": "Published",
+    "watchlist_modification": "Modified",
+    "compass": "Compass",
+}
+
 
 def first_present(record: dict[str, Any], keys: list[str]) -> Any | None:
     for key in keys:
@@ -76,9 +83,15 @@ def get_udm_additional(udm_event: dict[str, Any]) -> dict[str, Any]:
 
 
 def get_mapped_alert_severity(udm_event: dict[str, Any]) -> int | None:
-    """
-    Final SecOps/SOAR-facing severity from the converter.
+    """Read the final SecOps/SOAR-facing severity from the converter.
+
     Expected values: 40, 60, 80, 100
+
+    Args:
+        udm_event: UDM event produced by the converter.
+
+    Returns:
+        The ``security_result.severity`` value as an int, or None if missing or non-numeric.
     """
     security_result = get_udm_security_result(udm_event)
     value = security_result.get("severity")
@@ -90,9 +103,15 @@ def get_mapped_alert_severity(udm_event: dict[str, Any]) -> int | None:
 
 
 def get_source_spycloud_severity(udm_event: dict[str, Any]) -> int | None:
-    """
-    Original SpyCloud source severity preserved in extensions.
+    """Read the original SpyCloud source severity preserved in extensions.
+
     Expected values: 2, 5, 20, 25, 30
+
+    Args:
+        udm_event: UDM event produced by the converter.
+
+    Returns:
+        The ``extensions.severity`` value as an int, or None if missing or non-numeric.
     """
     extensions = get_udm_extensions(udm_event)
     value = extensions.get("severity")
@@ -159,12 +178,18 @@ def get_best_identifier_from_udm(udm_event: dict[str, Any]) -> str:
 
 
 def build_stable_alert_id_from_udm(udm_event: dict[str, Any]) -> str:
+    """Build a deterministic alert ID for a UDM event.
+
+    Args:
+        udm_event: UDM event to identify.
+
+    Returns:
+        ``spycloud:<id>`` using the first record identifier found in extensions, or
+        ``spycloud:<sha256>`` of the event's identifying fields when none is present.
+    """
     extensions = get_udm_extensions(udm_event)
 
-    direct_id = first_present(
-        extensions,
-        ["document_id", "log_id", "infected_machine_id", "record_id", "id"]
-    )
+    direct_id = first_present(extensions, ["document_id", "log_id", "infected_machine_id", "record_id", "id"])
     if direct_id:
         return f"spycloud:{direct_id}"
 
@@ -201,9 +226,16 @@ def build_stable_alert_id_from_udm(udm_event: dict[str, Any]) -> str:
 
 
 def map_priority_from_mapped_severity(mapped_severity: Any) -> int:
-    """
-    The converter already normalizes severity into the SecOps-style scale.
-    Reuse it directly for alert priority.
+    """Derive the alert priority from the already-normalized severity.
+
+    The converter normalizes severity into the SecOps-style scale, so it is
+    reused directly for alert priority.
+
+    Args:
+        mapped_severity: Normalized severity value from the UDM event.
+
+    Returns:
+        The severity clamped to at most 100, or 60 when it is missing, non-numeric, or negative.
     """
     try:
         numeric = int(mapped_severity)
@@ -280,6 +312,64 @@ def build_event_name_from_udm(udm_event: dict[str, Any]) -> str:
     return metadata.get("event_type") or "SpyCloud UDM Event"
 
 
+def build_grouping_identifier_from_udm(udm_event: dict[str, Any]) -> str:
+    """Return the key SecOps uses to group alerts into one case.
+
+    Alerts with the same ``source_grouping_identifier`` are grouped into the
+    same case, so every exposure for one person (or, for malware and Compass
+    records with no user, one infected machine) lands together.
+
+    Args:
+        udm_event: UDM event to group.
+
+    Returns:
+        ``SpyCloud:<identifier>``, with the identifier lowercased.
+    """
+    return f"SpyCloud:{get_best_identifier_from_udm(udm_event).strip().lower()}"
+
+
+def _date_part(value: object) -> str:
+    """Return the ``YYYY-MM-DD`` part of a SpyCloud date or timestamp, or ``""``."""
+    return str(value).strip()[:10] if value not in (None, "") else ""
+
+
+def build_alert_description_from_udm(udm_event: dict[str, Any]) -> str:
+    """Summarize an exposure in one line for the alert and case description.
+
+    For example: ``Plaintext Credential Exposure (severity 20) for jane@acme.com:
+    published by SpyCloud on 2026-12-10, modified on 2026-12-15. Breach:
+    Combolist.`` Parts with no data are left out, and the modified date is shown
+    only when it differs from the publish date.
+
+    Args:
+        udm_event: UDM event to describe.
+
+    Returns:
+        The one-line description.
+    """
+    extensions = get_udm_extensions(udm_event)
+    exposure = build_event_name_from_udm(udm_event).removeprefix("SpyCloud ")
+    severity = get_source_spycloud_severity(udm_event)
+    severity_text = f" (severity {severity})" if severity is not None else ""
+    description = f"{exposure}{severity_text} for {get_best_identifier_from_udm(udm_event)}"
+
+    published = _date_part(extensions.get("spycloud_publish_date"))
+    modified = _date_part(extensions.get("record_modification_date"))
+    dates = []
+    if published:
+        dates.append(f"published by SpyCloud on {published}")
+    if modified and modified != published:
+        dates.append(f"modified on {modified}")
+    if dates:
+        description += ": " + ", ".join(dates)
+    description += "."
+
+    breach_title = first_present(extensions, ["title", "short_title"])
+    if breach_title:
+        description += f" Breach: {breach_title}."
+    return description
+
+
 def get_udm_event_time_ms(udm_event: dict[str, Any]) -> int:
     metadata = get_udm_metadata(udm_event)
 
@@ -317,10 +407,33 @@ def normalize_scalar(value: Any) -> Any:
 
 
 def normalize_event(event_dict: dict[str, Any]) -> dict[str, Any]:
-    return {key: normalize_scalar(value) for key, value in event_dict.items()}
+    """Convert event values to SecOps-friendly scalars and drop empty time fields.
+
+    SecOps shows an empty "*_time" event field as 1970-01-01, so empty time
+    fields are left off the event instead of being sent as "".
+
+    Args:
+        event_dict: Flattened event fields.
+
+    Returns:
+        The event fields ready to attach to an alert.
+    """
+    return {
+        key: normalize_scalar(value)
+        for key, value in event_dict.items()
+        if not (key.endswith("_time") and value in (None, ""))
+    }
 
 
 def flatten_udm_event_for_alert(udm_event: dict[str, Any]) -> dict[str, Any]:
+    """Flatten a UDM event into normalized key/value pairs for a SOAR alert event.
+
+    Args:
+        udm_event: UDM event to flatten.
+
+    Returns:
+        A flat dict of prefixed UDM fields with normalized scalar values.
+    """
     metadata = get_udm_metadata(udm_event)
     principal = get_udm_principal(udm_event)
     target = get_udm_target(udm_event)
@@ -329,6 +442,12 @@ def flatten_udm_event_for_alert(udm_event: dict[str, Any]) -> dict[str, Any]:
     additional = get_udm_additional(udm_event)
 
     principal_user = principal.get("user") if isinstance(principal.get("user"), dict) else {}
+    collection_source = extensions.get("spycloud_collection_source") or additional.get("spycloud_collection_source")
+    # The breached site's account name becomes a second user entity only when it is
+    # not just the email again, so the same person is not listed twice.
+    username = str(extensions.get("username") or "").strip()
+    email = str(extensions.get("email") or "").strip()
+    account_username = username if username.lower() != email.lower() else ""
 
     flattened = {
         "udm_event_type": metadata.get("event_type"),
@@ -337,21 +456,19 @@ def flatten_udm_event_for_alert(udm_event: dict[str, Any]) -> dict[str, Any]:
         "udm_product_name": metadata.get("product_name"),
         "udm_product_event_type": metadata.get("product_event_type"),
         "udm_description": metadata.get("description"),
-
         "principal_hostname": principal.get("hostname"),
         "principal_asset_id": principal.get("asset_id"),
         "principal_ip": principal.get("ip"),
         "principal_platform": principal.get("platform"),
         "principal_userid": principal_user.get("userid"),
         "principal_user_email_addresses": principal_user.get("email_addresses"),
-
         "target_hostname": target.get("hostname"),
         "target_url": target.get("url"),
         "target_domain": target.get("domain"),
         "target_ip": target.get("ip"),
         "target_file_full_path": target.get("file", {}).get("full_path")
-        if isinstance(target.get("file"), dict) else None,
-
+        if isinstance(target.get("file"), dict)
+        else None,
         "security_result_severity": security_result.get("severity"),
         "security_result_category": security_result.get("category"),
         "security_result_summary": security_result.get("summary"),
@@ -362,28 +479,24 @@ def flatten_udm_event_for_alert(udm_event: dict[str, Any]) -> dict[str, Any]:
         "security_result_product_priority": security_result.get("product_priority"),
         "security_result_confidence": security_result.get("confidence"),
         "security_result_threat_name": security_result.get("threat_name"),
-
         "spycloud_document_id": extensions.get("document_id"),
         "spycloud_source_id": extensions.get("source_id"),
         "spycloud_source_severity": extensions.get("severity"),
         "spycloud_severity_label": (
-            extensions.get("spycloud_severity_label")
-            or additional.get("spycloud_severity_label")
+            extensions.get("spycloud_severity_label") or additional.get("spycloud_severity_label")
         ),
         "spycloud_mapped_soar_severity": extensions.get("soar_severity") or additional.get("soar_severity"),
         "spycloud_risk_score": extensions.get("risk_score") or additional.get("risk_score"),
         "spycloud_criticality": extensions.get("criticality") or additional.get("criticality"),
-
         "spycloud_email": extensions.get("email"),
         "spycloud_username": extensions.get("username"),
+        "spycloud_account_username": account_username,
         "spycloud_domain": extensions.get("domain"),
         "spycloud_password_type": extensions.get("password_type"),
         "spycloud_has_password": extensions.get("has_password") or additional.get("has_password"),
         "spycloud_has_plaintext_password": (
-            extensions.get("has_plaintext_password")
-            or additional.get("has_plaintext_password")
+            extensions.get("has_plaintext_password") or additional.get("has_plaintext_password")
         ),
-
         # Sensitive breach values. Only populated when the connector's "Include
         # Plaintext Secrets" option is enabled; otherwise the converter never puts
         # these into the UDM extensions and each resolves to an empty string.
@@ -409,10 +522,13 @@ def flatten_udm_event_for_alert(udm_event: dict[str, Any]) -> dict[str, Any]:
         "spycloud_bank_number": extensions.get("bank_number"),
         "spycloud_bank_routing_number": extensions.get("bank_routing_number"),
         "spycloud_taxid": extensions.get("taxid"),
-
         "spycloud_log_id": extensions.get("log_id"),
         "spycloud_infected_machine_id": extensions.get("infected_machine_id"),
         "spycloud_infected_time": extensions.get("infected_time"),
+        # SpyCloud stamps the publish date under its own name in the UDM
+        # extensions; carry it onto the event so in-case actions can compare an
+        # exposure's age against an IdP's last-password-change time.
+        "spycloud_publish_date": extensions.get("spycloud_publish_date"),
         "spycloud_record_modification_date": extensions.get("record_modification_date"),
         "spycloud_record_cracked_date": extensions.get("record_cracked_date"),
         "spycloud_record_addition_date": extensions.get("record_addition_date"),
@@ -426,7 +542,6 @@ def flatten_udm_event_for_alert(udm_event: dict[str, Any]) -> dict[str, Any]:
         "spycloud_user_agent": extensions.get("user_agent"),
         "spycloud_country_code": extensions.get("country_code"),
         "spycloud_timezone": extensions.get("timezone"),
-
         "spycloud_breach_title": first_present(extensions, ["title", "short_title"]),
         "spycloud_breach_site": extensions.get("site"),
         "spycloud_breach_main_category": extensions.get("breach_main_category"),
@@ -434,13 +549,10 @@ def flatten_udm_event_for_alert(udm_event: dict[str, Any]) -> dict[str, Any]:
         "spycloud_malware_family": extensions.get("malware_family"),
         "spycloud_confidence": extensions.get("confidence"),
         "spycloud_tlp": extensions.get("tlp"),
-        "spycloud_collection_source": (
-            extensions.get("spycloud_collection_source")
-            or additional.get("spycloud_collection_source")
-        ),
+        "spycloud_collection_source": collection_source,
+        "spycloud_collection_label": COLLECTION_LABELS.get(collection_source or "", ""),
         "spycloud_merged_record_count": (
-            extensions.get("_merged_record_count")
-            or additional.get("_merged_record_count")
+            extensions.get("_merged_record_count") or additional.get("_merged_record_count")
         ),
     }
 
@@ -452,6 +564,16 @@ def build_alert_from_udm_event(
     environment_common: Any = None,
     device_product_field: str | None = None,
 ) -> AlertInfo:
+    """Build a SOAR alert with a single event from a UDM event.
+
+    Args:
+        udm_event: UDM event to convert.
+        environment_common: Optional environment manager used to resolve the alert environment.
+        device_product_field: Optional event field name whose value is used as the device product.
+
+    Returns:
+        The populated ``AlertInfo`` containing one event.
+    """
     event_time_ms = get_udm_event_time_ms(udm_event)
     mapped_severity = get_mapped_alert_severity(udm_event)
     risk_score = get_udm_risk_score(udm_event)
@@ -463,6 +585,9 @@ def build_alert_from_udm_event(
     alert.display_id = alert_id
     alert.ticket_id = alert_id
     alert.name = build_alert_name_from_udm(udm_event)
+    description = build_alert_description_from_udm(udm_event)
+    alert.description = description
+    alert.source_grouping_identifier = build_grouping_identifier_from_udm(udm_event)
     alert.rule_generator = build_rule_generator_from_udm(udm_event)
     alert.start_time = event_time_ms
     alert.end_time = event_time_ms
@@ -484,6 +609,7 @@ def build_alert_from_udm_event(
         "StartTime": event_time_ms,
         "EndTime": event_time_ms,
         "event_name": build_event_name_from_udm(udm_event),
+        "spycloud_description": description,
         "device_product": device_product,
         "severity": mapped_severity if mapped_severity is not None else "",
         "risk_score": risk_score if risk_score is not None else "",
