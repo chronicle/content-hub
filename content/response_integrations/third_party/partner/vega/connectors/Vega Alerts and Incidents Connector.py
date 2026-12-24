@@ -115,7 +115,7 @@ def _mute_siemplify_logs(siemplify: SiemplifyConnectorExecution) -> Iterator[Non
     names = ("info", "error", "warning", "warn", "debug", "exception")
     original = {name: getattr(logger, name, None) for name in names}
 
-    def _noop(*_args: Any, **_kwargs: Any) -> None:
+    def _noop(*_args: object, **_kwargs: object) -> None:
         return None
 
     for name, method in original.items():
@@ -154,7 +154,7 @@ def _environment(siemplify: SiemplifyConnectorExecution) -> str:
         return ""
 
 
-def _read_params(siemplify: SiemplifyConnectorExecution) -> dict[str, Any]:
+def _read_params(siemplify: SiemplifyConnectorExecution) -> SingleJson:
     """Read connector configuration parameters into a plain dict.
 
     The Vega key is the connector's own when its two key fields are filled,
@@ -269,7 +269,7 @@ def _tell_what_the_update_changed(siemplify: SiemplifyConnectorExecution, *, wai
         _write_json(siemplify, _connector_id(siemplify), LEGACY_FILTERS_PROPERTY_KEY, {**legacy, "told": 1})
 
 
-def _validate_params(params: dict[str, Any]) -> None:
+def _validate_params(params: SingleJson) -> None:
     """Raise when required connector fields fail validation."""
     validate_connector_fields(
         ConnectorConfig(
@@ -413,7 +413,7 @@ def _secops_alert_limit(siemplify: SiemplifyConnectorExecution) -> int | None:
 
 def _build_manager_and_pipeline(
     siemplify: SiemplifyConnectorExecution,
-    params: dict[str, Any],
+    params: SingleJson,
 ) -> tuple[VegaManager, IngestionPipeline, int, list[str]]:
     """Construct VegaManager and IngestionPipeline from connector params."""
     max_alerts, max_events, notes = _resolve_max_limits(params)
@@ -462,7 +462,7 @@ def _build_manager_and_pipeline(
     return manager, pipeline, max_events, notes
 
 
-def _compute_deadline(python_timeout: Any) -> float:
+def _compute_deadline(python_timeout: object) -> float:
     """Return a monotonic deadline that leaves buffer before connector timeout."""
     timeout_seconds = parse_int_in_range(
         python_timeout,
@@ -476,7 +476,7 @@ def _compute_deadline(python_timeout: Any) -> float:
     return time.monotonic() + (timeout_seconds - buffer)
 
 
-def _run_test_connection(siemplify: SiemplifyConnectorExecution, params: dict[str, Any]) -> tuple[list[Any], str]:
+def _run_test_connection(siemplify: SiemplifyConnectorExecution, params: SingleJson) -> tuple[list[Any], str]:
     """Ping Vega, preview matching records, and return sample AlertInfo packages."""
     _validate_params(params)
     _manager, pipeline, _max_events, notes = _build_manager_and_pipeline(siemplify, params)
@@ -495,7 +495,7 @@ def _run_test_connection(siemplify: SiemplifyConnectorExecution, params: dict[st
     return alerts, summary
 
 
-def _run_ingest(siemplify: SiemplifyConnectorExecution, params: dict[str, Any]) -> list[Any]:
+def _run_ingest(siemplify: SiemplifyConnectorExecution, params: SingleJson) -> list[Any]:
     """Run one ingest cycle and update the checkpoint."""
     _validate_params(params)
     blocked = _grouping_block(siemplify, params)

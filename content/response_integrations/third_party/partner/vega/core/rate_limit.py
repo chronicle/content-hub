@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import time
 from collections import deque
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from .constants import (
     MAX_CONSECUTIVE_429,
@@ -99,7 +99,7 @@ class RateLimitController:
 _RATE_LIMIT_CODES = frozenset({"toomanyrequests", "requestratelimited"})
 
 
-def is_rate_limit_message(value: Any) -> bool:
+def is_rate_limit_message(value: object) -> bool:
     """True for Vega HTTP 429 text and GraphQL 'Rate limit exceeded' bodies."""
     text = str(value or "").strip().lower()
     if not text:
@@ -107,11 +107,11 @@ def is_rate_limit_message(value: Any) -> bool:
     return "rate limit" in text or "too many requests" in text
 
 
-def _rate_limit_code_token(value: Any) -> str:
+def _rate_limit_code_token(value: object) -> str:
     return str(value or "").strip().lower().replace("-", "").replace("_", "")
 
 
-def is_rate_limit_error(error: Any) -> bool:
+def is_rate_limit_error(error: object) -> bool:
     """True for Vega rate limits via stable codes or message text."""
     if isinstance(error, dict):
         extensions = error.get("extensions") if isinstance(error.get("extensions"), dict) else {}
@@ -127,7 +127,7 @@ def is_rate_limit_error(error: Any) -> bool:
     return is_rate_limit_message(error)
 
 
-def parse_retry_after_seconds(value: Any) -> int | None:
+def parse_retry_after_seconds(value: object) -> int | None:
     """Parse a positive retry-after delay in seconds, or None if missing/invalid."""
     try:
         seconds = float(str(value).strip())
@@ -136,7 +136,7 @@ def parse_retry_after_seconds(value: Any) -> int | None:
     return math.ceil(seconds) if math.isfinite(seconds) and seconds > 0 else None
 
 
-def retry_after_from_error(error: Any) -> int | None:
+def retry_after_from_error(error: object) -> int | None:
     """Read extensions.retryAfter (or close aliases) from a Vega error object."""
     if not isinstance(error, dict):
         return None
@@ -153,7 +153,7 @@ def retry_after_from_error(error: Any) -> int | None:
     return None
 
 
-def retry_after_from_response(response: Any) -> int | None:
+def retry_after_from_response(response: object) -> int | None:
     """Read Retry-After from an HTTP 429 response header, then body fallbacks."""
     headers = getattr(response, "headers", None) or {}
     try:

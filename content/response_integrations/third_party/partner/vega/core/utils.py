@@ -10,7 +10,7 @@ import string
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Iterable
+from typing import TYPE_CHECKING, Any, Iterable
 from urllib.parse import urlparse
 
 from .constants import (
@@ -57,6 +57,11 @@ from .exceptions import (
     VegaValidationException,
 )
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from TIPCommon.types import SingleJson
+
 logger = logging.getLogger(__name__)
 
 _JSONISH_RE = re.compile(r"\{[^{}]{0,500}\}")
@@ -94,7 +99,7 @@ def to_iso(value: datetime) -> str:
     return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def parse_csv_list(raw: Any) -> list[str]:
+def parse_csv_list(raw: object) -> list[str]:
     if raw is None:
         return []
     if isinstance(raw, (list, tuple, set)):
@@ -113,7 +118,7 @@ def parse_csv_list(raw: Any) -> list[str]:
     return [text]
 
 
-def truthy(value: Any) -> bool:
+def truthy(value: object) -> bool:
     return str(value or "").strip().lower() in ("true", "1", "yes")
 
 
@@ -127,7 +132,7 @@ def web_link(value: object) -> str:
     return text if parsed.scheme.lower() in ("http", "https") and parsed.netloc else ""
 
 
-def normalize_api_root(value: Any) -> str:
+def normalize_api_root(value: object) -> str:
     text = str(value or "").strip().rstrip("/")
     if not text:
         raise VegaValidationException(
@@ -139,13 +144,13 @@ def normalize_api_root(value: Any) -> str:
     return text
 
 
-def is_given(value: Any) -> bool:
+def is_given(value: object) -> bool:
     """A value someone entered: not empty, and not the asterisks SecOps shows for a password field left as it was."""
     text = str(value or "").strip()
     return bool(text) and set(text) != {"*"}
 
 
-def require_secret(value: Any, name: str) -> str:
+def require_secret(value: object, name: str) -> str:
     text = str(value or "").strip()
     if not text:
         raise VegaValidationException(f"{name} is required. Enter a valid {name}.")
@@ -159,7 +164,7 @@ def require_secret(value: Any, name: str) -> str:
 
 
 def parse_int_in_range(
-    value: Any,
+    value: object,
     name: str,
     minimum: int,
     maximum: int,
@@ -184,7 +189,7 @@ def parse_int_in_range(
 
 
 def coerce_int_in_range(
-    value: Any,
+    value: object,
     name: str,
     minimum: int,
     maximum: int,
@@ -201,7 +206,7 @@ def coerce_int_in_range(
     return number, None
 
 
-def parse_lookback_minutes(value: Any) -> int:
+def parse_lookback_minutes(value: object) -> int:
     return parse_int_in_range(
         value,
         PARAM_LOOKBACK,
@@ -211,7 +216,7 @@ def parse_lookback_minutes(value: Any) -> int:
     )
 
 
-def parse_backfill_days(value: Any) -> int:
+def parse_backfill_days(value: object) -> int:
     return parse_int_in_range(
         value,
         PARAM_BACKFILL,
@@ -259,7 +264,7 @@ def _filter_known(selected: list[str], allowed: Iterable[str]) -> tuple[list[str
 
 
 def resolve_multi_filter(
-    raw: Any,
+    raw: object,
     allowed: Iterable[str],
     *,
     param_name: str,
@@ -280,7 +285,7 @@ def resolve_multi_filter(
     return resolved
 
 
-def resolve_incident_filters(config: dict[str, Any]) -> dict[str, Any]:
+def resolve_incident_filters(config: SingleJson) -> SingleJson:
     return {
         "severities": resolve_multi_filter(
             config.get("incident_severities"),
@@ -426,7 +431,7 @@ def validate_connector_fields(config: ConnectorConfig) -> None:
     """
     errors: list[str] = []
 
-    def _check(callback) -> None:
+    def _check(callback: Callable[[], object]) -> None:
         try:
             callback()
         except VegaValidationException as exc:
@@ -498,12 +503,12 @@ def write_log(logger_obj: object, level: str, msg: str, *args: object) -> None:
         getattr(logger, "warning" if level == "warn" else level)(text)
 
 
-def iter_current_vega_ids(siemplify: Any) -> list[str]:
+def iter_current_vega_ids(siemplify: object) -> list[str]:
     """Collect Vega IDs from the current SOAR alert's events."""
     found: list[str] = []
     seen: set[str] = set()
 
-    def _add(value: Any) -> None:
+    def _add(value: object) -> None:
         text = str(value or "").strip()
         if not text or ":event:" in text:
             return

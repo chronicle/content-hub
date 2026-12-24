@@ -251,14 +251,14 @@ def priority_changes(soar: ChronicleSOAR, case_id: int | str) -> list[SingleJson
     return sorted(changes, key=lambda change: change["t"])
 
 
-def _enum_word(value: Any) -> str:
+def _enum_word(value: object) -> str:
     """An enum value as SecOps sends it, reduced to its letters and digits: ``MERGE_CASES``, ``MergeCases`` and
     ``Merge Cases`` are one value. The public API names a value in capitals, a script inside the platform has
     been answered with numbers and with other spellings for the same thing."""
     return re.sub(r"[^0-9a-z]", "", str(value if value is not None else "").casefold())
 
 
-def _kinds(record: SingleJson, tree: Any) -> set[str]:
+def _kinds(record: SingleJson, tree: object) -> set[str]:
     return {_enum_word(record.get("activityKind"))} | {_enum_word(node.get("kind")) for node in _dicts(tree)}
 
 
@@ -284,7 +284,7 @@ def _author(record: SingleJson) -> str:
     return BY_AUTOMATION if author in _AUTOMATION_AUTHORS else BY_PERSON
 
 
-def _merged_case_ids(record: Any) -> set[str]:
+def _merged_case_ids(record: object) -> set[str]:
     """The source cases a wall record names, when it is SecOps's own record of a case merge.
 
     The public API names the kind and nests the data as JSON text; the API
@@ -306,7 +306,7 @@ def _merged_case_ids(record: Any) -> set[str]:
     return found
 
 
-def _system_data(value: Any, key: str = "", depth: int = 0) -> Any:
+def _system_data(value: object, key: str = "", depth: int = 0) -> Any:
     """A wall record with the JSON text of its data fields decoded. Free text is left as text."""
     if depth > 6:
         return value
@@ -322,7 +322,7 @@ def _system_data(value: Any, key: str = "", depth: int = 0) -> Any:
     return value
 
 
-def _dicts(value: Any) -> list[SingleJson]:
+def _dicts(value: object) -> list[SingleJson]:
     if isinstance(value, dict):
         return [value, *(node for item in value.values() for node in _dicts(item))]
     if isinstance(value, list):
@@ -589,11 +589,11 @@ def _create(soar: ChronicleSOAR, path: str, body: SingleJson) -> SingleJson:
     return created if isinstance(created, dict) else {}
 
 
-def _same(left: Any, right: str) -> bool:
+def _same(left: object, right: str) -> bool:
     return str(left or "").strip().casefold() == right.casefold()
 
 
-def _grouping_kind(value: Any) -> str:
+def _grouping_kind(value: object) -> str:
     """``source`` for grouping by source grouping identifier, ``other`` for entities or none, "" when unknown.
 
     From outside, SecOps names the grouping (SOURCE_GROUPING_IDENTIFIER) or numbers it (0 entities, 1 source

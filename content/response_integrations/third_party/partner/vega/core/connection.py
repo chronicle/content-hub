@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from .constants import (
     DEFAULT_API_ROOT,
@@ -18,10 +18,10 @@ from .secops_cases import integration_instance_settings
 from .utils import is_given, truthy
 
 if TYPE_CHECKING:
-    from TIPCommon.types import ChronicleSOAR
+    from TIPCommon.types import ChronicleSOAR, SingleJson
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class VegaConnection:
     api_root: str
     access_key_id: str = field(repr=False)
@@ -39,7 +39,7 @@ def _why(error: Exception) -> str:
     return f"SecOps answered {status}" if isinstance(status, int) else type(error).__name__
 
 
-def resolve_connection(soar: ChronicleSOAR, own: dict[str, Any], environment: str, script: str) -> VegaConnection:
+def resolve_connection(soar: ChronicleSOAR, own: SingleJson, environment: str, script: str) -> VegaConnection:
     """The script's own key when both of its key fields are filled, else the key of the Vega integration
     instance of its environment, with that instance's API Root and Verify SSL.
 

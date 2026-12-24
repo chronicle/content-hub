@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import time
 import uuid
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from soar_sdk.SiemplifyUtils import unix_now
 from TIPCommon.base.job.base_sync_job import BaseSyncJob
@@ -284,7 +284,7 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
     def map_product_data_to_case(self, job_case: JobCase) -> None:
         return None
 
-    def is_alert_and_product_closed(self, job_case: JobCase, product: Any) -> bool:
+    def is_alert_and_product_closed(self, job_case: JobCase, product: object) -> bool:
         return False
 
     def _plan(self, modified: list[tuple[str, int, bool]]) -> tuple[list[str], set[str], dict[str, int]]:

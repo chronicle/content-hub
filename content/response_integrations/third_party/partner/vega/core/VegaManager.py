@@ -12,7 +12,9 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from TIPCommon.types import SingleJson
+    from collections.abc import Callable
+
+    from TIPCommon.types import ChronicleSOAR, SingleJson
 
 from .constants import (
     ALERT_EVENTS_PAGE_SIZE,
@@ -128,9 +130,9 @@ class VegaManager:
         logger_instance: Any = None,
         session: Any = None,
         rate_limiter: RateLimitController | None = None,
-        sleeper: Any = None,
-        clock: Any = None,
-        soar: Any = None,
+        sleeper: Callable[[float], None] | None = None,
+        clock: Callable[[], float] | None = None,
+        soar: ChronicleSOAR | None = None,
     ) -> None:
         self.api_root = normalize_api_root(config.api_root)
         self.access_key_id = require_secret(config.access_key_id, "Access Key ID")
@@ -158,13 +160,13 @@ class VegaManager:
         self.scope_supported = True
         self.origin_filter_supported = True
 
-    def log(self, level: str, msg: str, *args: Any) -> None:
+    def log(self, level: str, msg: str, *args: object) -> None:
         write_log(self.logger, level, msg, *args)
 
     def _url(self, path: str) -> str:
         return f"{self.api_root}{path}"
 
-    def _response_error_text(self, response: Any) -> str:
+    def _response_error_text(self, response: object) -> str:
         try:
             payload = response.json()
         except Exception:
@@ -183,7 +185,7 @@ class VegaManager:
             return str(payload)
         return str(payload)
 
-    def _raise_http(self, response: Any, path: str = "") -> None:
+    def _raise_http(self, response: object, path: str = "") -> None:
         status = response.status_code
         if 300 <= status < 400:
             raise VegaConnectionException(MSG_REDIRECTED)
@@ -630,7 +632,7 @@ class VegaManager:
 
     def _collect_paged(
         self,
-        fetch_page,
+        fetch_page: Callable[[int, int], SingleJson],
         records_key: str,
         page_size: int,
         max_records: int,

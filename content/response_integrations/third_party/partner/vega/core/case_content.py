@@ -6,7 +6,7 @@ import hashlib
 import html
 import json
 import re
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from .constants import (
     CASE_DESCRIPTION_MAX_CHARS,
@@ -43,7 +43,7 @@ _HIGH_SEVERITIES = ("HIGH", "CRITICAL")
 _SENTENCE_END = re.compile(r"[.!?](?=\s|$)")
 
 
-def _text(value: Any) -> str:
+def _text(value: object) -> str:
     return " ".join(str(value or "").split())
 
 
@@ -284,7 +284,7 @@ def merged_case_note(case_id: int | str, primary: SingleJson) -> str:
     )
 
 
-def orphaned_incident_note(case_id: Any) -> str:
+def orphaned_incident_note(case_id: object) -> str:
     """For an incident whose SecOps case was merged into a case the job does not follow it in."""
     return (
         f"The Google SecOps case of this incident (case {case_id}) was merged into another case. This incident "
@@ -514,7 +514,7 @@ def extract_signal_id_from_ticket(ticket_id: str) -> str:
     return rest.split(":", 1)[0].split()[0] if rest else ""
 
 
-def published_v1_alert_kind(alert: Any) -> str:
+def published_v1_alert_kind(alert: object) -> str:
     """``incident`` or ``signal`` for an alert that version 1.0 created, '' for any other alert.
 
     Version 1.0 gave every alert the ticket ``Vega:<Vega id>``: one alert
@@ -531,7 +531,7 @@ def published_v1_alert_kind(alert: Any) -> str:
     return "incident" if incident_id and incident_id.lower() == record.lower() else "signal"
 
 
-def parse_alert_additional_properties(raw: Any) -> dict[str, Any]:
+def parse_alert_additional_properties(raw: object) -> SingleJson:
     """An alert's additional properties arrive as a JSON string on the case overview."""
     if isinstance(raw, dict):
         return raw
@@ -544,7 +544,7 @@ def parse_alert_additional_properties(raw: Any) -> dict[str, Any]:
     return {}
 
 
-def incident_ids_from_soar_alert(alert: Any) -> list[str]:
+def incident_ids_from_soar_alert(alert: object) -> list[str]:
     """Vega incident ids carried on one SecOps alert of a case."""
     props = parse_alert_additional_properties(getattr(alert, "additional_properties", None))
     vendor = str(getattr(alert, "device_vendor", None) or props.get("device_vendor") or "").strip()

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from .constants import (
     CHECKPOINT_FORGOTTEN_MAX,
@@ -41,15 +41,15 @@ _IN_EARLIER_CASE = 2
 
 # A saved value that SecOps hands back damaged is read as if it were not there: one bad field must not keep the
 # connector from starting on every run.
-def _strings(value: Any) -> list[str]:
+def _strings(value: object) -> list[str]:
     return [str(item) for item in value] if isinstance(value, list) else []
 
 
-def _object(value: Any) -> SingleJson:
+def _object(value: object) -> SingleJson:
     return value if isinstance(value, dict) else {}
 
 
-def _whole_number(value: Any, default: int = 0) -> int:
+def _whole_number(value: object, default: int = 0) -> int:
     try:
         return int(value or 0)
     except (TypeError, ValueError):

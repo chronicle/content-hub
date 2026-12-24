@@ -14,10 +14,13 @@ import hashlib
 import re
 from collections import Counter
 from datetime import datetime, timezone
-from typing import Any
+from typing import TYPE_CHECKING
 
 from .constants import COMMENT_PREFIX_SECOPS, COMMENT_PREFIX_VEGA
 from .utils import parse_iso_timestamp
+
+if TYPE_CHECKING:
+    from TIPCommon.types import SingleJson
 
 _AUTHOR_SEP = " | "
 # Vega re-posts the comments of a merged incident on its target as "From INC-AB12C: <text>".
@@ -58,7 +61,7 @@ def came_from_vega(text: str) -> bool:
     return str(text or "").strip().startswith(COMMENT_PREFIX_VEGA)
 
 
-def _author_name(author: Any) -> str:
+def _author_name(author: object) -> str:
     if isinstance(author, dict):
         for key in ("displayName", "name", "email", "userId"):
             value = str(author.get(key) or "").strip()
@@ -68,7 +71,7 @@ def _author_name(author: Any) -> str:
     return str(author or "").strip()
 
 
-def _written_at(value: Any) -> str:
+def _written_at(value: object) -> str:
     """``2026-12-11 14:44 UTC`` from an ISO time or epoch milliseconds, or '' when there is none."""
     moment: datetime | None = None
     if isinstance(value, str) and value.strip().isdigit():
@@ -82,7 +85,7 @@ def _written_at(value: Any) -> str:
     return moment.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
 
-def comment_time_ms(row: dict[str, Any] | None) -> int:
+def comment_time_ms(row: SingleJson | None) -> int:
     """When a Vega or SecOps comment was written, in epoch milliseconds; 0 when the row does not say."""
     row = row or {}
     for key in ("creation_time_unix_time_in_ms", "modification_time_unix_time_in_ms", "addedAt"):
@@ -98,7 +101,7 @@ def comment_time_ms(row: dict[str, Any] | None) -> int:
     return 0
 
 
-def _with_origin(prefix: str, text: str, author: Any, written: Any) -> str:
+def _with_origin(prefix: str, text: str, author: object, written: object) -> str:
     """``[Vega] Dana Levi, 2026-12-11 14:44 UTC | <text>``: the copy is posted later than the original was written."""
     name = _author_name(author).replace(_AUTHOR_SEP, " / ")
     who = ", ".join(part for part in (name, _written_at(written)) if part)
@@ -108,17 +111,17 @@ def _with_origin(prefix: str, text: str, author: Any, written: Any) -> str:
     return f"{prefix} {who}{_AUTHOR_SEP}{text}" if who else f"{prefix} {text}"
 
 
-def vega_comment_texts(vega_comments: list[dict[str, Any]]) -> list[str]:
+def vega_comment_texts(vega_comments: list[SingleJson]) -> list[str]:
     return [str((row or {}).get("text") or "").strip() for row in vega_comments]
 
 
-def case_comment_texts(case_comments: list[dict[str, Any]]) -> list[str]:
+def case_comment_texts(case_comments: list[SingleJson]) -> list[str]:
     return [str((row or {}).get("comment") or "").strip() for row in case_comments]
 
 
 def vega_comments_for_case(
-    vega_comments: list[dict[str, Any]],
-    case_comments: list[dict[str, Any]],
+    vega_comments: list[SingleJson],
+    case_comments: list[SingleJson],
     already_copied: list[str],
 ) -> list[tuple[str, str]]:
     """Vega comments still missing on the case, as ``(fingerprint, text to post)``.
@@ -145,8 +148,8 @@ def vega_comments_for_case(
 
 
 def case_comments_for_vega(
-    case_comments: list[dict[str, Any]],
-    vega_comments: list[dict[str, Any]],
+    case_comments: list[SingleJson],
+    vega_comments: list[SingleJson],
     already_copied: list[str],
 ) -> list[tuple[str, str]]:
     """SecOps case comments still missing in Vega, as ``(fingerprint, text to post)``."""

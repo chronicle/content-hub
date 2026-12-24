@@ -62,7 +62,7 @@ def _iter_dynamic_fields(payload: SingleJson) -> Iterator[tuple[str, Any]]:
 
 def build_vega_alert_event_dict(
     parent: SingleJson,
-    vega_event: Any,
+    vega_event: object,
     start_time: int,
     end_time: int,
     index: int,

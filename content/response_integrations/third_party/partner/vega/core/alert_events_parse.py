@@ -13,7 +13,7 @@ if TYPE_CHECKING:
     from TIPCommon.types import SingleJson
 
 
-def _unwrap_json(value: Any, *, depth: int = 3) -> Any:
+def _unwrap_json(value: object, *, depth: int = 3) -> Any:
     """Decode JSON strings, including double-encoded payloads."""
     current = value
     for _ in range(depth):
@@ -51,7 +51,7 @@ def _rows_to_event_dicts(fields: list[Any], rows: list[Any]) -> list[SingleJson]
     return parsed
 
 
-def parse_alert_events_results(results: Any) -> list[SingleJson]:
+def parse_alert_events_results(results: object) -> list[SingleJson]:
     """Normalize getAlertsEvents `results` (list, dict, or JSON string) into event dicts."""
     if results is None or results == "":
         return []
@@ -80,7 +80,7 @@ def parse_alert_events_results(results: Any) -> list[SingleJson]:
     return parsed
 
 
-def optional_int(value: Any) -> int | None:
+def optional_int(value: object) -> int | None:
     if value is None or value == "":
         return None
     try:
@@ -110,7 +110,7 @@ def _event_owner_id(event: SingleJson) -> str:
     return ""
 
 
-def events_for_alert_bucket(results: Any, alert_id: str) -> tuple[list[SingleJson], int]:
+def events_for_alert_bucket(results: object, alert_id: str) -> tuple[list[SingleJson], int]:
     """Keep rows for `alert_id` and count rows that belong to some other alert.
 
     Rows with no alert id stay in the parent `alerts[].alertId` bucket. Rows

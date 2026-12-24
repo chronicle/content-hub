@@ -67,6 +67,8 @@ from .utils import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from TIPCommon.types import SingleJson
 
 logger = logging.getLogger(__name__)
@@ -115,7 +117,7 @@ class IngestionPipeline:
 
     def __init__(
         self,
-        manager: Any,
+        manager: object,
         lookback_minutes: str,
         backfill_days: str,
         incident_severities: str = "",
@@ -126,8 +128,8 @@ class IngestionPipeline:
         max_events_in_alert: int | None = None,
         max_fetch: int | None = None,
         logger_instance: Any = None,
-        clock: Any = None,
-        now: Any = None,
+        clock: Callable[[], float] | None = None,
+        now: object = None,
     ) -> None:
         self.manager = manager
         self.max_fetch = max_fetch
@@ -157,7 +159,7 @@ class IngestionPipeline:
         self._handled = 0
         self._sent = 0
 
-    def _log(self, level: str, msg: str, *args: Any) -> None:
+    def _log(self, level: str, msg: str, *args: object) -> None:
         write_log(self.logger, level, msg, *args)
 
     # ------------------------------------------------------------------ Vega reads
@@ -627,7 +629,7 @@ class IngestionPipeline:
             self.max_events_in_alert = saved_events
         return {"incident_count": len(incidents), "records": self._records[:sample_limit]}
 
-    def _walk(self, incidents: Any, *, overdue: bool = False) -> tuple[bool, bool]:
+    def _walk(self, incidents: object, *, overdue: bool = False) -> tuple[bool, bool]:
         """Handle incidents in order. Returns whether the run must stop, and whether an incident failed.
 
         A failed incident does not end the run at once: the next one is

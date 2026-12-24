@@ -11,7 +11,7 @@ writes.
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from .checkpoint import signal_key
 from .constants import SYNCED_COMMENT_MEMORY
@@ -25,8 +25,8 @@ STATE_VERSION = 1
 
 
 def decide(
-    vega: Any,
-    secops: Any,
+    vega: object,
+    secops: object,
     baseline: SingleJson | None,
     *,
     two_way: bool,
@@ -115,7 +115,7 @@ class CaseSyncState:
         self.vega_notices: list[str] = [str(item) for item in data.get("vega_notices") or []]
 
     @classmethod
-    def loads(cls, text: Any) -> CaseSyncState:
+    def loads(cls, text: object) -> CaseSyncState:
         if not text:
             return cls()
         try:
@@ -172,5 +172,5 @@ class CaseSyncState:
     def baseline(self, field: str) -> SingleJson | None:
         return self.fields.get(field)
 
-    def record(self, field: str, vega: Any, secops: Any) -> None:
+    def record(self, field: str, vega: object, secops: object) -> None:
         self.fields[field] = {"v": vega, "s": secops}

@@ -69,17 +69,17 @@ def _also_in_incidents(record: SingleJson, current_incident_id: str) -> str:
 _DETECTION_SOURCE_LABELS = {"custom": "Vega detection", "builtin": "Security product", "agent": "Vega agent"}
 
 
-def _detection_source_label(value: Any) -> str:
+def _detection_source_label(value: object) -> str:
     raw = str(value or "").strip()
     return _DETECTION_SOURCE_LABELS.get(raw.casefold(), raw)
 
 
-def _mitre_list(value: Any, key: str) -> str:
+def _mitre_list(value: object, key: str) -> str:
     items = value.get(key) if isinstance(value, dict) else None
     return ", ".join(str(item).strip() for item in items or [] if str(item).strip())
 
 
-def _mitre_text(value: Any) -> str:
+def _mitre_text(value: object) -> str:
     if value in (None, "", [], {}):
         return ""
     if isinstance(value, str):
@@ -95,7 +95,7 @@ _MIN_VALID_EVENT_MS = 946684800000  # 2000-01-01
 _MAX_VALID_EVENT_MS = 4102444800000  # 2100-01-01
 
 
-def _coerce_unix_ms(raw: Any) -> int | None:
+def _coerce_unix_ms(raw: object) -> int | None:
     if raw in (None, "", 0, "0"):
         return None
     value = None
@@ -186,7 +186,7 @@ def event_start_end(payload: SingleJson, parent_start: int, parent_end: int) -> 
 
 
 def _attach_vega_alert_events(
-    alert: Any,
+    alert: object,
     record: SingleJson,
     parent_start: int,
     parent_end: int,
@@ -227,7 +227,7 @@ def _attach_vega_alert_events(
 _RULE_GENERATOR_MAX_CHARS = 250
 
 
-def _joined(values: Any) -> str:
+def _joined(values: object) -> str:
     """A list of names as one field value, in their order, each once."""
     if isinstance(values, str):
         values = [values]
@@ -236,7 +236,7 @@ def _joined(values: Any) -> str:
 
 def create_alerts(
     records: list[tuple[str, SingleJson]],
-    siemplify: Any,
+    siemplify: object,
     logger_instance: Any = None,
     max_events_in_alert: int = MAX_EVENTS_PER_ALERT_DEFAULT,
 ) -> list[Any]:

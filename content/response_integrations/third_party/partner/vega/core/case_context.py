@@ -18,7 +18,7 @@ from .constants import CASE_SYNC_STATE_CONTEXT_KEY
 from .utils import iter_current_vega_ids
 
 
-def _current_alert(siemplify: Any) -> Any:
+def _current_alert(siemplify: object) -> Any:
     """The alert the action runs on, or None on a case. Some SDK versions raise there instead."""
     try:
         return getattr(siemplify, "current_alert", None)
@@ -26,7 +26,7 @@ def _current_alert(siemplify: Any) -> Any:
         return None
 
 
-def _case_incident(siemplify: Any) -> str:
+def _case_incident(siemplify: object) -> str:
     """The incident the Sync Cases job recorded for this case, or '' before its first sync."""
     try:
         raw = siemplify.get_case_context_property(CASE_SYNC_STATE_CONTEXT_KEY)
@@ -36,7 +36,7 @@ def _case_incident(siemplify: Any) -> str:
     return str(state.get("incident") or "").strip() if isinstance(state, dict) else ""
 
 
-def current_incident_id(siemplify: Any) -> str:
+def current_incident_id(siemplify: object) -> str:
     """The Vega incident of the current alert; on a case, the incident the case stands for.
 
     The incident id is read from the alert's ticket id. The alert's events
@@ -59,7 +59,7 @@ def current_incident_id(siemplify: Any) -> str:
     return max(counts, key=lambda incident_id: counts[incident_id]) if counts else ""
 
 
-def current_signal_ids(siemplify: Any) -> list[str]:
+def current_signal_ids(siemplify: object) -> list[str]:
     """The Vega signal of the current alert: from its ticket id, then from its events. Empty on a case."""
     ids: list[str] = []
     current = _current_alert(siemplify)

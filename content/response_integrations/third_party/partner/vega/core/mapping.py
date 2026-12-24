@@ -109,7 +109,7 @@ _ENTITY_ALIASES = {
 }
 
 
-def _safe_json(value: Any) -> str:
+def _safe_json(value: object) -> str:
     try:
         return json.dumps(value, default=str)
     except Exception:
@@ -122,7 +122,7 @@ def soar_meta(record: SingleJson) -> SingleJson:
     return dict(meta) if isinstance(meta, dict) else {}
 
 
-def set_soar_meta(record: SingleJson, **fields: Any) -> SingleJson:
+def set_soar_meta(record: SingleJson, **fields: object) -> SingleJson:
     """Return a copy of the record with updated private SOAR metadata fields."""
     updated = dict(record or {})
     meta = soar_meta(updated)
@@ -239,7 +239,7 @@ def rank_signals(signals: list[SingleJson], limit: int) -> list[SingleJson]:
     return ordered[:cap] if cap else []
 
 
-def _label_items(value: Any) -> list[Any]:
+def _label_items(value: object) -> list[Any]:
     labels = value
     if isinstance(labels, str) and labels.strip():
         parsed = _try_parse_json(labels)
@@ -251,7 +251,7 @@ def _label_items(value: Any) -> list[Any]:
     return labels
 
 
-def _display_labels(value: Any) -> list[SingleJson]:
+def _display_labels(value: object) -> list[SingleJson]:
     """Keep only Vega label name and color on SOAR events."""
     displayed: list[SingleJson] = []
     for item in _label_items(value):
@@ -327,7 +327,7 @@ _LABEL_TAG_KEYS = (
 )
 
 
-def flatten_event_for_tags(event: Any) -> SingleJson:
+def flatten_event_for_tags(event: object) -> SingleJson:
     """SOAR events store Vega fields on the object, in additional_properties, or in details JSON."""
     payload: SingleJson = {}
     if isinstance(event, dict):
@@ -369,7 +369,7 @@ def flatten_event_for_tags(event: Any) -> SingleJson:
     return merged
 
 
-def tags_from_event_fields(event: Any) -> list[str]:
+def tags_from_event_fields(event: object) -> list[str]:
     """Vega label names stored on a SOAR event (JSON labels or comma-separated names)."""
     event = flatten_event_for_tags(event)
     blobs: list[Any] = []
@@ -555,7 +555,7 @@ _ENTITY_NAME_SPLIT = re.compile(r"[^a-z0-9]+")
 _ENTITY_WALK_DEPTH = 3
 
 
-def entity_bucket(field: Any) -> str | None:
+def entity_bucket(field: object) -> str | None:
     """The entity field (ip, hostname, user, domain, url, hash) a raw field name feeds, or None.
 
     Covers the flat names of common log sources (``src_ip``, ``dest_user``)
@@ -588,7 +588,7 @@ def entity_bucket(field: Any) -> str | None:
     return None
 
 
-def _merge_entity_values(event: SingleJson, bucket: str, values: Any) -> None:
+def _merge_entity_values(event: SingleJson, bucket: str, values: object) -> None:
     """Add values to a comma-separated entity field, without repeats and within the size SecOps keeps."""
     current = [item for item in str(event.get(bucket) or "").split(",") if item]
     seen = set(current)
@@ -620,18 +620,18 @@ def apply_signal_entities(event: SingleJson, signal: SingleJson) -> None:
                 _merge_entity_values(event, bucket, item.get("values") or [])
 
 
-def _soar_key(key: Any) -> str:
+def _soar_key(key: object) -> str:
     text = _SAFE_KEY_RE.sub("_", str(key or "").strip()).strip("_")
     if text and text[0].isdigit():
         text = f"f_{text}"
     return text[:80]
 
 
-def _normalized_field_name(key: Any) -> str:
+def _normalized_field_name(key: object) -> str:
     return re.sub(r"[^a-z0-9]", "", str(key or "").lower())
 
 
-def _is_skipped_payload_key(key: Any) -> bool:
+def _is_skipped_payload_key(key: object) -> bool:
     text = str(key or "").strip()
     if not text or text in _SKIP_PAYLOAD_KEYS:
         return True
@@ -670,7 +670,7 @@ def _apply_event_times(event: SingleJson, start_time: int, end_time: int) -> Non
         event.pop(key, None)
 
 
-def _soar_value(value: Any, *, limit: int = _MAX_EVENT_FIELD_CHARS) -> str:
+def _soar_value(value: object, *, limit: int = _MAX_EVENT_FIELD_CHARS) -> str:
     if value is None:
         return ""
     if isinstance(value, (dict, list)):
@@ -684,7 +684,7 @@ def _soar_value(value: Any, *, limit: int = _MAX_EVENT_FIELD_CHARS) -> str:
     return text
 
 
-def _has_mapped_value(value: Any) -> bool:
+def _has_mapped_value(value: object) -> bool:
     if value is None or value == "":
         return False
     if isinstance(value, (list, dict)) and not value:
@@ -692,7 +692,7 @@ def _has_mapped_value(value: Any) -> bool:
     return True
 
 
-def _set_mapped(event: SingleJson, key: str, value: Any) -> None:
+def _set_mapped(event: SingleJson, key: str, value: object) -> None:
     if not key or key in event or not _has_mapped_value(value):
         return
     event[key] = _soar_value(value)
@@ -802,7 +802,7 @@ def _apply_label_fields(event: SingleJson, record: SingleJson, *, copy_incident_
         event["vega_incident_label_names"] = ",".join(incident_label_names)
 
 
-def _try_parse_json(value: Any) -> Any:
+def _try_parse_json(value: object) -> Any:
     if not isinstance(value, str):
         return value
     text = value.strip()
@@ -851,7 +851,7 @@ def reset_password_users_from_payload(payload: SingleJson) -> list[str]:
     """User emails/logins from mapped fields or reset_user_password actions."""
     users: list[str] = []
 
-    def _add(value: Any) -> None:
+    def _add(value: object) -> None:
         for part in str(value or "").split(","):
             text = part.strip()
             if text and text not in users:
@@ -873,7 +873,7 @@ def reset_password_users_from_payload(payload: SingleJson) -> list[str]:
     return users
 
 
-def normalize_alert_event(vega_event: Any) -> SingleJson:
+def normalize_alert_event(vega_event: object) -> SingleJson:
     """Parse getAlertsEvents rows, including JSON `fields` / `fields._raw` payloads."""
     payload = dict(vega_event) if isinstance(vega_event, dict) else {"value": vega_event}
     fields = _try_parse_json(payload.get("fields"))
@@ -902,7 +902,7 @@ def alert_priority(severity: str) -> int:
 _PRIORITY_NUMBERS = {"INFO": -1, "INFORMATIVE": -1, "LOW": 40, "MEDIUM": 60, "HIGH": 80, "CRITICAL": 100}
 
 
-def priority_number(priority: Any) -> int | None:
+def priority_number(priority: object) -> int | None:
     """A SecOps case priority as the number the SDK uses (-1, 40, 60, 80, 100), however the platform sent it."""
     if isinstance(priority, Enum):
         priority = priority.value
