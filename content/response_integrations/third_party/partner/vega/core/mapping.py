@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime, timezone
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
@@ -19,6 +18,7 @@ from .constants import (
     SOAR_META_KEY,
     VENDOR_NAME,
 )
+from .utils import parse_iso_timestamp
 
 _SAFE_KEY_RE = re.compile(r"[^A-Za-z0-9_]")
 _GRAPHQL_ID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
@@ -213,18 +213,8 @@ def _escalation_status(record: SingleJson) -> str:
 
 def _created_at_sort_ts(record: SingleJson) -> float:
     """Oldest-first createdAt as a unix timestamp; missing sorts last."""
-    raw = str((record or {}).get("createdAt") or "").strip()
-    if not raw:
-        return float("inf")
-    if raw.endswith("Z"):
-        raw = raw[:-1] + "+00:00"
-    try:
-        parsed = datetime.fromisoformat(raw)
-    except ValueError:
-        return float("inf")
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.timestamp()
+    parsed = parse_iso_timestamp(str((record or {}).get("createdAt") or ""))
+    return parsed.timestamp() if parsed is not None else float("inf")
 
 
 def signal_rank_key(record: SingleJson) -> tuple[int, int, float]:

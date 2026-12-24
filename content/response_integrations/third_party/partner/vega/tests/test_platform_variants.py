@@ -10,6 +10,7 @@ comment and insight once.
 from __future__ import annotations
 
 import json
+from typing import TYPE_CHECKING
 
 import pytest
 from TIPCommon.data_models import CaseDetails
@@ -18,14 +19,17 @@ from vega.core import secops_cases
 from vega.tests.sim.modules import constants
 from vega.tests.sim.platform import OnePlatformSoarApi, use_client
 
+if TYPE_CHECKING:
+    from vega.tests.sim.world import World
+
 JOB_ID = "Vega - Sync Cases_job-1"
 
 
-def _index(world):
+def _index(world: World):
     return json.loads(world.secops.job_context[(JOB_ID, constants.JOB_INDEX_CONTEXT_KEY)])
 
 
-def _two_cases(world):
+def _two_cases(world: World):
     first = world.vega.add_incident("Okta takeover", signals=3)
     world.wait(1)
     second = world.vega.add_incident("Mailbox rule", signals=2)
@@ -49,7 +53,7 @@ VARIANTS = pytest.mark.parametrize(
 
 
 @VARIANTS
-def test_a_merge_in_vega_ends_in_one_case_with_everything_once(world, new_case_id, merged_readable):
+def test_a_merge_in_vega_ends_in_one_case_with_everything_once(world: World, new_case_id, merged_readable) -> None:
     world.secops.merge_creates_new_case = new_case_id
     world.secops.merged_cases_readable = merged_readable
     source, target, source_case, target_case = _two_cases(world)
@@ -76,7 +80,7 @@ def test_a_merge_in_vega_ends_in_one_case_with_everything_once(world, new_case_i
 
 
 @VARIANTS
-def test_a_merge_in_secops_merges_the_incidents_in_vega_once(world, new_case_id, merged_readable):
+def test_a_merge_in_secops_merges_the_incidents_in_vega_once(world: World, new_case_id, merged_readable) -> None:
     world.secops.merge_creates_new_case = new_case_id
     world.secops.merged_cases_readable = merged_readable
     # A platform that keeps no record of the merge: the status of the merged case is the only evidence.
@@ -107,7 +111,7 @@ def test_a_merge_in_secops_merges_the_incidents_in_vega_once(world, new_case_id,
     assert not world.job_failures
 
 
-def test_two_incidents_sharing_a_case_without_a_case_merge_are_never_merged_in_vega(world):
+def test_two_incidents_sharing_a_case_without_a_case_merge_are_never_merged_in_vega(world: World) -> None:
     """What a rule that groups Vega alerts by entities would produce: alerts of several incidents in one case."""
     first = world.vega.add_incident("Okta takeover", signals=2)
     second = world.vega.add_incident("Mailbox rule", signals=2)
@@ -130,10 +134,10 @@ def test_two_incidents_sharing_a_case_without_a_case_merge_are_never_merged_in_v
 
 
 class _Response:
-    def __init__(self, body=None, fails=False, status=200):
+    def __init__(self, body=None, fails=False, status=200) -> None:
         self._body, self._fails, self.status_code = body or {}, fails, status
 
-    def raise_for_status(self):
+    def raise_for_status(self) -> None:
         if self._fails:
             raise RuntimeError("404 Not Found")
 
@@ -141,7 +145,7 @@ class _Response:
         return self._body
 
 
-def test_a_merge_in_secops_is_proven_by_the_record_secops_writes_on_the_surviving_case(world):
+def test_a_merge_in_secops_is_proven_by_the_record_secops_writes_on_the_surviving_case(world: World) -> None:
     """As a real instance behaves: the merged-away case is gone, and the surviving case's wall names it."""
     world.job_params["merge_vega_incidents"] = True
     first, second, first_case, second_case = _two_cases(world)
@@ -154,7 +158,7 @@ def test_a_merge_in_secops_is_proven_by_the_record_secops_writes_on_the_survivin
     assert not world.job_failures
 
 
-def test_with_the_switch_off_the_recorded_merge_leaves_both_incidents_and_tells_both_sides_once(world):
+def test_with_the_switch_off_the_recorded_merge_leaves_both_incidents_and_tells_both_sides_once(world: World) -> None:
     first, second, first_case, second_case = _two_cases(world)
     world.settle()
     merged_case = world.secops.analyst_merge(first_case, second_case)
@@ -166,7 +170,7 @@ def test_with_the_switch_off_the_recorded_merge_leaves_both_incidents_and_tells_
 
 
 class _Session:
-    def __init__(self, responses):
+    def __init__(self, responses) -> None:
         self.posts, self._responses = [], list(responses)
 
     def post(self, url, json=None, timeout=None):
@@ -178,7 +182,7 @@ class _Session:
 class _Soar:
     API_ROOT = "https://soar.test/api"
 
-    def __init__(self, *responses):
+    def __init__(self, *responses) -> None:
         self.session = _Session(responses)
 
 
@@ -187,7 +191,7 @@ class _Soar:
     [({"newCaseId": 2044, "isRequestValid": True}, 2044), ({"isRequestValid": True}, 1001), ({}, 1001)],
     ids=["a new id", "no id", "an empty answer"],
 )
-def test_a_case_merge_reports_the_case_that_holds_the_alerts_afterwards(body, expected):
+def test_a_case_merge_reports_the_case_that_holds_the_alerts_afterwards(body, expected) -> None:
     soar = _Soar(_Response(body))
     assert secops_cases.merge_cases(soar, "https://chronicle.test/v1beta/cases:merge", 1001, 1002) == expected
     assert soar.session.posts == [
@@ -195,14 +199,14 @@ def test_a_case_merge_reports_the_case_that_holds_the_alerts_afterwards(body, ex
     ]
 
 
-def test_a_case_merge_secops_refuses_is_an_error():
+def test_a_case_merge_secops_refuses_is_an_error() -> None:
     soar = _Soar(_Response({"isRequestValid": False, "errors": ["case 1002 is closed"]}))
     with pytest.raises(RuntimeError, match="case 1002 is closed"):
         secops_cases.merge_cases(soar, "https://chronicle.test/v1beta/cases:merge", 1001, 1002)
 
 
 class _UnifiedApi(OnePlatformSoarApi):
-    def __init__(self, response):
+    def __init__(self, response) -> None:
         self.requests, self._response = [], response
 
     def _make_request(self, method, endpoint, params=None, json_payload=None, headers=None):
@@ -210,7 +214,7 @@ class _UnifiedApi(OnePlatformSoarApi):
         return self._response
 
 
-def test_reopen_uses_the_chronicle_api_on_the_unified_platform(monkeypatch):
+def test_reopen_uses_the_chronicle_api_on_the_unified_platform(monkeypatch: pytest.MonkeyPatch) -> None:
     api = _UnifiedApi(_Response())
     use_client(monkeypatch, api)
     soar = _Soar()
@@ -225,7 +229,7 @@ def test_reopen_uses_the_chronicle_api_on_the_unified_platform(monkeypatch):
     assert not soar.session.posts
 
 
-def test_reopen_falls_back_to_the_route_earlier_versions_used(monkeypatch):
+def test_reopen_falls_back_to_the_route_earlier_versions_used(monkeypatch: pytest.MonkeyPatch) -> None:
     use_client(monkeypatch, _UnifiedApi(_Response(fails=True)))
     soar = _Soar(_Response())
     secops_cases.reopen_case(soar, 1001, "reopened")
@@ -237,14 +241,14 @@ def test_reopen_falls_back_to_the_route_earlier_versions_used(monkeypatch):
     ]
 
 
-def test_reopen_reports_the_first_error_when_both_routes_fail(monkeypatch):
+def test_reopen_reports_the_first_error_when_both_routes_fail(monkeypatch: pytest.MonkeyPatch) -> None:
     use_client(monkeypatch, _UnifiedApi(_Response(fails=True)))
     with pytest.raises(Exception, match="404"):
         secops_cases.reopen_case(_Soar(_Response(fails=True)), 1001, "reopened")
 
 
 class _Paged(OnePlatformSoarApi):
-    def __init__(self, pages):
+    def __init__(self, pages) -> None:
         self.requests, self._pages = [], list(pages)
 
     def _make_request(self, method, endpoint, params=None, json_payload=None, headers=None):
@@ -254,7 +258,7 @@ class _Paged(OnePlatformSoarApi):
 
 
 class _SdkComments:
-    def __init__(self, rows=None, fails=False):
+    def __init__(self, rows=None, fails=False) -> None:
         self.calls, self._rows, self._fails = 0, rows or [], fails
 
     def fetch_case_comments(self, case_id):
@@ -264,7 +268,7 @@ class _SdkComments:
         return self._rows
 
 
-def test_comments_are_read_from_the_chronicle_api_on_the_unified_platform(monkeypatch):
+def test_comments_are_read_from_the_chronicle_api_on_the_unified_platform(monkeypatch: pytest.MonkeyPatch) -> None:
     api = _Paged([
         {
             "caseComments": [{"comment": "first", "userOwnerFullName": "Dana Levi", "createTime": "1797000000000"}],
@@ -288,7 +292,7 @@ def test_comments_are_read_from_the_chronicle_api_on_the_unified_platform(monkey
     assert sdk.calls == 0
 
 
-def test_a_case_without_comments_reads_as_empty_without_the_legacy_route(monkeypatch):
+def test_a_case_without_comments_reads_as_empty_without_the_legacy_route(monkeypatch: pytest.MonkeyPatch) -> None:
     use_client(monkeypatch, _Paged([{}]))
     sdk = _SdkComments()
     assert secops_cases.read_case_comments(sdk, 1001) == []
@@ -298,20 +302,22 @@ def test_a_case_without_comments_reads_as_empty_without_the_legacy_route(monkeyp
 @pytest.mark.parametrize(
     "answer", [_Response(fails=True), {"caseComments": [{"text": "other shape"}]}, {"caseComments": "x"}]
 )
-def test_comments_fall_back_to_the_sdk_route_when_the_chronicle_api_cannot_be_used(monkeypatch, answer):
+def test_comments_fall_back_to_the_sdk_route_when_the_chronicle_api_cannot_be_used(
+    monkeypatch: pytest.MonkeyPatch, answer
+) -> None:
     use_client(monkeypatch, _Paged([answer]))
     sdk = _SdkComments(rows=[{"comment": "from the SDK"}])
     assert secops_cases.read_case_comments(sdk, 1001) == [{"comment": "from the SDK"}]
     assert sdk.calls == 1
 
 
-def test_comments_report_the_chronicle_error_when_both_routes_fail(monkeypatch):
+def test_comments_report_the_chronicle_error_when_both_routes_fail(monkeypatch: pytest.MonkeyPatch) -> None:
     use_client(monkeypatch, _Paged([_Response(fails=True)]))
     with pytest.raises(Exception, match="404"):
         secops_cases.read_case_comments(_SdkComments(fails=True), 1001)
 
 
-def test_a_soar_only_platform_reads_comments_through_the_sdk(monkeypatch):
+def test_a_soar_only_platform_reads_comments_through_the_sdk(monkeypatch: pytest.MonkeyPatch) -> None:
     use_client(monkeypatch, object())
     sdk = _SdkComments(rows=[{"comment": "x"}])
     assert secops_cases.read_case_comments(sdk, 1001) == [{"comment": "x"}]
@@ -334,7 +340,7 @@ def _alert_rows(start, count):
     ]
 
 
-def test_a_case_with_more_alerts_than_one_page_is_read_to_its_end(monkeypatch):
+def test_a_case_with_more_alerts_than_one_page_is_read_to_its_end(monkeypatch: pytest.MonkeyPatch) -> None:
     api = _CaseApi([
         dict(_CASE),
         {"caseAlerts": _alert_rows(0, 60), "nextPageToken": "t2"},
@@ -353,7 +359,7 @@ def test_a_case_with_more_alerts_than_one_page_is_read_to_its_end(monkeypatch):
     assert api.requests[2][2]["pageToken"] == "t2"
 
 
-def test_a_case_that_was_merged_away_is_reported_as_not_found(monkeypatch):
+def test_a_case_that_was_merged_away_is_reported_as_not_found(monkeypatch: pytest.MonkeyPatch) -> None:
     """Seen on a real instance: SecOps deletes the merged-away case and answers 404."""
     api = _CaseApi([_Response(status=404)])
     use_client(monkeypatch, api)
@@ -361,7 +367,7 @@ def test_a_case_that_was_merged_away_is_reported_as_not_found(monkeypatch):
         secops_cases.read_case(object(), 1027, case_expand=["tags"], alert_expand=[])
 
 
-def _tipcommon_answers(monkeypatch, body):
+def _tipcommon_answers(monkeypatch: pytest.MonkeyPatch, body) -> None:
     """The Chronicle read fails, and TIPCommon parses this body, whatever it is, as the case."""
     use_client(monkeypatch, _CaseApi([_Response(fails=True)]))
     monkeypatch.setattr(
@@ -369,20 +375,24 @@ def _tipcommon_answers(monkeypatch, body):
     )
 
 
-def test_when_the_chronicle_read_fails_the_case_comes_back_as_tipcommon_reads_it(monkeypatch):
+def test_when_the_chronicle_read_fails_the_case_comes_back_as_tipcommon_reads_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     _tipcommon_answers(monkeypatch, {**_CASE, "alertCount": 3, "alertCards": _alert_rows(0, 3)})
     detail = secops_cases.read_case(object(), 1001, case_expand=["tags"], alert_expand=[])
     assert (detail.id_, len(detail.alerts), detail.alert_count) == (1001, 3, 3)
 
 
-def test_on_the_unified_platform_a_case_with_part_of_its_alerts_is_a_failed_read(monkeypatch):
+def test_on_the_unified_platform_a_case_with_part_of_its_alerts_is_a_failed_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """TIPCommon returns the first 50 alerts. A sync or a merge decision on those would be a decision on half a case."""
     _tipcommon_answers(monkeypatch, {**_CASE, "alertCards": _alert_rows(0, 50)})
     with pytest.raises(ValueError, match="50 of the 91 alerts"):
         secops_cases.read_case(object(), 1001, case_expand=["tags"], alert_expand=[])
 
 
-def test_a_comment_that_quotes_a_merge_record_is_not_evidence_of_a_merge(monkeypatch):
+def test_a_comment_that_quotes_a_merge_record_is_not_evidence_of_a_merge(monkeypatch: pytest.MonkeyPatch) -> None:
     quoted = '{"kind": 19, "newValueJson": "{\\"sourcesCasesIds\\":[4935],\\"destinationCaseId\\":4936}"}'
     records = [
         {"activityType": "COMMENT", "activityKind": "COMMENT", "activityDataJson": json.dumps({"comment": quoted})},
@@ -402,19 +412,21 @@ def test_a_comment_that_quotes_a_merge_record_is_not_evidence_of_a_merge(monkeyp
     ],
     ids=["another case", "no alerts although the case counts 91", "an error body"],
 )
-def test_what_tipcommon_reads_is_a_failed_read_when_it_is_not_the_case_with_its_alerts(monkeypatch, body):
+def test_what_tipcommon_reads_is_a_failed_read_when_it_is_not_the_case_with_its_alerts(
+    monkeypatch: pytest.MonkeyPatch, body
+) -> None:
     _tipcommon_answers(monkeypatch, body)
     with pytest.raises(ValueError, match="case 1001"):
         secops_cases.read_case(object(), 1001, case_expand=["tags"], alert_expand=[])
 
 
-def test_a_case_that_holds_no_alert_is_not_a_failed_read(monkeypatch):
+def test_a_case_that_holds_no_alert_is_not_a_failed_read(monkeypatch: pytest.MonkeyPatch) -> None:
     _tipcommon_answers(monkeypatch, {**_CASE, "alertCount": 0, "alertCards": []})
     detail = secops_cases.read_case(object(), 1001, case_expand=["tags"], alert_expand=[])
     assert (detail.id_, detail.alerts) == (1001, [])
 
 
-def test_the_merge_record_on_the_surviving_case_names_the_merged_cases(monkeypatch):
+def test_the_merge_record_on_the_surviving_case_names_the_merged_cases(monkeypatch: pytest.MonkeyPatch) -> None:
     """The record a real instance wrote when case 1027 was merged into case 1026."""
     record = {
         "activityType": "CASE_LINK",
@@ -427,7 +439,7 @@ def test_the_merge_record_on_the_surviving_case_names_the_merged_cases(monkeypat
     assert secops_cases.merged_sources(object(), 1026) == {"1027"}
 
 
-def test_the_merge_record_is_found_whatever_the_api_calls_its_kind(monkeypatch):
+def test_the_merge_record_is_found_whatever_the_api_calls_its_kind(monkeypatch: pytest.MonkeyPatch) -> None:
     """Inside the platform a job gets the same record with numeric kinds and unescaped data."""
     record = {
         "activityKind": 19,
@@ -439,7 +451,7 @@ def test_the_merge_record_is_found_whatever_the_api_calls_its_kind(monkeypatch):
 
 
 @pytest.mark.parametrize("kind", ["MERGE_CASES", "MergeCases", "Merge Cases", 19, "19"])
-def test_the_merge_record_is_found_however_secops_spells_its_kind(monkeypatch, kind):
+def test_the_merge_record_is_found_however_secops_spells_its_kind(monkeypatch: pytest.MonkeyPatch, kind) -> None:
     record = {
         "activityKind": kind,
         "activityData": {"newValue": {"sourcesCasesIds": [1027], "destinationCaseId": 1026}},
@@ -448,13 +460,13 @@ def test_the_merge_record_is_found_however_secops_spells_its_kind(monkeypatch, k
     assert secops_cases.merged_sources(object(), 1026) == {"1027"}
 
 
-def test_the_merge_record_is_unknown_not_empty_when_the_wall_cannot_be_read(monkeypatch):
+def test_the_merge_record_is_unknown_not_empty_when_the_wall_cannot_be_read(monkeypatch: pytest.MonkeyPatch) -> None:
     api = _CaseApi([_Response(fails=True)])
     use_client(monkeypatch, api)
     assert secops_cases.merged_sources(object(), 1026) is None
 
 
-def test_a_wall_without_a_merge_record_reads_as_empty(monkeypatch):
+def test_a_wall_without_a_merge_record_reads_as_empty(monkeypatch: pytest.MonkeyPatch) -> None:
     api = _CaseApi([{"caseWallRecords": [{"activityKind": "CASE_STAGE_CHANGED", "activityDataJson": "{}"}]}])
     use_client(monkeypatch, api)
     assert secops_cases.merged_sources(object(), 1026) == set()

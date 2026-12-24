@@ -35,7 +35,7 @@ from .mapping import (
     signal_ticket_id,
     soar_meta,
 )
-from .utils import parse_iso_timestamp, write_log
+from .utils import parse_iso_timestamp, web_link, write_log
 
 
 def _source_url(link: str) -> str:
@@ -51,12 +51,10 @@ def _source_url(link: str) -> str:
 def _signal_link(record: SingleJson, incident_link: str) -> str:
     """Absolute link to the signal. Vega returns a path for signals and a full URL for incidents."""
     link = str(record.get("link") or record.get("href") or "").strip()
-    if not link.startswith("/"):
-        return link
-    origin = urlsplit(incident_link)
-    if not origin.scheme or not origin.netloc:
-        return ""
-    return f"{origin.scheme}://{origin.netloc}{link}"
+    if not link.startswith("/") or link.startswith("//"):
+        return web_link(link)
+    origin = web_link(incident_link)
+    return f"{urlsplit(origin).scheme}://{urlsplit(origin).netloc}{link}" if origin else ""
 
 
 def _also_in_incidents(record: SingleJson, current_incident_id: str) -> str:
@@ -203,17 +201,18 @@ def _attach_vega_alert_events(
     """
     identifier = record_id(record, ENTITY_TYPE_ALERT)
     cap = max(0, int(max_events))
-    child_events = list(record.get("alert_events") or [])[:cap] if cap else []
+    raw_events = list(record.get("alert_events") or [])
+    child_events = raw_events[:cap]
     if not child_events:
         alert.events.append(build_signal_summary_event_dict(record, parent_start, parent_end))
         return
-    if len(record.get("alert_events") or []) > cap:
+    if len(raw_events) > cap:
         write_log(
             logger_instance,
             "info",
             "Vega signal %s has %s raw events; attaching the first %s (Max Events in Alert).",
             identifier,
-            len(record.get("alert_events") or []),
+            len(raw_events),
             cap,
         )
     for index, vega_event in enumerate(child_events):

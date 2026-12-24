@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable, Iterator
 
-from .utils import parse_iso_timestamp
+from .utils import parse_iso_timestamp, time_order
 
 if TYPE_CHECKING:
     from TIPCommon.types import SingleJson
@@ -45,7 +45,13 @@ class FeedPosition:
 
 
 def _changed_at(incident: SingleJson) -> str:
-    return str(incident.get("lastUpdated") or incident.get("updatedAt") or "").strip()
+    """When the incident changed, or "" when that is no time: it must not become the position to read from."""
+    value = str(incident.get("lastUpdated") or incident.get("updatedAt") or "").strip()
+    return value if parse_iso_timestamp(value) is not None else ""
+
+
+def _record_id(incident: SingleJson) -> str:
+    return str(incident.get("id") or "").strip()
 
 
 def _same_instant(left: str, right: str) -> bool:
@@ -90,7 +96,7 @@ def read_changes(
             known = [
                 index
                 for index, item in enumerate(raw)
-                if str(item.get("id")) in read_here and _same_instant(_changed_at(item), instant)
+                if _record_id(item) in read_here and _same_instant(_changed_at(item), instant)
             ]
             if not known and first:
                 offset = first
@@ -100,19 +106,24 @@ def read_changes(
             if not _same_instant(changed_at, instant):
                 yield incident, FeedPosition(changed_at, 0)
                 continue
-            identifier = str(incident.get("id"))
+            identifier = _record_id(incident)
             if identifier in read_here:
                 continue
-            read_here.add(identifier)
-            if index + 1 >= limit * _BURST_PAGES:
+            if identifier:
+                read_here.add(identifier)
+            if identifier and index + 1 >= limit * _BURST_PAGES:
                 yield incident, FeedPosition(instant, index + 1, identifier)
             else:
                 yield incident, FeedPosition(instant, 0)
         if len(raw) < wanted:
             return
-        last = _changed_at(raw[-1]) or instant
+        last = _changed_at(raw[-1])
+        # Vega sorts by this time. A page that ends without one, or earlier than it was asked from, cannot be
+        # followed: the same pages would come again. The next run continues from the saved position.
+        if time_order(last) < time_order(instant) and not _same_instant(last, instant):
+            return
         if _same_instant(last, instant):
             offset = first + len(raw)
         else:
             instant, offset = last, 0
-            read_here = {str(item.get("id")) for item in raw if _same_instant(_changed_at(item), last)}
+            read_here = {_record_id(item) for item in raw if _same_instant(_changed_at(item), last)} - {""}

@@ -15,7 +15,10 @@ import random
 import re
 import uuid
 from datetime import datetime, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from TIPCommon.types import SingleJson
 
 API_KEY_ID = "key-id-1"
 API_KEY = "secret-1"
@@ -44,7 +47,7 @@ class Signal:
     status: str = "OPEN"
     created_ms: int = 0
     updated_ms: int = 0
-    events: list[dict[str, Any]] = dataclasses.field(default_factory=list)
+    events: list[SingleJson] = dataclasses.field(default_factory=list)
     labels: list[str] = dataclasses.field(default_factory=list)
     test_mode: bool = False
 
@@ -62,15 +65,15 @@ class Incident:
     analyst_reasoning: str = ""
     summary: str = "The account signed in from two countries within five minutes."
     findings: list[str] = dataclasses.field(default_factory=lambda: ["Impossible travel", "New device enrolled"])
-    actions: list[dict[str, Any]] = dataclasses.field(default_factory=list)
+    actions: list[SingleJson] = dataclasses.field(default_factory=list)
     assets: list[dict[str, str]] = dataclasses.field(default_factory=list)
     observables: list[dict[str, str]] = dataclasses.field(default_factory=list)
     signal_ids: list[str] = dataclasses.field(default_factory=list)
     labels: list[str] = dataclasses.field(default_factory=list)
-    comments: list[dict[str, Any]] = dataclasses.field(default_factory=list)
+    comments: list[SingleJson] = dataclasses.field(default_factory=list)
     assignees: list[str] = dataclasses.field(default_factory=list)
     data_sources: list[str] = dataclasses.field(default_factory=lambda: ["Okta"])
-    timeline: list[dict[str, Any]] = dataclasses.field(default_factory=list)
+    timeline: list[SingleJson] = dataclasses.field(default_factory=list)
     created_by: str = "Vega"
     scope: str = "Global"
     relations: list[tuple[str, str]] = dataclasses.field(default_factory=list)
@@ -95,7 +98,7 @@ class Vega:
         self.logins = 0
         self.sessions: dict[str, int] = {}
         self.calls: list[tuple[int, str]] = []
-        self.verdicts_received: list[dict[str, Any]] = []
+        self.verdicts_received: list[SingleJson] = []
         self.outage = False
         self.reject_credentials = False
         self.relations_supported = True
@@ -183,7 +186,7 @@ class Vega:
         self.touch(incident)
 
     def resolve(self, incident: Incident, analyst_verdict: str | None = None, reasoning: str = "") -> None:
-        payload: dict[str, Any] = {"userStatus": "RESOLVED"}
+        payload: SingleJson = {"userStatus": "RESOLVED"}
         if analyst_verdict:
             payload["verdict"] = {"value": analyst_verdict, "reasoning": reasoning}
         self._apply_update(incident, payload, author="Dana Levi")
@@ -193,7 +196,7 @@ class Vega:
 
     def merge(self, sources: list[Incident], target: Incident | None = None, name: str = "Merged incident") -> Incident:
         """Merge in Vega's UI, into an existing incident or into a new one."""
-        payload: dict[str, Any] = {"ids": [incident.id for incident in sources]}
+        payload: SingleJson = {"ids": [incident.id for incident in sources]}
         if target is not None:
             payload["targetId"] = target.id
         result = self._mergeIncidents("", {"input": payload}, new_name=name)
@@ -207,7 +210,10 @@ class Vega:
         """A session as Vega issues it: a JWT that ends ten minutes after it was issued."""
         issued = self.now_ms // 1000
         claims = {"iat": issued, "exp": issued + SESSION_SECONDS, "n": self.logins}
-        encode = lambda part: base64.urlsafe_b64encode(json.dumps(part).encode()).decode().rstrip("=")  # noqa: E731
+
+        def encode(part: SingleJson) -> str:
+            return base64.urlsafe_b64encode(json.dumps(part).encode()).decode().rstrip("=")
+
         token = f"{encode({'alg': 'RS256'})}.{encode(claims)}.signature"
         self.sessions[token] = issued + SESSION_SECONDS
         return token
@@ -216,9 +222,7 @@ class Vega:
         """Vega ends every session, as when the access key is revoked or replaced."""
         self.sessions.clear()
 
-    def handle(
-        self, path: str, headers: dict[str, str], body: dict[str, Any]
-    ) -> tuple[int, dict[str, Any], dict[str, str]]:
+    def handle(self, path: str, headers: dict[str, str], body: SingleJson) -> tuple[int, SingleJson, dict[str, str]]:
         if self.outage:
             return 503, {"error": {"code": "Unavailable", "message": "upstream unavailable"}}, {}
         if path == "/api/v1/login_machine":
@@ -250,7 +254,7 @@ class Vega:
             counts[at // 60_000] = counts.get(at // 60_000, 0) + 1
         return max(counts.values(), default=0)
 
-    def _graphql(self, query: str, variables: dict[str, Any]) -> dict[str, Any]:
+    def _graphql(self, query: str, variables: SingleJson) -> SingleJson:
         operation = next(
             (
                 name
@@ -298,7 +302,7 @@ class Vega:
 
     # ------------------------------------------------------------------ queries
 
-    def _window(self, variables: dict[str, Any], created_ms: int, updated_ms: int) -> bool:
+    def _window(self, variables: SingleJson, created_ms: int, updated_ms: int) -> bool:
         keys = ("from", "to", "updatedFrom", "updatedTo")
         if not any(variables.get(key) for key in keys):
             # No time argument at all: only what was created in the last 30 days, also when ids are passed.
@@ -313,7 +317,7 @@ class Vega:
             return False
         return True
 
-    def _getIncidents(self, query: str, variables: dict[str, Any]) -> dict[str, Any]:
+    def _getIncidents(self, query: str, variables: SingleJson) -> SingleJson:
         ids = variables.get("incidentIds")
         if ids is not None and any(not _UUID_RE.match(str(item)) for item in ids):
             return _error("Invalid request fields", error_code_name="INVALID_REQUEST_FIELDS")
@@ -354,7 +358,7 @@ class Vega:
             "error": None,
         }
 
-    def _incident_json(self, incident: Incident, full_alerts: bool = True) -> dict[str, Any]:
+    def _incident_json(self, incident: Incident, full_alerts: bool = True) -> SingleJson:
         signal_ids = incident.signal_ids if full_alerts else incident.signal_ids[: self.nested_alerts_page]
         return {
             "id": incident.id,
@@ -411,7 +415,7 @@ class Vega:
             ],
         }
 
-    def _getAlerts(self, query: str, variables: dict[str, Any]) -> dict[str, Any]:
+    def _getAlerts(self, query: str, variables: SingleJson) -> SingleJson:
         ids = variables.get("alertIds")
         if ids is not None and any(not _UUID_RE.match(str(item)) for item in ids):
             return _error("Invalid request fields", error_code_name="INVALID_REQUEST_FIELDS")
@@ -442,7 +446,7 @@ class Vega:
             "error": None,
         }
 
-    def _signal_json(self, signal: Signal) -> dict[str, Any]:
+    def _signal_json(self, signal: Signal) -> SingleJson:
         related = [
             {"incidentId": incident.id, "name": incident.name}
             for incident in sorted(self.incidents.values(), key=lambda item: item.created_ms)
@@ -488,7 +492,7 @@ class Vega:
             "href": f"/incidents/signals/{signal.id}",
         }
 
-    def _getAlertsEvents(self, query: str, variables: dict[str, Any]) -> dict[str, Any]:
+    def _getAlertsEvents(self, query: str, variables: SingleJson) -> SingleJson:
         limit = int(variables.get("limit") or 100)
         offset = int(variables.get("offset") or 0)
         ids = variables.get("alertIds") or ([variables["alertId"]] if variables.get("alertId") else [])
@@ -513,7 +517,7 @@ class Vega:
                 })
         return {"total": None, "limit": limit, "offset": offset, "results": None, "error": None, "alerts": groups}
 
-    def _getIncidentTimeline(self, query: str, variables: dict[str, Any]) -> dict[str, Any]:
+    def _getIncidentTimeline(self, query: str, variables: SingleJson) -> SingleJson:
         if not _UUID_RE.match(str(variables.get("incidentId") or "")):
             return _error("Invalid request fields", error_code_name="INVALID_REQUEST_FIELDS")
         incident = self.incidents.get(str(variables["incidentId"]))
@@ -530,18 +534,18 @@ class Vega:
             self.label_catalog[key] = (f"0000aaaa-0000-7000-8000-{len(self.label_catalog):012d}", name)
         return self.label_catalog[key][0]
 
-    def _denied(self) -> dict[str, Any] | None:
+    def _denied(self) -> SingleJson | None:
         if self.labels_permitted:
             return None
         return _error("Access denied: missing permissions: LabelsRead", error_code_name="ACCESS_DENIED")
 
-    def _listLabels(self, query: str, variables: dict[str, Any]) -> Any:
+    def _listLabels(self, query: str, variables: SingleJson) -> Any:
         for incident in self.incidents.values():
             for name in incident.labels:
                 self.label_id(name)
         return self._denied() or [{"id": label_id, "name": name} for label_id, name in self.label_catalog.values()]
 
-    def _createLabelPublic(self, query: str, variables: dict[str, Any]) -> Any:
+    def _createLabelPublic(self, query: str, variables: SingleJson) -> Any:
         denied = self._denied()
         if denied:
             return denied
@@ -550,7 +554,7 @@ class Vega:
             return _error("label name is taken", error_code_name="LABELS_NAME_TAKEN")
         return {"id": self.label_id(name), "name": name}
 
-    def _modifyObjectLabels(self, query: str, variables: dict[str, Any]) -> Any:
+    def _modifyObjectLabels(self, query: str, variables: SingleJson) -> Any:
         denied = self._denied()
         if denied:
             return denied
@@ -583,7 +587,7 @@ class Vega:
             )
         return incident
 
-    def _updateIncidents(self, query: str, variables: dict[str, Any]) -> dict[str, Any]:
+    def _updateIncidents(self, query: str, variables: SingleJson) -> SingleJson:
         payload = variables.get("input") or {}
         ids = payload.get("incidentIds") or []
         incidents = [self._find(item) for item in ids]
@@ -631,7 +635,7 @@ class Vega:
                 })
         return {"incidents": updated, "errors": []}
 
-    def _apply_update(self, incident: Incident, payload: dict[str, Any], author: str) -> None:
+    def _apply_update(self, incident: Incident, payload: SingleJson, author: str) -> None:
         structured = False
         verdict = payload.get("verdict")
         if verdict:
@@ -669,7 +673,7 @@ class Vega:
         if structured:
             incident.updated_ms = self.now_ms
 
-    def _updateAlerts(self, query: str, variables: dict[str, Any]) -> dict[str, Any]:
+    def _updateAlerts(self, query: str, variables: SingleJson) -> SingleJson:
         payload = variables.get("input") or {}
         ids = payload.get("alertIds") or []
         if any(item not in self.signals for item in ids):
@@ -683,9 +687,7 @@ class Vega:
             signal.updated_ms = self.now_ms
         return {"alerts": [{"id": item, "vegaAlertId": self.signals[item].display_id} for item in ids], "error": None}
 
-    def _mergeIncidents(
-        self, query: str, variables: dict[str, Any], new_name: str = "Merged incident"
-    ) -> dict[str, Any]:
+    def _mergeIncidents(self, query: str, variables: SingleJson, new_name: str = "Merged incident") -> SingleJson:
         payload = variables.get("input") or {}
         sources = [self._find(item) for item in payload.get("ids") or []]
         if any(source is None for source in sources):
@@ -751,5 +753,5 @@ class Vega:
         }
 
 
-def _error(message: str, **extensions: Any) -> dict[str, Any]:
+def _error(message: str, **extensions: Any) -> SingleJson:
     return {"errors": [{"message": message, "extensions": extensions}]}

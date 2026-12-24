@@ -52,7 +52,7 @@ class ApplyVegaLabelsAsTags(Action):
     def _init_api_clients(self) -> None:
         """No remote API client."""
 
-    def _perform_action(self, _=None) -> None:
+    def _perform_action(self, _: object = None) -> None:
         soar = self.soar_action
         events = case_events(soar)
         names = pending_case_tags(tags_from_events(events), _existing_case_tags(soar))

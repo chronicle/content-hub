@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from .constants import (
     CHECKPOINT_FORGOTTEN_MAX,
@@ -15,7 +15,7 @@ from .constants import (
 )
 from .feed import FeedPosition
 from .mapping import is_graphql_alert_id
-from .utils import parse_iso_timestamp, to_iso
+from .utils import parse_iso_timestamp, time_order, to_iso
 
 if TYPE_CHECKING:
     from TIPCommon.types import SingleJson
@@ -37,6 +37,23 @@ _PAIRS_FROM_BATCH_VERSION = 6
 
 
 _IN_EARLIER_CASE = 2
+
+
+# A saved value that SecOps hands back damaged is read as if it were not there: one bad field must not keep the
+# connector from starting on every run.
+def _strings(value: Any) -> list[str]:
+    return [str(item) for item in value] if isinstance(value, list) else []
+
+
+def _object(value: Any) -> SingleJson:
+    return value if isinstance(value, dict) else {}
+
+
+def _whole_number(value: Any, default: int = 0) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return default
 
 
 def signal_key(alert_id: str) -> str:
@@ -89,7 +106,8 @@ class ConnectorState:
         state = cls()
         if not isinstance(raw, dict) or not raw:
             return state
-        if int(raw.get("v") or 0) < CHECKPOINT_VERSION:
+        # Only this version's format has a version number, so one that cannot be read is still this format.
+        if _whole_number(raw.get("v"), CHECKPOINT_VERSION) < CHECKPOINT_VERSION:
             state._load_legacy(raw)
         else:
             state._load_current(raw)
@@ -98,10 +116,8 @@ class ConnectorState:
             state._legacy_set = set(state.legacy_ids)
             # A signal is listed by its own id, as version 1.0 did, or as "<incident id>:<signal id>".
             # A list that names incidents only is told apart by the batch version each of them saved.
-            saved = state.legacy_kept.get("related_backfill")
-            newer_batches = (
-                isinstance(saved, dict) and int(saved.get("batch_version") or 0) >= _PAIRS_FROM_BATCH_VERSION
-            )
+            saved = _object(state.legacy_kept.get("related_backfill"))
+            newer_batches = _whole_number(saved.get("batch_version")) >= _PAIRS_FROM_BATCH_VERSION
             has_bare = any(":" not in key for key in state.legacy_ids)
             has_pair = any(":" in key and not key.startswith(_LEGACY_INCIDENT_PREFIX) for key in state.legacy_ids)
             state._legacy_pairs = has_pair or (newer_batches and not has_bare)
@@ -113,28 +129,28 @@ class ConnectorState:
         state.position = FeedPosition.from_json(raw.get("position"))
         state.origin_from = str(raw.get("origin_from") or "")
         state.evicted_through = str(raw.get("evicted_through") or "")
-        hold = raw.get("hold") if isinstance(raw.get("hold"), dict) else {}
+        hold = _object(raw.get("hold"))
         state.hold_through, state.hold_filters = str(hold.get("t") or ""), str(hold.get("f") or "")
-        state.forgotten = [str(item) for item in raw.get("forgotten") or []]
+        state.forgotten = _strings(raw.get("forgotten"))
         state._forgotten_set = set(state.forgotten)
-        state.legacy_signals = [str(item) for item in raw.get("legacy_signals") or []]
+        state.legacy_signals = _strings(raw.get("legacy_signals"))
         state.legacy_floor = str(raw.get("legacy_floor") or "")
         state.legacy_through = str(raw.get("legacy_through") or "")
         state.legacy_cut = bool(raw.get("legacy_cut"))
-        state.legacy_ids = [str(item) for item in raw.get("ingested_ids") or []]
+        state.legacy_ids = _strings(raw.get("ingested_ids"))
         state.legacy_kept = {key: raw[key] for key in _LEGACY_KEPT_KEYS if key in raw}
-        for incident_id, entry in dict(raw.get("incidents") or {}).items():
+        for incident_id, entry in _object(raw.get("incidents")).items():
             if isinstance(entry, dict):
                 state.incidents[str(incident_id)] = {
-                    "s": [str(item) for item in entry.get("s") or []],
+                    "s": _strings(entry.get("s")),
                     "t": str(entry.get("t") or ""),
                     **({"g": str(entry["g"])} if entry.get("g") else {}),
                     **({"h": str(entry["h"])} if entry.get("h") else {}),
-                    **({"m": [str(item) for item in entry["m"]]} if entry.get("m") else {}),
-                    **({"l": int(entry["l"])} if entry.get("l") else {}),
+                    **({"m": _strings(entry["m"])} if entry.get("m") else {}),
+                    **({"l": _whole_number(entry["l"], 1)} if entry.get("l") else {}),
                     **({"n": int(entry["n"])} if isinstance(entry.get("n"), int) else {}),
                 }
-        for incident_id, count in dict(raw.get("failures") or {}).items():
+        for incident_id, count in _object(raw.get("failures")).items():
             try:
                 state.failures[str(incident_id)] = int(count)
             except (TypeError, ValueError):
@@ -160,14 +176,15 @@ class ConnectorState:
             self.position = FeedPosition(resume_from, 0)
         seen_at = watermark or self.origin_from
         self.legacy_through = seen_at
-        self.legacy_ids = [str(item or "").strip() for item in raw.get("ingested_ids") or []]
+        self.legacy_ids = [item.strip() for item in _strings(raw.get("ingested_ids"))]
         self.legacy_kept = {key: raw[key] for key in _LEGACY_KEPT_KEYS if key in raw}
         first_incidents: list[str] = []
         for key in self.legacy_ids:
             incident_id = ""
             if key.startswith(_LEGACY_INCIDENT_PREFIX):
                 incident_id = key[len(_LEGACY_INCIDENT_PREFIX) :]
-                self._entry(incident_id, seen_at)["l"] = 1
+                if incident_id:
+                    self._entry(incident_id, seen_at)["l"] = 1
             else:
                 owner, _, alert_id = key.partition(":")
                 if alert_id and is_graphql_alert_id(owner):
@@ -214,7 +231,7 @@ class ConnectorState:
                 self.incidents[incident_id] = theirs
         known = {key for entry in self.incidents.values() for key in entry["s"]}.union(self.legacy_signals)
         self.legacy_signals.extend(key for key in earlier.legacy_signals if key not in known)
-        self.legacy_through = max(self.legacy_through, earlier.legacy_through)
+        self.legacy_through = max(self.legacy_through, earlier.legacy_through, key=time_order)
 
     def dump(self) -> SingleJson:
         data: SingleJson = {
@@ -377,15 +394,13 @@ class ConnectorState:
         self._drop_legacy_state()
         if len(self.incidents) <= max(int(limit), 1) and self._size() <= max_chars:
             return 0
-        oldest_first = sorted(self.incidents.items(), key=lambda item: item[1].get("t") or "")
+        oldest_first = sorted(self.incidents.items(), key=lambda item: time_order(item[1].get("t")))
         size = self._size()
         dropped = 0
         for incident_id, entry in oldest_first:
             if len(self.incidents) <= max(int(limit), 1) and size <= max_chars:
                 break
-            seen = str(entry.get("t") or "")
-            if seen > self.evicted_through:
-                self.evicted_through = seen
+            self.evicted_through = max(self.evicted_through, str(entry.get("t") or ""), key=time_order)
             size -= _ENTRY_CHARS + _SIGNAL_CHARS * len(entry.get("s") or []) - _SIGNAL_CHARS
             del self.incidents[incident_id]
             self.failures.pop(incident_id, None)

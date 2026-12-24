@@ -68,8 +68,7 @@ def discover_vega_changes(run: SyncRun) -> None:
     def fetch(updated_from: str, offset: int, limit: int) -> list[SingleJson]:
         return run.vega.get_incident_changes(updated_from, limit=limit, offset=offset)
 
-    read = 0
-    for incident, after in read_changes(fetch, start, _FEED_PAGE):
+    for read, (incident, after) in enumerate(read_changes(fetch, start, _FEED_PAGE), start=1):
         incident_id = str(incident.get("id") or "")
         if not run.cases_of_incident.get(incident_id) and not find_earlier_case(run, incident):
             # No lookup left in this run: the position stays before this incident, so the next run asks.
@@ -78,12 +77,11 @@ def discover_vega_changes(run: SyncRun) -> None:
             seen = str((run.index["cases"].get(case_id) or {}).get("u") or "")
             if seen != str(incident.get("lastUpdated") or ""):
                 run.queue(case_id)
-        if after.offset or (parse_iso_timestamp(after.updated_from) or saved or 0) >= (
-            parse_iso_timestamp(newest.updated_from) or saved or 0
-        ):
+        reached = parse_iso_timestamp(after.updated_from) or saved
+        furthest = parse_iso_timestamp(newest.updated_from) or saved
+        if after.offset or furthest is None or (reached is not None and reached >= furthest):
             newest = after
             run.index["feed"] = after.to_json()
-        read += 1
         if read >= _FEED_PAGE * _FEED_MAX_PAGES or run.out_of_time():
             break
 
@@ -281,7 +279,9 @@ def sweep_tags(run: SyncRun) -> None:
     removed, so the search for modified cases never reports a tag on its own.
     """
     cases = run.index["cases"]
-    open_cases = sorted(int(case_id) for case_id, entry in cases.items() if entry.get("i") and not entry.get("c"))
+    open_cases = sorted(
+        int(case_id) for case_id, entry in cases.items() if case_id.isdigit() and entry.get("i") and not entry.get("c")
+    )
     if not open_cases:
         return
     if not run.labels_refused:
@@ -289,18 +289,21 @@ def sweep_tags(run: SyncRun) -> None:
         for case_id in owed[: constants.OWED_LABELS_BATCH]:
             run.queue(str(case_id))
     window = _TAG_SWEEP_BATCH * _TAG_SWEEP_SEARCHES
-    start = int(run.index.get("tag_sweep") or 0) % len(open_cases) if len(open_cases) > window else 0
+    start = int(run.index.get("tag_sweep") or 0) % len(open_cases)
     turn = (open_cases[start:] + open_cases[:start])[:window]
-    run.index["tag_sweep"] = (start + len(turn)) % len(open_cases)
     now = int(run.now_ms)
     for offset in range(0, len(turn), _TAG_SWEEP_BATCH):
+        if run.out_of_time():
+            break
+        batch = turn[offset : offset + _TAG_SWEEP_BATCH]
+        run.index["tag_sweep"] = (start + offset + len(batch)) % len(open_cases)
         rows = get_cases_by_timestamp_filter(
             chronicle_soar=run.soar,
             start_time=0,
             end_time=now,
             time_range_filter=max(1, math.ceil(now / _MS_PER_DAY)),
             environments=[run.params.environment_name],
-            case_ids=turn[offset : offset + _TAG_SWEEP_BATCH],
+            case_ids=batch,
         )
         for row in rows or []:
             entry = cases.get(str(row.get("id") or "")) if isinstance(row, dict) else None

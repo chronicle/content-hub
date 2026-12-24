@@ -41,7 +41,7 @@ class GetAlertEvents(VegaApiAction):
             print_value=True,
         )
 
-    def _perform_action(self, _=None) -> None:
+    def _perform_action(self, _: object = None) -> None:
         candidates: list[str] = []
         if str(self.alert_id).strip():
             candidates.append(str(self.alert_id).strip())
@@ -76,7 +76,7 @@ class GetAlertEvents(VegaApiAction):
             raise last_error or ValueError("Unable to fetch Vega alert events.")
         self.json_results = {
             "total": len(all_events),
-            "limit": int(self.limit or page_size),
+            "limit": page_size,
             "offset": int(self.offset or 0),
             "alert_id": used_id,
             "results": all_events,

@@ -17,9 +17,14 @@ from __future__ import annotations
 
 import dataclasses
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from TIPCommon.data_models import CaseDetails
+
+if TYPE_CHECKING:
+    from TIPCommon.types import SingleJson
+
+    from vega.tests.sim.vega import Vega
 
 CLOSE_REASONS = ("Malicious", "NotMalicious", "Maintenance", "Inconclusive")
 OPEN, CLOSED, MERGED = 1, 2, 4
@@ -36,14 +41,14 @@ class Alert:
     priority: int
     description: str
     source_url: str
-    extensions: dict[str, Any]
-    events: list[dict[str, Any]]
+    extensions: SingleJson
+    events: list[SingleJson]
     case_id: int
     created_ms: int
     # What the alert package says beyond the SDK's own fields.
     severity: str = ""
     # Entities added to the alert after ingestion, as (identifier, type, properties).
-    entities: list[tuple[str, str, dict]] = dataclasses.field(default_factory=list)
+    entities: list[tuple[str, str, SingleJson]] = dataclasses.field(default_factory=list)
 
 
 @dataclasses.dataclass
@@ -59,12 +64,12 @@ class Case:
     assignee: str = "@Tier1"
     tags: list[str] = dataclasses.field(default_factory=list)
     alerts: list[Alert] = dataclasses.field(default_factory=list)
-    comments: list[dict[str, Any]] = dataclasses.field(default_factory=list)
-    insights: list[dict[str, Any]] = dataclasses.field(default_factory=list)
+    comments: list[SingleJson] = dataclasses.field(default_factory=list)
+    insights: list[SingleJson] = dataclasses.field(default_factory=list)
     closure: dict[str, str] = dataclasses.field(default_factory=dict)
     merged_into: int | None = None
     # The PRIORITY_CHANGED records of the case wall: when, by whom, and whether it followed a reopening.
-    priority_log: list[dict[str, Any]] = dataclasses.field(default_factory=list)
+    priority_log: list[SingleJson] = dataclasses.field(default_factory=list)
     custom_fields: dict[int, str] = dataclasses.field(default_factory=dict)
 
     @property
@@ -77,7 +82,7 @@ class SecOpsError(Exception):
 
 
 class SecOps:
-    def __init__(self, vega: Any, *, environment: str = "Default Environment") -> None:
+    def __init__(self, vega: Vega, *, environment: str = "Default Environment") -> None:
         self._vega = vega
         self.environment = environment
         self.cases: dict[int, Case] = {}
@@ -88,7 +93,7 @@ class SecOps:
         # False: the instance's settings cannot be read or changed through the API (a SOAR-only platform).
         self.settings_api = True
         # Custom field definitions by name: id, and the options of a list field. None: the platform has none.
-        self.custom_field_definitions: dict[str, dict[str, Any]] | None = {}
+        self.custom_field_definitions: dict[str, SingleJson] | None = {}
         # False: a SOAR-only platform, which does not say who changed a priority.
         self.wall_readable = True
         self.max_alerts_per_case = 30
@@ -131,7 +136,7 @@ class SecOps:
         self.calls: list[str] = []
         self.failing: set[str] = set()
         # What the SDK answers a script that reads the configuration of an integration instance, by integration.
-        self.integration_configuration: dict[str, dict[str, Any]] = {}
+        self.integration_configuration: dict[str, SingleJson] = {}
         # The integration instances by environment, as SecOps lists them: environment name -> instance identifier.
         self.integration_instances: dict[str, str] = {}
         # False: a SOAR-only platform, where a case's alert list ends at 50.
@@ -397,7 +402,7 @@ class SecOps:
         time_range_filter: int,
         environments: list[str],
         case_ids=None,
-    ) -> list[dict[str, Any]]:
+    ) -> list[SingleJson]:
         self._call("list_cases")
         rows = [
             {"id": case.id, "updateTime": case.updated_ms, "tags": [{"displayName": tag} for tag in case.tags]}
@@ -483,7 +488,7 @@ class SecOps:
             raise SecOpsError("400 errorCode 2000: the case is closed")
         return case
 
-    def add_tags_to_case_in_bulk(self, chronicle_soar: Any, case_ids: list[int], tags: list[str]) -> dict[str, Any]:
+    def add_tags_to_case_in_bulk(self, chronicle_soar: Any, case_ids: list[int], tags: list[str]) -> SingleJson:
         self._call("add_tags")
         for case_id in case_ids:
             case = self._open(case_id)
@@ -499,7 +504,7 @@ class SecOps:
         case.tags = [item for item in case.tags if item.casefold() != tag.casefold()]
         self._touch(case)
 
-    def priority_changes(self, soar: Any, case_id: Any) -> list[dict[str, Any]] | None:
+    def priority_changes(self, soar: Any, case_id: Any) -> list[SingleJson] | None:
         self._call("priority_changes")
         if not self.wall_readable:
             return None
@@ -596,11 +601,11 @@ class SecOps:
     def read_closing_comment(self, soar: Any, case_id: Any) -> str:
         return self._case(case_id).closure.get("comment", "")
 
-    def list_secops_users(self, soar: Any) -> list[dict[str, Any]]:
+    def list_secops_users(self, soar: Any) -> list[SingleJson]:
         self._call("list_users")
         return list(self.users)
 
-    def read_case_comments(self, soar: Any, case_id: Any) -> list[dict[str, Any]]:
+    def read_case_comments(self, soar: Any, case_id: Any) -> list[SingleJson]:
         return soar.fetch_case_comments(case_id=case_id)
 
     def cases_merge_url(self, soar: Any) -> str | None:
@@ -636,7 +641,7 @@ class SoarJob:
         self.unique_identifier = "job-1"
         self.vault_settings = None
 
-    def get_configuration_from_server(self, integration_instance: str, provider: str) -> dict[str, Any]:
+    def get_configuration_from_server(self, integration_instance: str, provider: str) -> SingleJson:
         self._secops._call("integration_configuration")
         return dict(self._secops.integration_configuration.get(integration_instance) or {})
 
@@ -662,7 +667,7 @@ class SoarJob:
             if case.status != MERGED and any(ticket_id in alert.ticket_id for alert in case.alerts)
         ]
 
-    def fetch_case_comments(self, case_id: Any, time_filter_type=None, from_timestamp=None) -> list[dict[str, Any]]:
+    def fetch_case_comments(self, case_id: Any, time_filter_type=None, from_timestamp=None) -> list[SingleJson]:
         self._secops._call("fetch_comments")
         return [dict(row) for row in self._secops._case(case_id).comments]
 
@@ -747,7 +752,7 @@ class SoarJob:
         case.closure = {"reason": reason, "rootCause": root_cause, "comment": comment}
         self._secops._touch(case)
 
-    def get_case_closure_details(self, case_ids: list[str]) -> list[dict[str, Any]]:
+    def get_case_closure_details(self, case_ids: list[str]) -> list[SingleJson]:
         return [
             dict(self._secops._case(case_id).closure) for case_id in case_ids if self._secops._case(case_id).closure
         ]

@@ -15,11 +15,14 @@ from TIPCommon.data_models import CaseDataStatus
 from ..core import constants
 from ..core.connection import resolve_connection
 from ..core.exceptions import (
+    ClosedFirst,
+    Later,
+    OwedWrites,
     VegaDeadlineException,
     VegaRateLimitException,
     VegaUnavailableException,
 )
-from ..core.job_case import OwedWrites, sync_case
+from ..core.job_case import sync_case
 from ..core.job_discovery import (
     adopt_earlier_cases,
     discover_vega_changes,
@@ -36,8 +39,6 @@ from ..core.job_run import (
     READ_FAILURES,
     STOP_ERRORS,
     UNKNOWN,
-    ClosedFirst,
-    Later,
     SyncRun,
     has_vega_tag,
     incident_ids_of_case,
@@ -133,16 +134,23 @@ class SyncAlerts(BaseSyncJob[VegaManager]):
             # This run outlived its lease and a later run took over: what that run saves is newer.
             self.logger.warn("This run took longer than a run may; a later run is at work and nothing is saved here.")
             return
+        saved = False
         if self.run is not None and self.run.index:
             try:
                 self.run.save_index()
                 self.processed_items = self.run.processed_items
+                saved = True
             except Exception as exc:
                 self.logger.error(f"Unable to save the job's case index: {exc}")
         try:
-            super()._finalize_job()
+            # BaseSyncJob writes the case list and the watermark it has, also when the run ended before it had any.
+            if saved and self.current_run_latest_timestamp_ms > 0:
+                super()._finalize_job()
         finally:
-            self._write_lease("0")
+            try:
+                self._write_lease("0")
+            except Exception as exc:
+                self.logger.warn(f"Unable to release the job's run lease; it ends by itself in a few minutes: {exc}")
 
     def _perform_job(self) -> None:
         try:

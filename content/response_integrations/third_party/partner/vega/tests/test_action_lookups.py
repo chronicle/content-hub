@@ -4,13 +4,19 @@ from __future__ import annotations
 
 import importlib
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
 import pytest
 
 from vega.tests.sim.modules import manager_module
 
+if TYPE_CHECKING:
+    from TIPCommon.types import SingleJson
 
-def _action(world, script: str, name: str, **params):
+    from vega.tests.sim.world import World
+
+
+def _action(world: World, script: str, name: str, **params):
     cls = getattr(importlib.import_module(f"vega.actions.{script}"), name)
     action = cls.__new__(cls)
     action._soar_action = SimpleNamespace(current_alert=None, case=SimpleNamespace(alerts=[]), LOGGER=world.logger)
@@ -26,7 +32,7 @@ def _action(world, script: str, name: str, **params):
     return action
 
 
-def test_get_incident_timeline_says_so_when_vega_has_no_such_incident(world):
+def test_get_incident_timeline_says_so_when_vega_has_no_such_incident(world: World) -> None:
     world.vega.add_incident("Known incident", signals=1)
     action = _action(world, "Get Incident Timeline", "GetIncidentTimeline", incident_id="INC-NOSUCH")
     asked_for: list[str] = []
@@ -36,7 +42,7 @@ def test_get_incident_timeline_says_so_when_vega_has_no_such_incident(world):
     assert asked_for == []
 
 
-def test_get_incident_timeline_looks_up_an_incident_by_its_inc_id(world):
+def test_get_incident_timeline_looks_up_an_incident_by_its_inc_id(world: World) -> None:
     incident = world.vega.add_incident("Known incident", signals=1)
     action = _action(world, "Get Incident Timeline", "GetIncidentTimeline", incident_id=incident.display_id)
     asked_for: list[str] = []
@@ -45,7 +51,7 @@ def test_get_incident_timeline_looks_up_an_incident_by_its_inc_id(world):
     assert asked_for == [incident.id]
 
 
-def test_update_incident_sends_a_verdict_typed_with_spaces_as_the_enum_name(world):
+def test_update_incident_sends_a_verdict_typed_with_spaces_as_the_enum_name(world: World) -> None:
     incident = world.vega.add_incident("To update", signals=1)
     action = _action(
         world,
@@ -59,7 +65,7 @@ def test_update_incident_sends_a_verdict_typed_with_spaces_as_the_enum_name(worl
         comment="",
         emails_raw="",
     )
-    sent: list[dict] = []
+    sent: list[SingleJson] = []
     action._api_client.update_incidents = lambda payload: sent.append(payload) or {}
     action._perform_action()
     assert sent[0]["verdict"] == {"value": "TRUE_POSITIVE", "reasoning": "Confirmed with the user."}

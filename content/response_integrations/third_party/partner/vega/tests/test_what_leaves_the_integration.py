@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import importlib
 import logging
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from typing import TYPE_CHECKING
 
 import pytest
 from soar_sdk import SiemplifyUtils
@@ -13,15 +15,18 @@ from vega.core.exceptions import VegaConnectionException, VegaException
 from vega.core.utils import format_user_facing_error
 from vega.core.VegaManager import VegaClientConfig, VegaManager
 
+if TYPE_CHECKING:
+    from vega.tests.sim.world import World
+
 
 class _Server:
     """A local web server that answers every request the same way and remembers what it was sent."""
 
-    def __init__(self, status, headers=None):
+    def __init__(self, status, headers=None) -> None:
         self.requests = received = []
 
         class Handler(BaseHTTPRequestHandler):
-            def _answer(self):
+            def _answer(self) -> None:
                 body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
                 received.append((dict(self.headers), body))
                 self.send_response(status)
@@ -32,14 +37,14 @@ class _Server:
 
             do_GET = do_POST = _answer
 
-            def log_message(self, *_args):
+            def log_message(self, *_args) -> None:
                 return
 
         self._server = HTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self._server.server_port}"
         threading.Thread(target=self._server.serve_forever, daemon=True).start()
 
-    def close(self):
+    def close(self) -> None:
         self._server.shutdown()
         self._server.server_close()
 
@@ -65,7 +70,7 @@ def _manager(url):
 
 
 @pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
-def test_a_redirect_takes_neither_the_access_key_nor_the_session_to_another_address(server, status):
+def test_a_redirect_takes_neither_the_access_key_nor_the_session_to_another_address(server, status) -> None:
     elsewhere = server(200)
     api = server(status, {"Location": f"{elsewhere.url}/collect"})
     login = _manager(api.url)
@@ -79,14 +84,14 @@ def test_a_redirect_takes_neither_the_access_key_nor_the_session_to_another_addr
     assert elsewhere.requests == []
 
 
-def test_an_error_of_vega_that_repeats_an_email_address_is_shown_without_it():
+def test_an_error_of_vega_that_repeats_an_email_address_is_shown_without_it() -> None:
     error = VegaException("USER_NOT_FOUND: dana.lee@example.com cannot be assigned")
     assert str(error) == "USER_NOT_FOUND: d***@example.com cannot be assigned"
     assert "dana.lee" not in format_user_facing_error(error)
 
 
 class _Soar:
-    def __init__(self, parameters):
+    def __init__(self, parameters) -> None:
         self.parameters = parameters
         self.LOGGER = logging.getLogger("vega-action-parameters")
 
@@ -112,24 +117,21 @@ class _Soar:
         ("Add Case Comment", "AddCaseComment", {"Comment": "note-text"}, {}),
     ],
 )
-def test_an_action_logs_what_it_works_on_and_not_what_people_wrote(caplog, module, name, private, useful):
-    import importlib
-
+def test_an_action_logs_what_it_works_on_and_not_what_people_wrote(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, module, name, private, useful
+) -> None:
     action_class = getattr(importlib.import_module(f"vega.actions.{module}"), name)
     action = action_class.__new__(action_class)
     soar = _Soar({**private, **useful})
-    action_class.soar_action = property(lambda self: soar)
-    try:
-        with caplog.at_level(logging.INFO):
-            action._extract_action_parameters()
-    finally:
-        del action_class.soar_action
+    monkeypatch.setattr(action_class, "soar_action", property(lambda _self: soar), raising=False)
+    with caplog.at_level(logging.INFO):
+        action._extract_action_parameters()
     logged = caplog.text
     assert not [value for value in private.values() if value in logged]
     assert not [value for value in useful.values() if value not in logged]
 
 
-def test_the_job_logs_no_names_titles_or_texts(world):
+def test_the_job_logs_no_names_titles_or_texts(world: World) -> None:
     incident = world.vega.add_incident("Payroll takeover of Dana", signals=2)
     world.settle()
     case = world.secops.case_of(incident.id)

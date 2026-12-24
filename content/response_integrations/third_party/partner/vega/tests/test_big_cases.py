@@ -1,6 +1,11 @@
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import pytest
+
+if TYPE_CHECKING:
+    from vega.tests.sim.world import World
 
 MERGE = "merge_vega_incidents"
 FIRST_PAGE = 50
@@ -12,11 +17,11 @@ SHAPES = pytest.mark.parametrize("shape", [BEYOND_THE_FIRST_PAGE, ACROSS_THE_FIR
 SWITCH = pytest.mark.parametrize("merge_in_vega", [False, True], ids=["switch off", "switch on"])
 
 
-def _merge_calls(world):
+def _merge_calls(world: World):
     return [1 for _at, operation in world.vega.calls if operation == "mergeIncidents"]
 
 
-def _separate_notes(world, case):
+def _separate_notes(world: World, case):
     return [text for text in world.secops.comment_texts(case) if "separate incidents" in text]
 
 
@@ -29,7 +34,7 @@ def _orphan_notes(incident, lost_case_id):
     return [row["text"] for row in incident.comments if words in row["text"]]
 
 
-def _merged_into_a_big_case(world, shape):
+def _merged_into_a_big_case(world: World, shape):
     if shape == BEYOND_THE_FIRST_PAGE:
         world.secops.max_alerts_per_case = 90
         world.connector_params["max_alerts_in_case"] = "60"
@@ -51,13 +56,15 @@ def _merged_into_a_big_case(world, shape):
     return kept, lost, big, lost_case_id
 
 
-def _the_incident_changes_in_vega_and_the_orphan_note_falls_due(world, incident):
+def _the_incident_changes_in_vega_and_the_orphan_note_falls_due(world: World, incident) -> None:
     world.vega.edit(incident, severity="LOW")
     world.cycle(ORPHAN_NOTE_MINUTES + 15)
 
 
 @SHAPES
-def test_a_case_merged_into_a_case_of_more_than_50_alerts_is_recognised_where_the_alert_list_is_paged(world, shape):
+def test_a_case_merged_into_a_case_of_more_than_50_alerts_is_recognised_where_the_alert_list_is_paged(
+    world: World, shape
+) -> None:
     assert world.secops.alerts_paged
     kept, lost, big, lost_case_id = _merged_into_a_big_case(world, shape)
     _the_incident_changes_in_vega_and_the_orphan_note_falls_due(world, lost)
@@ -74,7 +81,7 @@ def test_a_case_merged_into_a_case_of_more_than_50_alerts_is_recognised_where_th
 
 
 @SHAPES
-def test_with_the_switch_on_its_incident_is_merged_in_vega_where_the_alert_list_is_paged(world, shape):
+def test_with_the_switch_on_its_incident_is_merged_in_vega_where_the_alert_list_is_paged(world: World, shape) -> None:
     world.job_params[MERGE] = True
     kept, lost, big, lost_case_id = _merged_into_a_big_case(world, shape)
     _the_incident_changes_in_vega_and_the_orphan_note_falls_due(world, lost)
@@ -87,7 +94,9 @@ def test_with_the_switch_on_its_incident_is_merged_in_vega_where_the_alert_list_
 
 @SHAPES
 @SWITCH
-def test_where_the_alert_list_ends_at_50_the_job_claims_no_merge_it_cannot_see(world, shape, merge_in_vega):
+def test_where_the_alert_list_ends_at_50_the_job_claims_no_merge_it_cannot_see(
+    world: World, shape, merge_in_vega
+) -> None:
     world.secops.alerts_paged = False
     world.secops.merged_cases_readable, world.secops.merges_recorded = True, False
     world.job_params[MERGE] = merge_in_vega
@@ -116,8 +125,8 @@ def test_where_the_alert_list_ends_at_50_the_job_claims_no_merge_it_cannot_see(w
     ],
 )
 def test_where_the_alert_list_ends_at_50_the_incident_is_told_once_by_the_orphan_note_after_its_next_change_in_vega(
-    world, shape
-):
+    world: World, shape
+) -> None:
     world.secops.alerts_paged = False
     world.secops.merged_cases_readable, world.secops.merges_recorded = True, False
     kept, lost, big, lost_case_id = _merged_into_a_big_case(world, shape)

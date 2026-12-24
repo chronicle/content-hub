@@ -10,7 +10,7 @@ from __future__ import annotations
 import importlib
 import json
 from datetime import datetime, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from .modules import (
@@ -26,6 +26,10 @@ from .modules import (
 )
 from .secops import ConnectorExecution, SecOps, SoarJob
 from .vega import API_KEY, API_KEY_ID, Vega
+
+if TYPE_CHECKING:
+    import pytest
+    from TIPCommon.types import SingleJson
 
 API_ROOT = "https://api.vega.io"
 JOB_PATCHES = (
@@ -55,13 +59,13 @@ JOB_PATCHES = (
 
 
 class Response:
-    def __init__(self, status: int, body: dict[str, Any], headers: dict[str, str]) -> None:
+    def __init__(self, status: int, body: SingleJson, headers: dict[str, str]) -> None:
         self.status_code = status
         self._body = body
         self.headers = headers
         self.text = json.dumps(body)
 
-    def json(self) -> dict[str, Any]:
+    def json(self) -> SingleJson:
         return self._body
 
 
@@ -80,10 +84,13 @@ class Session:
 class Requests:
     """Stands in for the ``requests`` module inside the Vega client."""
 
-    class Timeout(Exception):
+    class RequestException(Exception):
         pass
 
-    class ConnectionError(Exception):  # noqa: A001
+    class Timeout(RequestException):
+        pass
+
+    class ConnectionError(RequestException):  # noqa: A001
         pass
 
     class exceptions:  # noqa: N801
@@ -176,13 +183,13 @@ def copies(texts: list[str], origin: str, author: str, body: str) -> list[str]:
 
 
 class World:
-    def __init__(self, monkeypatch: Any) -> None:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.vega = Vega()
         self.secops = SecOps(self.vega)
         self.logger = Logger()
         self.time = Time(self.vega)
         self.connector_params = dict(CONNECTOR_DEFAULTS)
-        self.job_params: dict[str, Any] = dict(JOB_DEFAULTS)
+        self.job_params: SingleJson = dict(JOB_DEFAULTS)
         self.last_job: Any = None
         self.job_failures: list[Exception] = []
         self._soar_job = SoarJob(self.secops, self.logger)
@@ -227,7 +234,7 @@ class World:
     def wait(self, seconds: float) -> None:
         self.vega.advance(seconds)
 
-    def _list_cases(self, **kwargs: Any) -> list[dict[str, Any]]:
+    def _list_cases(self, **kwargs: Any) -> list[SingleJson]:
         return self.secops.get_cases_by_timestamp_filter(**kwargs)
 
     # ------------------------------------------------------------------ scripts
@@ -276,10 +283,10 @@ class World:
         """Run until both scripts have nothing left to do."""
         self.cycle(4)
 
-    def checkpoint(self) -> dict[str, Any]:
+    def checkpoint(self) -> SingleJson:
         raw = self.secops.connector_context.get(("connector-1", constants.CHECKPOINT_PROPERTY_KEY))
         return json.loads(raw) if raw else {}
 
-    def case_state(self, case_id: int) -> dict[str, Any]:
+    def case_state(self, case_id: int) -> SingleJson:
         raw = self.secops.case_context.get((str(case_id), constants.CASE_SYNC_STATE_CONTEXT_KEY))
         return json.loads(raw) if raw else {}

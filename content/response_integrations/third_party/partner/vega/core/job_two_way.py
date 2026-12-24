@@ -6,8 +6,6 @@ from collections import Counter
 from contextlib import suppress
 from typing import TYPE_CHECKING
 
-from TIPCommon.base.job.job_case import JobCase
-
 from . import constants
 from .case_content import (
     closure_note,
@@ -25,6 +23,7 @@ from .comment_sync import (
     vega_comment_texts,
     vega_comments_for_case,
 )
+from .exceptions import NoCloseReason, mask_emails
 from .job_run import STOP_ERRORS, SyncRun
 from .mapping import (
     user_status,
@@ -40,12 +39,12 @@ from .status_sync import (
     closure_comment_for_vega,
     closure_verdict,
     map_vega_verdict_to_secops_close,
-    parse_vega_close_reason_mapping,
 )
 from .sync_state import TO_SECOPS, TO_VEGA, CaseSyncState, decide
 from .utils import parse_iso_timestamp
 
 if TYPE_CHECKING:
+    from TIPCommon.base.job.job_case import JobCase
     from TIPCommon.types import SingleJson
 
 
@@ -58,10 +57,6 @@ _CLOSURE_READ_RETRIES = 2
 # closed without one.
 _CLOSURE_EMPTY_ANSWERS = 10
 _OWED_VERDICT = "owed_verdict"
-
-
-class _NoCloseReason(Exception):
-    """SecOps answered, but its answer does not say how the case was closed."""
 
 
 def _note_earlier(copied: list[str], texts: list[str]) -> None:
@@ -128,7 +123,7 @@ def secops_users(run: SyncRun) -> list[SingleJson]:
         try:
             run.users = list_secops_users(run.soar)
         except Exception as exc:
-            run.log.warn(f"Unable to read the SecOps users; the assignee is not synced on this run: {exc}")
+            run.log.warn(f"Unable to read the SecOps users; the assignee is not synced on this run: {mask_emails(exc)}")
             run.users = []
             run.users_unavailable = True
     return run.users
@@ -142,10 +137,9 @@ def case_owner(run: SyncRun, job_case: JobCase) -> str:
     assigned = str(getattr(job_case.case_detail, "assigned_user", None) or "").strip()
     if not assigned or assigned.startswith("@"):
         return assigned
-    for user in secops_users(
-        run,
-    ):
-        names = (user.get("userName"), user.get("displayName"), user.get("email"))
+    for user in secops_users(run):
+        # Every name assign_case may have given SecOps.
+        names = [user.get(key) for key in ("userName", "displayName", "userFullName", "email", "userEmail")]
         if any(str(name or "").strip().casefold() == assigned.casefold() for name in names):
             return str(user.get("email") or user.get("userEmail") or "").strip().casefold()
     return ""
@@ -159,9 +153,7 @@ def case_assignee_email(run: SyncRun, job_case: JobCase) -> str:
 def secops_user_for(run: SyncRun, emails: list[str]) -> tuple[str, list[str]]:
     """The first Vega assignee who is a SecOps user: the email, and the names SecOps may know the user by."""
     for email in emails:
-        for user in secops_users(
-            run,
-        ):
+        for user in secops_users(run):
             candidates = (user.get("email"), user.get("userName"), user.get("userEmail"))
             if any(str(item or "").strip().casefold() == email for item in candidates):
                 names = [
@@ -280,7 +272,7 @@ def sync_assignee(
                 )
             )
         except Exception as exc:
-            run.log.warn(f"Unable to assign case {case_id}: {exc}")
+            run.log.warn(f"Unable to assign case {case_id}: {mask_emails(exc)}")
             run.failed_writes.append("case owner")
             return
         owner = wanted_owner
@@ -320,18 +312,6 @@ def resolved_since_start(run: SyncRun, incident: SingleJson) -> bool:
     return bool(started and resolved is not None and resolved.timestamp() * 1000 > started)
 
 
-def close_reason_mapping(run: SyncRun) -> dict[str, str]:
-    if run.close_mapping is None:
-        raw = getattr(run.params, constants.VEGA_CLOSE_REASON_MAPPING_PARAM_ATTR, None)
-        mapping, error = parse_vega_close_reason_mapping(
-            str(raw) if raw is not None else constants.DEFAULT_VEGA_CLOSE_REASON_MAPPING_JSON
-        )
-        if error:
-            run.log.warn(f"Vega Close Reason Mapping {error}; using the default mapping.")
-        run.close_mapping = mapping
-    return run.close_mapping
-
-
 def _closure_row(run: SyncRun, case_id: int | str) -> SingleJson:
     details = run.soar.get_case_closure_details([str(case_id)]) or []
     return details[0] if details and isinstance(details[0], dict) else {}
@@ -340,7 +320,7 @@ def _closure_row(run: SyncRun, case_id: int | str) -> SingleJson:
 def _close_reason(row: SingleJson) -> tuple[str, str]:
     reason = str(row.get("reason") or row.get("closeReason") or "").strip()
     if not reason:
-        raise _NoCloseReason("SecOps gives no close reason for it")
+        raise NoCloseReason("SecOps gives no close reason for it")
     return reason, str(row.get("rootCause") or row.get("root_cause") or "").strip()
 
 
@@ -391,7 +371,7 @@ def _send_owed_verdict(
         reason, root_cause = _close_reason(row)
         comment = _closing_comment(run, case_id, row)
     except Exception as exc:
-        if isinstance(exc, _NoCloseReason):
+        if isinstance(exc, NoCloseReason):
             owed["e"] = int(owed.get("e") or 0) + 1
             if owed["e"] >= _CLOSURE_EMPTY_ANSWERS:
                 run.log.warn(f"Case {case_id} was closed without a reason; its Vega incident keeps its verdict.")
@@ -456,12 +436,7 @@ def sync_status(run: SyncRun, job_case: JobCase, state: CaseSyncState, incident:
         if owed and direction is None and vega == secops == _CLOSED:
             _send_owed_verdict(run, case_id, state, incident, owed)
         elif direction == TO_SECOPS and vega == _CLOSED:
-            reason, root_cause = map_vega_verdict_to_secops_close(
-                str(incident.get("verdict") or ""),
-                close_reason_mapping(
-                    run,
-                ),
-            )
+            reason, root_cause = map_vega_verdict_to_secops_close(str(incident.get("verdict") or ""))
             alerts = list(detail.alerts or [])
             merged = user_status(incident) == constants.MERGED_USER_STATUS
             run.soar.close_case(

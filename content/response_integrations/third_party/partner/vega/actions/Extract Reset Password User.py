@@ -35,7 +35,7 @@ class ExtractResetPasswordUser(VegaApiAction):
     def __init__(self) -> None:
         super().__init__(EXTRACT_RESET_PASSWORD_USER_SCRIPT_NAME)
 
-    def _perform_action(self, _=None) -> None:
+    def _perform_action(self, _: object = None) -> None:
         users: list[str] = []
         incident_id = current_incident_id(self.soar_action)
         if incident_id:
@@ -51,7 +51,7 @@ class ExtractResetPasswordUser(VegaApiAction):
             self.result_value = False
             self.output_message = "Vega recommends no password reset on this case's incident."
             return
-        self.output_message = f"Vega recommends a password reset for: {', '.join(users)}."
+        self.output_message = f"Vega recommends a password reset for {len(users)} user(s)."
 
 
 def main() -> None:

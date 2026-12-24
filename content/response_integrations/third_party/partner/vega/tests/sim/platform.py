@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from TIPCommon.rest.custom_types import HttpMethod
 from TIPCommon.rest.soar_platform_clients.one_platform_soar_api import OnePlatformSoarApi
 
 from vega.core import secops_cases
 
+if TYPE_CHECKING:
+    import pytest
+
 __all__ = ["OnePlatformSoarApi", "use_client"]
 
 
-def use_client(monkeypatch: Any, api: Any) -> None:
+def use_client(monkeypatch: pytest.MonkeyPatch, api: Any) -> None:
     """Answer the module's requests from ``api``. The platform is the unified one when ``api`` is its client."""
     unified = isinstance(api, OnePlatformSoarApi)
 

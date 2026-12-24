@@ -71,12 +71,9 @@ class CaseSyncState:
         self.fields: dict[str, SingleJson] = {
             str(key): value for key, value in dict(data.get("fields") or {}).items() if isinstance(value, dict)
         }
-        self.signals: dict[str, SingleJson] = {
-            str(key): value for key, value in dict(data.get("signals") or {}).items() if isinstance(value, dict)
-        }
         # What the job last did about the case's priority: the priority the case had then (``set``), the Vega
-        # verdict and severity it rested on (``basis``), how many priority changes others had made by then
-        # (``n``), and whether one of them now decides (``hold``).
+        # verdict and severity it rested on (``basis``), up to when recorded priority changes were looked at
+        # (``seen``), and whether one of them now decides (``hold``). The rest is described in job_priority.
         self.priority: SingleJson = dict(data.get("priority") or {}) if isinstance(data.get("priority"), dict) else {}
         self.custom_fields: str = str(data.get("custom") or "")
         self.alert_count: int = int(data.get("alerts") or 0)
@@ -132,7 +129,6 @@ class CaseSyncState:
                 "v": STATE_VERSION,
                 "incident": self.incident_id,
                 "fields": self.fields,
-                "signals": self.signals,
                 "priority": self.priority,
                 "custom": self.custom_fields,
                 "alerts": self.alert_count,

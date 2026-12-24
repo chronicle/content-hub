@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -11,8 +12,11 @@ from vega.tests.sim.modules import constants, manager_module
 from vega.tests.sim.vega import API_KEY, API_KEY_ID
 from vega.tests.sim.world import API_ROOT
 
+if TYPE_CHECKING:
+    from vega.tests.sim.world import World
 
-def _ping(world, access_key: str = API_KEY) -> Ping:
+
+def _ping(world: World, access_key: str = API_KEY) -> Ping:
     action = Ping.__new__(Ping)
     action._soar_action = SimpleNamespace(LOGGER=world.logger)
     action._api_client = manager_module.VegaManager(
@@ -22,17 +26,17 @@ def _ping(world, access_key: str = API_KEY) -> Ping:
     return action
 
 
-def test_ping_passes_with_the_access_key_of_the_instance(world):
+def test_ping_passes_with_the_access_key_of_the_instance(world: World) -> None:
     _ping(world)._perform_action()
     assert world.vega.logins == 1
 
 
-def test_ping_fails_with_an_access_key_vega_does_not_know(world):
+def test_ping_fails_with_an_access_key_vega_does_not_know(world: World) -> None:
     with pytest.raises(manager_module.VegaUnauthorizedException):
         _ping(world, access_key="not-the-key")._perform_action()
 
 
-def test_ping_takes_the_connection_settings_from_the_integration_instance(world):
+def test_ping_takes_the_connection_settings_from_the_integration_instance(world: World) -> None:
     settings = {
         constants.PARAM_API_ROOT: API_ROOT,
         constants.PARAM_ACCESS_KEY_ID: API_KEY_ID,

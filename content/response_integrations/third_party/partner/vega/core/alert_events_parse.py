@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from .mapping import is_graphql_alert_id
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from TIPCommon.types import SingleJson
 
 
@@ -141,7 +142,9 @@ def dedupe_alert_ids(alert_ids: list[str]) -> list[str]:
 
 
 def buckets_from_alerts_events(
-    envelope: SingleJson, requested: list[str], log: Callable[..., None]
+    envelope: SingleJson,
+    requested: list[str],
+    log: Callable[..., None],
 ) -> dict[str, SingleJson]:
     """Map a getAlertsEvents payload onto the ids that were requested.
 

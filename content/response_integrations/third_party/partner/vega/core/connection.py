@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
 
 from .constants import (
     DEFAULT_API_ROOT,
@@ -17,18 +17,29 @@ from .exceptions import VegaValidationException
 from .secops_cases import integration_instance_settings
 from .utils import is_given, truthy
 
+if TYPE_CHECKING:
+    from TIPCommon.types import ChronicleSOAR
+
 
 @dataclass(frozen=True)
 class VegaConnection:
     api_root: str
-    access_key_id: str
-    access_key: str
+    access_key_id: str = field(repr=False)
+    access_key: str = field(repr=False)
     verify_ssl: bool
     # "own" when the script's own fields hold the key, "instance" when it comes from the integration instance.
     source: str
 
 
-def resolve_connection(soar: Any, own: dict[str, Any], environment: str, script: str) -> VegaConnection:
+def _why(error: Exception) -> str:
+    """What to tell an administrator about a failed read of the instance: an HTTP error names internal addresses."""
+    if isinstance(error, LookupError):
+        return str(error)
+    status = getattr(getattr(error, "response", None), "status_code", None)
+    return f"SecOps answered {status}" if isinstance(status, int) else type(error).__name__
+
+
+def resolve_connection(soar: ChronicleSOAR, own: dict[str, Any], environment: str, script: str) -> VegaConnection:
     """The script's own key when both of its key fields are filled, else the key of the Vega integration
     instance of its environment, with that instance's API Root and Verify SSL.
 
@@ -50,9 +61,9 @@ def resolve_connection(soar: Any, own: dict[str, Any], environment: str, script:
     except Exception as exc:
         raise VegaValidationException(
             f"The {script} has no Access Key of its own and could not read the Vega integration instance of the "
-            f"environment {environment!r} ({exc}). Configure that instance, or enter the API Root, Access Key and "
-            f"Access Key ID in the {script}."
-        ) from exc
+            f"environment {environment!r} ({_why(exc)}). Configure that instance, or enter the API Root, Access Key "
+            f"and Access Key ID in the {script}."
+        ) from None
     if not (is_given(settings.get(PARAM_ACCESS_KEY_ID)) and is_given(settings.get(PARAM_ACCESS_KEY))):
         raise VegaValidationException(
             f"The Vega integration instance of the environment {environment!r} has no Access Key. Enter it there, "

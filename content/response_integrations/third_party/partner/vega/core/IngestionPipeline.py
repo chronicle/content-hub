@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections import deque
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -58,6 +59,7 @@ from .utils import (
     parse_iso_timestamp,
     parse_lookback_minutes,
     resolve_incident_filters,
+    time_order,
     to_graphql_enum,
     to_iso,
     utc_now,
@@ -85,7 +87,7 @@ _OUTAGE_AFTER_FAILURES = 5
 _SETTLED_AFTER_SECONDS = 120
 # Vega is throttling or the run is out of time: stop here, nothing is wrong with the incident. An unreachable
 # Vega is not in this list on purpose: one incident whose query always times out must not hold up the rest,
-# so that is handled as a failure of the incident, and two failures in a row end the run as an outage.
+# so that is handled as a failure of the incident, and _OUTAGE_AFTER_FAILURES in a row end the run as an outage.
 _STOP_ERRORS = (VegaDeadlineException, VegaRateLimitException)
 # A failed request that took this long was not refused: Vega could not finish it.
 _SLOW_FAILURE_SECONDS = 20
@@ -333,10 +335,10 @@ class IngestionPipeline:
         grouping = self._state.grouping_incident(incident_id) if self._state.knows(incident_id) else ""
         # Vega names an incident's direct sources. A source that was itself a merge target brings its own
         # sources along, from what the connector noted when it handled that incident.
-        queue = [item for item in related_incidents(incident, RELATION_MERGED_FROM) if item != incident_id]
+        queue = deque(item for item in related_incidents(incident, RELATION_MERGED_FROM) if item != incident_id)
         seen = {incident_id}
         while queue:
-            source_id = queue.pop(0)
+            source_id = queue.popleft()
             if source_id in seen or not self._state.knows(source_id):
                 continue
             seen.add(source_id)
@@ -383,7 +385,9 @@ class IngestionPipeline:
         # An incident Vega made by merging incidents that version 1.0 ingested takes over their cases, and
         # with them the rule for those cases: what the incidents held before the upgrade is not sent now.
         inherited = max(
-            (self._state.sent_before(item) for item in sources if self._state.has_earlier_case(item)), default=""
+            (self._state.sent_before(item) for item in sources if self._state.has_earlier_case(item)),
+            key=time_order,
+            default="",
         )
         if not known and not handled_through and inherited:
             handled_through = inherited
@@ -445,7 +449,7 @@ class IngestionPipeline:
             return False
         selected = rank_signals(self._fetch_signals(pending, degraded=degraded), slots)
         events = self._fetch_events(selected, degraded=degraded)
-        total = max(int(incident.get("alertsCount") or 0), len(stubs))
+        total = max(_signal_count(incident), len(stubs))
         in_case_after = in_case + len(selected)
         case_tags = collect_label_tags(incident, *selected)
         priority = case_priority(incident)
@@ -609,7 +613,8 @@ class IngestionPipeline:
         incidents = [
             incident
             for incident in self._fetch_feed_page(start.updated_from, 0, GRAPHQL_PAGE_SIZE)
-            if user_status(incident) != MERGED_USER_STATUS and self._matches_filters(incident)
+            if user_status(incident) != MERGED_USER_STATUS
+            and self._matches_filters(incident, overdue=self._overdue(incident))
         ]
         saved_events = self.max_events_in_alert
         self.max_events_in_alert = 0

@@ -6,12 +6,14 @@ import json
 import re
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
+from urllib.parse import quote
 
 import requests
 from TIPCommon.data_models import CaseDetails
 from TIPCommon.rest.soar_api import (
     change_case_description,
     get_case_overview_details,
+    get_installed_integrations_of_environment,
     get_user_profile_cards,
     rename_case,
     validate_response,
@@ -23,7 +25,7 @@ from .constants import ALERT_GROUPING_LIMIT_PATH, ALERT_GROUPING_REOPEN_PATH
 
 if TYPE_CHECKING:
     from requests import Response
-    from TIPCommon.types import SingleJson
+    from TIPCommon.types import ChronicleSOAR, SingleJson
 
 # Seconds to connect and to wait for an answer. The SDK session sets no limit of its own, and a request that
 # never answers would hold a job or a connector until the platform stops it.
@@ -67,7 +69,12 @@ def is_unified_platform() -> bool:
 
 
 def _request(
-    soar: Any, method: str, path: str, *, params: SingleJson | None = None, json: SingleJson | None = None
+    soar: ChronicleSOAR,
+    method: str,
+    path: str,
+    *,
+    params: SingleJson | None = None,
+    json: SingleJson | None = None,
 ) -> Response:
     """One request to the SecOps API of this instance, for what TIPCommon has no function for."""
     return soar.session.request(method, f"{get_sdk_api_uri(soar)}{path}", params=params, json=json, timeout=_TIMEOUT)
@@ -85,7 +92,7 @@ def _json(response: Response) -> Any:
         return {}
 
 
-def _patch_case(soar: Any, case_id: int, field: str, value: str) -> None:
+def _patch_case(soar: ChronicleSOAR, case_id: int, field: str, value: str) -> None:
     if is_unified_platform():
         # Without the mask the Chronicle API reads the request as the whole
         # case and resets every field that was left out. TIPCommon 2.4.1
@@ -98,7 +105,9 @@ def _patch_case(soar: Any, case_id: int, field: str, value: str) -> None:
         rename_case(soar, case_id, value)
 
 
-def read_case(soar: Any, case_id: Any, *, case_expand: list[str], alert_expand: list[str]) -> CaseDetails:
+def read_case(
+    soar: ChronicleSOAR, case_id: int | str, *, case_expand: list[str], alert_expand: list[str]
+) -> CaseDetails:
     """A case with every one of its alerts.
 
     On the unified platform the case and its alert list are read from the
@@ -124,7 +133,7 @@ def read_case(soar: Any, case_id: Any, *, case_expand: list[str], alert_expand: 
     return detail
 
 
-def _read_case(soar: Any, case_id: Any, case_expand: list[str], alert_expand: list[str]) -> CaseDetails:
+def _read_case(soar: ChronicleSOAR, case_id: int | str, case_expand: list[str], alert_expand: list[str]) -> CaseDetails:
     if not is_unified_platform():
         return get_case_overview_details(soar, case_id, case_expand=case_expand, alert_expand=alert_expand)
     try:
@@ -134,14 +143,14 @@ def _read_case(soar: Any, case_id: Any, case_expand: list[str], alert_expand: li
         validate_response(response, validate_json=True)
         case = response.json()
         case["alertCards"] = _every_case_alert(soar, case_id, alert_expand)
-    except LookupError:
+    except (LookupError, requests.Timeout):
         raise
     except Exception:
         return get_case_overview_details(soar, case_id, case_expand=case_expand, alert_expand=alert_expand)
     return CaseDetails.from_json(case)
 
 
-def merged_sources(soar: Any, case_id: Any) -> set[str] | None:
+def merged_sources(soar: ChronicleSOAR, case_id: int | str) -> set[str] | None:
     """The ids of the cases SecOps itself recorded as merged into this case.
 
     SecOps deletes a case that is merged away and writes a record of kind
@@ -164,7 +173,7 @@ def merged_sources(soar: Any, case_id: Any) -> set[str] | None:
     return sources
 
 
-def read_closing_comment(soar: Any, case_id: Any) -> str:
+def read_closing_comment(soar: ChronicleSOAR, case_id: int | str) -> str:
     """What the analyst wrote when the case was last closed, or "" when nothing was written.
 
     TIPCommon's own reader keeps the first line only, which cuts a reasoning
@@ -179,7 +188,11 @@ def read_closing_comment(soar: Any, case_id: Any) -> str:
         text = "".join(after_label)
     else:
         record = next(iter(answer.get("caseWallRecords") or []), {})
-        text = str(json.loads(record.get("activityDataJson") or "{}").get("comment") or "")
+        # A text that is no JSON raises: the job asks again, where "" would drop what the analyst wrote.
+        data = json.loads(record.get("activityDataJson") or "{}") or {}
+        if not isinstance(data, dict):
+            raise ValueError(f"unexpected answer to the closing comment of case {case_id}")
+        text = str(data.get("comment") or "")
     lines = text.splitlines()
     if not lines or not lines[0].strip():
         return ""
@@ -191,12 +204,12 @@ def _expand(fields: list[str]) -> SingleJson | None:
     return {"expand": ",".join(fields)} if fields else None
 
 
-def _wall_records(soar: Any, case_id: Any) -> list[SingleJson]:
+def _wall_records(soar: ChronicleSOAR, case_id: int | str) -> list[SingleJson]:
     records: list[SingleJson] = []
     token = ""
     for _ in range(_COMMENT_MAX_PAGES):
         params = {"pageSize": _COMMENT_PAGE_SIZE, **({"pageToken": token} if token else {})}
-        response = _request(soar, "GET", f"/cases/{case_id}/caseWallRecords", params=params)
+        response = _request(soar, "GET", f"/cases/{int(case_id)}/caseWallRecords", params=params)
         page = _json(response)
         rows = page.get("caseWallRecords", []) if isinstance(page, dict) else None
         if not isinstance(rows, list):
@@ -204,11 +217,11 @@ def _wall_records(soar: Any, case_id: Any) -> list[SingleJson]:
         records.extend(row for row in rows if isinstance(row, dict))
         token = str(page.get("nextPageToken") or "")
         if not token:
-            break
-    return records
+            return records
+    raise ValueError(f"case {case_id} has more wall pages than this job reads")
 
 
-def priority_changes(soar: Any, case_id: Any) -> list[SingleJson] | None:
+def priority_changes(soar: ChronicleSOAR, case_id: int | str) -> list[SingleJson] | None:
     """Every change of the case's priority, or of one of its alerts' priorities, that SecOps recorded, oldest
     first: when (``t``, epoch ms), by whom (``by``) and whether it followed a reopening (``reopened``).
 
@@ -309,7 +322,7 @@ def _system_data(value: Any, key: str = "", depth: int = 0) -> Any:
     return value
 
 
-def _dicts(value: Any) -> list[dict]:
+def _dicts(value: Any) -> list[SingleJson]:
     if isinstance(value, dict):
         return [value, *(node for item in value.values() for node in _dicts(item))]
     if isinstance(value, list):
@@ -317,7 +330,7 @@ def _dicts(value: Any) -> list[dict]:
     return []
 
 
-def _every_case_alert(soar: Any, case_id: Any, alert_expand: list[str]) -> list[SingleJson]:
+def _every_case_alert(soar: ChronicleSOAR, case_id: int | str, alert_expand: list[str]) -> list[SingleJson]:
     alerts: list[SingleJson] = []
     token = ""
     for _ in range(_ALERT_MAX_PAGES):
@@ -339,15 +352,15 @@ def _every_case_alert(soar: Any, case_id: Any, alert_expand: list[str]) -> list[
     raise ValueError(f"case {case_id} has more alert pages than this job reads")
 
 
-def set_case_description(soar: Any, case_id: int, description: str) -> None:
+def set_case_description(soar: ChronicleSOAR, case_id: int, description: str) -> None:
     _patch_case(soar, case_id, "description", description)
 
 
-def set_case_title(soar: Any, case_id: int, title: str) -> None:
+def set_case_title(soar: ChronicleSOAR, case_id: int, title: str) -> None:
     _patch_case(soar, case_id, "displayName", title)
 
 
-def list_secops_users(soar: Any) -> list[SingleJson]:
+def list_secops_users(soar: ChronicleSOAR) -> list[SingleJson]:
     """Every SecOps user, read with a bounded loop.
 
     TIPCommon's own pagination helper never returns on the unified platform
@@ -366,12 +379,12 @@ def list_secops_users(soar: Any) -> list[SingleJson]:
             if key and key not in users:
                 users[key] = row
                 added += 1
-        if not added or len(rows) < _USER_PAGE_SIZE:
+        if is_unified_platform() or not added or len(rows) < _USER_PAGE_SIZE:
             break
     return list(users.values())
 
 
-def read_case_comments(soar: Any, case_id: int) -> list[SingleJson]:
+def read_case_comments(soar: ChronicleSOAR, case_id: int) -> list[SingleJson]:
     """Every comment of a case, with the field names the SDK's ``fetch_case_comments`` returns.
 
     The SDK call uses the legacy SOAR API, which Google retires on
@@ -391,7 +404,7 @@ def read_case_comments(soar: Any, case_id: int) -> list[SingleJson]:
             raise error from None
 
 
-def _chronicle_case_comments(soar: Any, case_id: int) -> list[SingleJson]:
+def _chronicle_case_comments(soar: ChronicleSOAR, case_id: int) -> list[SingleJson]:
     comments: list[SingleJson] = []
     token = ""
     for _ in range(_COMMENT_MAX_PAGES):
@@ -413,11 +426,11 @@ def _chronicle_case_comments(soar: Any, case_id: int) -> list[SingleJson]:
             })
         token = str(page.get("nextPageToken") or "")
         if not token:
-            break
-    return comments
+            return comments
+    raise ValueError(f"case {case_id} has more comment pages than this job reads")
 
 
-def cases_merge_url(soar: Any) -> str | None:
+def cases_merge_url(soar: ChronicleSOAR) -> str | None:
     """The Chronicle API ``cases:merge`` URL of this instance, or None when the SDK does not know it."""
     try:
         base = soar.sdk_config.one_platform_api_root_uri_format.format("v1beta")
@@ -428,7 +441,7 @@ def cases_merge_url(soar: Any) -> str | None:
     return base.rstrip("/") + "/cases:merge"
 
 
-def merge_cases(soar: Any, merge_url: str, destination_case_id: int, absorbed_case_id: int) -> int:
+def merge_cases(soar: ChronicleSOAR, merge_url: str, destination_case_id: int, absorbed_case_id: int) -> int:
     """Merge one case into another and return the id of the case that holds the alerts afterwards.
 
     The API answers with ``newCaseId``. Whether that is the destination's id
@@ -443,7 +456,7 @@ def merge_cases(soar: Any, merge_url: str, destination_case_id: int, absorbed_ca
         },
         timeout=_TIMEOUT,
     )
-    response.raise_for_status()
+    validate_response(response, validate_json=False)
     try:
         result = response.json() or {}
     except ValueError:
@@ -457,7 +470,7 @@ def merge_cases(soar: Any, merge_url: str, destination_case_id: int, absorbed_ca
         return int(destination_case_id)
 
 
-def reopen_case(soar: Any, case_id: int, comment: str) -> None:
+def reopen_case(soar: ChronicleSOAR, case_id: int, comment: str) -> None:
     """Reopen a closed case. Neither the SDK nor TIPCommon 2.4.1 has a function for it."""
     payload = {"casesIds": [int(case_id)], "reopenComment": comment}
 
@@ -484,7 +497,7 @@ def reopen_case(soar: Any, case_id: int, comment: str) -> None:
             raise error from None
 
 
-def alert_grouping_limit(soar: Any) -> int | None:
+def alert_grouping_limit(soar: ChronicleSOAR) -> int | None:
     """How many alerts this SecOps instance groups into one case (Settings, Alert Grouping), or None when the
     platform does not say. SecOps starts another case for an incident whose alerts exceed it."""
     if not is_unified_platform():
@@ -498,7 +511,7 @@ def alert_grouping_limit(soar: Any) -> int | None:
     return limit if limit > 0 else None
 
 
-def reopens_closed_cases(soar: Any) -> bool | None:
+def reopens_closed_cases(soar: ChronicleSOAR) -> bool | None:
     """Whether SecOps reopens a closed case when a new alert with its source grouping identifier arrives
     (Settings, Alert Grouping). Off, SecOps opens a new case instead. None when the platform does not say."""
     if not is_unified_platform():
@@ -512,7 +525,7 @@ def reopens_closed_cases(soar: Any) -> bool | None:
     return {"true": True, "false": False}.get(value)
 
 
-def _list(soar: Any, path: str, key: str) -> list[SingleJson]:
+def _list(soar: ChronicleSOAR, path: str, key: str) -> list[SingleJson]:
     rows: list[SingleJson] = []
     token = ""
     for _ in range(_COMMENT_MAX_PAGES):
@@ -525,20 +538,31 @@ def _list(soar: Any, path: str, key: str) -> list[SingleJson]:
         rows.extend(row for row in found if isinstance(row, dict))
         token = str(page.get("nextPageToken") or "")
         if not token:
-            break
-    return rows
+            return rows
+    raise ValueError(f"{path} has more pages than are read")
 
 
-def integration_instance_identifier(soar: Any, integration: str, environment: str) -> str:
+def integration_instance_identifier(soar: ChronicleSOAR, integration: str, environment: str) -> str:
     """The identifier of the integration's instance in this environment, or "" when it has none."""
-    rows = _list(soar, f"/integrations/{integration}/integrationInstances", "integrationInstances")
+    if not is_unified_platform():
+        # This route answers with the instances of every integration in the environment.
+        instances = get_installed_integrations_of_environment(soar, environment, integration_identifier=integration)
+        return next(
+            (
+                str(item.identifier).strip()
+                for item in instances
+                if _same(item.integration_identifier, integration) and str(item.identifier or "").strip()
+            ),
+            "",
+        )
+    rows = _list(soar, f"/integrations/{quote(integration, safe='')}/integrationInstances", "integrationInstances")
     for row in rows:
         if _same(row.get("environment"), environment) and str(row.get("identifier") or "").strip():
             return str(row["identifier"]).strip()
     return ""
 
 
-def integration_instance_settings(soar: Any, integration: str, environment: str) -> SingleJson:
+def integration_instance_settings(soar: ChronicleSOAR, integration: str, environment: str) -> SingleJson:
     """The parameters of the integration's instance in this environment, as the platform hands them to a script.
 
     Jobs and actions read them with the SDK. A connector's SDK object has no
@@ -558,7 +582,7 @@ def integration_instance_settings(soar: Any, integration: str, environment: str)
     return dict(settings) if isinstance(settings, dict) else {}
 
 
-def _create(soar: Any, path: str, body: SingleJson) -> SingleJson:
+def _create(soar: ChronicleSOAR, path: str, body: SingleJson) -> SingleJson:
     response = _request(soar, "POST", path, json=body)
     validate_response(response, validate_json=True)
     created = response.json()
@@ -582,7 +606,7 @@ def _grouping_kind(value: Any) -> str:
     return "other" if text in ("entities", "0", "none", "2") else ""
 
 
-def ensure_grouping_rule(soar: Any, product: str, *, create: bool) -> str:
+def ensure_grouping_rule(soar: ChronicleSOAR, product: str, *, create: bool) -> str:
     """Make sure SecOps groups this product's alerts by their source grouping identifier.
 
     Returns ``exists``, ``created``, ``missing`` when there is none and
@@ -624,7 +648,7 @@ def ensure_grouping_rule(soar: Any, product: str, *, create: bool) -> str:
     return "created"
 
 
-def grouping_rule_problem(soar: Any, product: str) -> str:
+def grouping_rule_problem(soar: ChronicleSOAR, product: str) -> str:
     """Why SecOps would not keep one incident in one case: ``missing``, ``other``, ``unverified``, or "".
 
     ``missing``: no alert grouping rule names this product, so SecOps
@@ -642,7 +666,7 @@ def grouping_rule_problem(soar: Any, product: str) -> str:
     return {"exists": "", "missing": "missing", "other": "other"}.get(outcome, "unverified")
 
 
-def ensure_product_tag_rule(soar: Any, product: str, tag: str, *, create: bool) -> str:
+def ensure_product_tag_rule(soar: ChronicleSOAR, product: str, tag: str, *, create: bool) -> str:
     """Make sure SecOps gives every case of this product the tag, at ingestion. Returns ``exists``, ``created``,
     ``missing`` or ``unsupported``."""
     if not is_unified_platform():
@@ -668,17 +692,12 @@ def ensure_product_tag_rule(soar: Any, product: str, tag: str, *, create: bool) 
     return "created"
 
 
-def custom_field_ids(soar: Any, names: list[str]) -> dict[str, int]:
+def custom_field_ids(soar: ChronicleSOAR, names: list[str]) -> dict[str, int]:
     """The ids of the case custom fields with these names that exist on the instance."""
-    response = _request(soar, "GET", "/customFields", params={"pageSize": _SETTINGS_PAGE_SIZE})
-    page = _json(response)
-    rows = page.get("customFields", []) if isinstance(page, dict) else None
-    if not isinstance(rows, list):
-        raise ValueError("unexpected answer to the custom fields")
+    if not is_unified_platform():
+        raise NotImplementedError("case custom fields can be read through the API on the unified platform only")
     found: dict[str, int] = {}
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
+    for row in _list(soar, "/customFields", "customFields"):
         # Only a scope written as a word can be told apart. A numbered one counts, so that a field of this name
         # is never created a second time.
         scopes = _enum_word(row.get("scopes"))
@@ -690,7 +709,7 @@ def custom_field_ids(soar: Any, names: list[str]) -> dict[str, int]:
     return found
 
 
-def create_custom_field(soar: Any, name: str, kind: str, options: tuple[str, ...], description: str) -> int:
+def create_custom_field(soar: ChronicleSOAR, name: str, kind: str, options: tuple[str, ...], description: str) -> int:
     """Create a case custom field and return its id. Only the unified platform's API can."""
     if not is_unified_platform():
         raise NotImplementedError("custom fields can be created through the API on the unified platform only")
@@ -712,8 +731,10 @@ def create_custom_field(soar: Any, name: str, kind: str, options: tuple[str, ...
     raise ValueError(f"no type spelling for the custom field {name!r}")
 
 
-def set_case_custom_fields(soar: Any, case_id: int, values: dict[int, str]) -> None:
+def set_case_custom_fields(soar: ChronicleSOAR, case_id: int, values: dict[int, str]) -> None:
     """Write several custom field values of one case in one request."""
+    if not values:
+        return
     response = _request(
         soar,
         "POST",

@@ -12,14 +12,18 @@ import hashlib
 import json
 import os
 import time
-from typing import Any
+from typing import TYPE_CHECKING
 
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from TIPCommon.consts import GLOBAL_CONTEXT_SCOPE
 
-# SDK context type for a property every script can read (DatabaseContextType.GLOBAL).
-_GLOBAL_CONTEXT = 0
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from TIPCommon.types import ChronicleSOAR
+
 _IDENTIFIER = "Vega"
 _KEY_INFO = b"vega-secops-session-cache-v1"
 # A session is not handed out for its last minute: a run that starts with it has time to finish its
@@ -44,7 +48,15 @@ def session_expiry(token: str) -> float:
 class SessionCache:
     """One cached Vega session per API root and access key, shared by all scripts of the integration."""
 
-    def __init__(self, soar: Any, api_root: str, access_key_id: str, access_key: str, *, clock: Any = None) -> None:
+    def __init__(
+        self,
+        soar: ChronicleSOAR,
+        api_root: str,
+        access_key_id: str,
+        access_key: str,
+        *,
+        clock: Callable[[], float] | None = None,
+    ) -> None:
         self._soar = soar
         self._clock = clock or time.time
         binding = f"{api_root}|{access_key_id}".encode()
@@ -59,7 +71,7 @@ class SessionCache:
     def get(self) -> str:
         """A session that is valid for at least another minute, or ""."""
         try:
-            raw = self._soar.get_context_property(_GLOBAL_CONTEXT, _IDENTIFIER, self._property)
+            raw = self._soar.get_context_property(GLOBAL_CONTEXT_SCOPE, _IDENTIFIER, self._property)
             entry = json.loads(raw) if raw else {}
             token = self._cipher.decrypt(base64.b64decode(entry["n"]), base64.b64decode(entry["c"]), self._aad).decode()
         except Exception:
@@ -85,7 +97,7 @@ class SessionCache:
 
     def _write(self, value: str) -> None:
         try:
-            self._soar.set_context_property(_GLOBAL_CONTEXT, _IDENTIFIER, self._property, value)
+            self._soar.set_context_property(GLOBAL_CONTEXT_SCOPE, _IDENTIFIER, self._property, value)
         except Exception:
             # A session that could not be kept costs the next script one login, nothing else.
             return

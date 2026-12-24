@@ -4,10 +4,17 @@ from __future__ import annotations
 
 import json
 import random
+from datetime import datetime, timezone
+from typing import TYPE_CHECKING
 
 from vega.tests.sim.modules import ConnectorState, FeedPosition, constants, read_changes
 from vega.tests.sim.vega import DAY_MS, iso
 from vega.tests.sim.world import copies
+
+if TYPE_CHECKING:
+    import pytest
+
+    from vega.tests.sim.world import World
 
 
 def _signal_alerts(case):
@@ -15,7 +22,7 @@ def _signal_alerts(case):
 
 
 class TestRequestBudget:
-    def test_both_scripts_together_stay_far_below_the_organization_limit(self, world):
+    def test_both_scripts_together_stay_far_below_the_organization_limit(self, world: World) -> None:
         for index in range(60):
             world.vega.add_incident(f"Incident {index}", signals=12)
         world.cycle(30)
@@ -25,7 +32,7 @@ class TestRequestBudget:
         )
         assert not world.logger.messages("error")
 
-    def test_when_others_use_up_the_budget_the_scripts_wait_and_finish_later(self, world):
+    def test_when_others_use_up_the_budget_the_scripts_wait_and_finish_later(self, world: World) -> None:
         incidents = [world.vega.add_incident(f"Incident {index}", signals=3) for index in range(5)]
         world.vega.rate_limit_per_minute = 4
         world.cycle(30)
@@ -33,7 +40,7 @@ class TestRequestBudget:
         assert not world.secops.duplicate_ticket_ids()
         assert world.vega.busiest_minute() <= 4
 
-    def test_a_refused_request_waits_as_long_as_vega_says(self, world):
+    def test_a_refused_request_waits_as_long_as_vega_says(self, world: World) -> None:
         world.vega.add_incident("Account takeover", signals=1)
         world.vega.rate_limit_per_minute = 1
         before = world.vega.now_ms
@@ -44,7 +51,7 @@ class TestRequestBudget:
 
 
 class TestOutages:
-    def test_a_thirty_minute_vega_outage_loses_and_duplicates_nothing(self, world):
+    def test_a_thirty_minute_vega_outage_loses_and_duplicates_nothing(self, world: World) -> None:
         incident = world.vega.add_incident("Before", signals=2)
         world.settle()
         case = world.secops.case_of(incident.id)
@@ -64,7 +71,7 @@ class TestOutages:
         assert len(texts) == 1 and copies(texts, "SecOps", "Dana Levi", "Written during the outage")
         assert not world.secops.duplicate_ticket_ids()
 
-    def test_a_run_that_starts_while_another_is_at_work_leaves_everything_to_it(self, world):
+    def test_a_run_that_starts_while_another_is_at_work_leaves_everything_to_it(self, world: World) -> None:
         incident = world.vega.add_incident("Account takeover", signals=1)
         world.settle()
         case = world.secops.case_of(incident.id)
@@ -82,7 +89,7 @@ class TestOutages:
         assert incident.assignees == ["omar@example.com"]
         assert world.secops.job_context[lease] == "0"
 
-    def test_a_run_that_crashed_does_not_block_the_next_ones_for_long(self, world):
+    def test_a_run_that_crashed_does_not_block_the_next_ones_for_long(self, world: World) -> None:
         incident = world.vega.add_incident("Account takeover", signals=1)
         world.settle()
         case = world.secops.case_of(incident.id)
@@ -92,7 +99,7 @@ class TestOutages:
         world.cycle(3)
         assert incident.assignees == ["omar@example.com"]
 
-    def test_wrong_credentials_fail_the_run_without_moving_the_position(self, world):
+    def test_wrong_credentials_fail_the_run_without_moving_the_position(self, world: World) -> None:
         incident = world.vega.add_incident("Account takeover", signals=1)
         world.vega.reject_credentials = True
         world.cycle(3)
@@ -103,7 +110,7 @@ class TestOutages:
 
 
 class TestPoisonRecords:
-    def test_an_incident_vega_cannot_serve_does_not_block_the_ones_after_it(self, world):
+    def test_an_incident_vega_cannot_serve_does_not_block_the_ones_after_it(self, world: World) -> None:
         bad = world.vega.add_incident("Bad", signals=1)
         world.wait(1)
         good = world.vega.add_incident("Good", signals=1)
@@ -119,7 +126,7 @@ class TestPoisonRecords:
         world.settle()
         assert len(world.secops.cases_of(bad.id)) == 1
 
-    def test_a_case_secops_refuses_to_update_does_not_stop_the_others(self, world):
+    def test_a_case_secops_refuses_to_update_does_not_stop_the_others(self, world: World) -> None:
         first = world.vega.add_incident("First", signals=1)
         second = world.vega.add_incident("Second", signals=1)
         world.secops.failing.add("set_custom_fields")
@@ -130,7 +137,7 @@ class TestPoisonRecords:
         for incident in (first, second):
             assert world.secops.custom_field(world.secops.case_of(incident.id), "Vega Verdict") == "Malicious"
 
-    def test_an_update_vega_refuses_is_retried_and_other_cases_sync(self, world):
+    def test_an_update_vega_refuses_is_retried_and_other_cases_sync(self, world: World) -> None:
         refused = world.vega.add_incident("Refused", signals=1)
         fine = world.vega.add_incident("Fine", signals=1)
         world.settle()
@@ -146,7 +153,7 @@ class TestPoisonRecords:
 
 
 class TestTimeLimits:
-    def test_the_job_stops_at_its_time_budget_and_finishes_on_later_runs(self, world):
+    def test_the_job_stops_at_its_time_budget_and_finishes_on_later_runs(self, world: World) -> None:
         incidents = [world.vega.add_incident(f"Incident {index}", signals=2) for index in range(180)]
         world.cycle(12, job=False)
         assert len(world.secops.live_cases()) == 180
@@ -162,7 +169,9 @@ class TestTimeLimits:
         assert all(case.priority == 100 and len(case.custom_fields) == 5 for case in world.secops.live_cases())
         assert len({incident.id for incident in incidents}) == 180
 
-    def test_cases_changed_in_the_same_millisecond_are_not_skipped_when_a_run_stops_between_them(self, world):
+    def test_cases_changed_in_the_same_millisecond_are_not_skipped_when_a_run_stops_between_them(
+        self, world: World
+    ) -> None:
         incidents = [world.vega.add_incident(f"Incident {index}", signals=1) for index in range(120)]
         world.cycle(6)
         cases = [world.secops.case_of(incident.id) for incident in incidents]
@@ -172,7 +181,7 @@ class TestTimeLimits:
         world.cycle(12)
         assert all(incident.assignees == ["omar@example.com"] for incident in incidents)
 
-    def test_the_connector_stops_before_its_timeout_and_resumes_without_duplicates(self, world):
+    def test_the_connector_stops_before_its_timeout_and_resumes_without_duplicates(self, world: World) -> None:
         for index in range(40):
             world.vega.add_incident(f"Incident {index}", signals=15)
         world.connector_params["python_timeout"] = "200"
@@ -190,7 +199,7 @@ class TestTimeLimits:
 
 
 class TestOldIncidents:
-    def test_an_incident_older_than_thirty_days_keeps_syncing(self, world):
+    def test_an_incident_older_than_thirty_days_keeps_syncing(self, world: World) -> None:
         incident = world.vega.add_incident("Long running", signals=1)
         world.settle()
         case = world.secops.case_of(incident.id)
@@ -202,7 +211,7 @@ class TestOldIncidents:
         world.settle()
         assert incident.user_status == "RESOLVED"
 
-    def test_the_backfill_reads_only_the_configured_days(self, world):
+    def test_the_backfill_reads_only_the_configured_days(self, world: World) -> None:
         old = world.vega.add_incident("Old", signals=1, created_ms=world.vega.now_ms - 5 * DAY_MS)
         recent = world.vega.add_incident("Recent", signals=1, created_ms=world.vega.now_ms - 3600_000)
         world.settle()
@@ -211,7 +220,7 @@ class TestOldIncidents:
 
 
 class TestConnectorMemory:
-    def test_the_checkpoint_of_thousands_of_incidents_fits_a_secops_context_value(self):
+    def test_the_checkpoint_of_thousands_of_incidents_fits_a_secops_context_value(self) -> None:
         state = ConnectorState()
         rng = random.Random(1)
         for index in range(constants.CHECKPOINT_MAX_INCIDENTS + 500):
@@ -224,7 +233,9 @@ class TestConnectorMemory:
         assert len(state.incidents) <= constants.CHECKPOINT_MAX_INCIDENTS
         assert len(json.dumps(state.dump())) < 2_600_000
 
-    def test_an_incident_forgotten_to_save_space_gets_its_new_signal_and_no_old_one_twice(self, world, monkeypatch):
+    def test_an_incident_forgotten_to_save_space_gets_its_new_signal_and_no_old_one_twice(
+        self, world: World, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         monkeypatch.setattr(ConnectorState.prune, "__defaults__", (3, constants.CHECKPOINT_MAX_CHARS))
         incidents = []
         for index in range(6):
@@ -245,14 +256,14 @@ class TestConnectorMemory:
 
 
 class TestChangeFeed:
-    def test_a_burst_with_one_timestamp_larger_than_a_page_is_read_completely(self, world):
+    def test_a_burst_with_one_timestamp_larger_than_a_page_is_read_completely(self, world: World) -> None:
         for index in range(130):
             world.vega.add_incident(f"Burst {index}", signals=1)
         world.cycle(15)
         assert len(world.secops.live_cases()) == 130
         assert not world.secops.duplicate_ticket_ids()
 
-    def test_no_incident_is_skipped_while_incidents_change_between_pages(self):
+    def test_no_incident_is_skipped_while_incidents_change_between_pages(self) -> None:
         """Random histories: incidents keep changing while the feed is read page by page, across interrupted runs."""
         for seed in range(400):
             rng = random.Random(seed)
@@ -262,9 +273,7 @@ class TestChangeFeed:
             seen: dict[str, int] = {}
 
             def fetch(updated_from: str, offset: int, limit: int):
-                floor = int(updated_from)
-                ordered = sorted((ts, key) for key, ts in rows.items() if ts >= floor)
-                page = [{"id": key, "lastUpdated": str(ts)} for ts, key in ordered[offset : offset + limit]]
+                page = _quiet(rows, updated_from, offset, limit)
                 # Between two page requests Vega commits a change: one incident, or a bulk change that
                 # gives many incidents the same new lastUpdated, as one statement does.
                 if rng.random() < 0.6:
@@ -274,11 +283,11 @@ class TestChangeFeed:
                         last_change[key] = clock[0]
                 return page
 
-            position = FeedPosition("0", 0)
+            position = FeedPosition(_time(0), 0)
             for _run in range(60):
                 budget = rng.randint(1, 15)
                 for incident, after in read_changes(fetch, position, page_size=rng.choice([2, 3, 5])):
-                    seen[incident["id"]] = max(seen.get(incident["id"], 0), int(incident["lastUpdated"]))
+                    seen[incident["id"]] = max(seen.get(incident["id"], 0), _seconds(incident["lastUpdated"]))
                     position = after
                     budget -= 1
                     if budget <= 0:
@@ -286,12 +295,20 @@ class TestChangeFeed:
             # Changes have stopped: a few more complete reads must leave nothing behind.
             for _run in range(3):
                 for incident, after in read_changes(lambda *args: _quiet(rows, *args), position, page_size=3):
-                    seen[incident["id"]] = max(seen.get(incident["id"], 0), int(incident["lastUpdated"]))
+                    seen[incident["id"]] = max(seen.get(incident["id"], 0), _seconds(incident["lastUpdated"]))
                     position = after
             missing = {key: ts for key, ts in last_change.items() if seen.get(key, 0) < ts}
             assert not missing, f"seed {seed}: never read the latest change of {missing}"
 
 
+def _time(seconds: int) -> str:
+    return datetime.fromtimestamp(seconds, timezone.utc).isoformat()
+
+
+def _seconds(time: str) -> int:
+    return int(datetime.fromisoformat(time).timestamp())
+
+
 def _quiet(rows, updated_from, offset, limit):
-    ordered = sorted((ts, key) for key, ts in rows.items() if ts >= int(updated_from))
-    return [{"id": key, "lastUpdated": str(ts)} for ts, key in ordered[offset : offset + limit]]
+    ordered = sorted((ts, key) for key, ts in rows.items() if ts >= _seconds(updated_from))
+    return [{"id": key, "lastUpdated": _time(ts)} for ts, key in ordered[offset : offset + limit]]

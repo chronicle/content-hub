@@ -3,8 +3,14 @@
 from __future__ import annotations
 
 import json
+from typing import TYPE_CHECKING
 
 from vega.tests.sim.modules import constants, job_step_modules
+
+if TYPE_CHECKING:
+    import pytest
+
+    from vega.tests.sim.world import World
 
 JOB_ID = "Vega - Sync Cases_job-1"
 VEGA_WRITES = ("updateIncidents", "updateAlerts", "mergeIncidents")
@@ -24,7 +30,7 @@ SECOPS_WRITES = (
 )
 
 
-def _index(world):
+def _index(world: World):
     return json.loads(world.secops.job_context[(JOB_ID, constants.JOB_INDEX_CONTEXT_KEY)])
 
 
@@ -32,13 +38,13 @@ def _signal_alerts(case):
     return [alert for alert in case.alerts if ":signal:" in alert.ticket_id]
 
 
-def _one_case(world, **fields):
+def _one_case(world: World, **fields):
     incident = world.vega.add_incident("Account takeover", signals=2, **fields)
     world.settle()
     return incident, world.secops.case_of(incident.id)
 
 
-def _writes_during(world, minutes: int) -> list[str]:
+def _writes_during(world: World, minutes: int) -> list[str]:
     vega_before, secops_before = len(world.vega.calls), len(world.secops.calls)
     world.cycle(minutes)
     writes = [operation for _at, operation in world.vega.calls[vega_before:] if operation in VEGA_WRITES]
@@ -46,7 +52,7 @@ def _writes_during(world, minutes: int) -> list[str]:
     return writes
 
 
-def test_a_run_that_ends_at_its_time_budget_posts_each_insight_once(world):
+def test_a_run_that_ends_at_its_time_budget_posts_each_insight_once(world: World) -> None:
     """No fault injected: cases need several Vega writes, so a run reaches its budget inside a case."""
     incidents = [world.vega.add_incident(f"Incident {index}", signals=1) for index in range(60)]
     world.cycle(4, job=False)
@@ -60,7 +66,7 @@ def test_a_run_that_ends_at_its_time_budget_posts_each_insight_once(world):
     assert not doubled, f"{len(doubled)} case(s) carry the same insight more than once: {doubled[:10]}"
 
 
-def test_cases_split_by_the_secops_alert_limit_do_not_stall_the_job(world):
+def test_cases_split_by_the_secops_alert_limit_do_not_stall_the_job(world: World) -> None:
     """SecOps starts a new case when a case is full; the job merges it back and keeps the merged-away case queued."""
     world.secops.max_alerts_per_case = 20
     noisy = [world.vega.add_incident(f"Noisy {index}", signals=20) for index in range(6)]
@@ -79,7 +85,7 @@ def test_cases_split_by_the_secops_alert_limit_do_not_stall_the_job(world):
     assert victim.user_status == "RESOLVED", f"pending={len(index['pending'])} tracked={len(index['cases'])}"
 
 
-def test_vega_changes_queued_in_a_run_that_fails_are_synced_later(world):
+def test_vega_changes_queued_in_a_run_that_fails_are_synced_later(world: World) -> None:
     incident, case = _one_case(world)
     world.vega.edit(incident, severity="CRITICAL")
     world.vega.failing_operations["getAlerts"] = "internal error"
@@ -89,7 +95,7 @@ def test_vega_changes_queued_in_a_run_that_fails_are_synced_later(world):
     assert case.priority == 100
 
 
-def test_vega_comments_on_many_open_cases_all_arrive(world):
+def test_vega_comments_on_many_open_cases_all_arrive(world: World) -> None:
     incidents = [world.vega.add_incident(f"Incident {index}", signals=1) for index in range(130)]
     world.cycle(12)
     for incident in incidents:
@@ -99,7 +105,7 @@ def test_vega_comments_on_many_open_cases_all_arrive(world):
     assert not missing, len(missing)
 
 
-def test_a_new_case_without_the_vega_tag_is_synced(world):
+def test_a_new_case_without_the_vega_tag_is_synced(world: World) -> None:
     """The job lists SecOps cases by the 'Vega' tag; AlertInfo has no case_tags field in the SDK."""
     world.secops.tag_rule = False
     incident = world.vega.add_incident("Account takeover", signals=2)
@@ -108,7 +114,7 @@ def test_a_new_case_without_the_vega_tag_is_synced(world):
     assert case.insights and case.priority == 100 and case.name == "[Malicious] Account takeover"
 
 
-def test_cases_of_other_products_are_opened_only_until_the_tag_rule_is_seen_to_work(world):
+def test_cases_of_other_products_are_opened_only_until_the_tag_rule_is_seen_to_work(world: World) -> None:
     """Opening every untagged case of a busy environment for ever would cost two SecOps requests per case."""
     from vega.tests.sim.secops import Case
 
@@ -133,7 +139,7 @@ def test_cases_of_other_products_are_opened_only_until_the_tag_rule_is_seen_to_w
     assert world.secops.calls.count("get_case") == reads
 
 
-def test_alert_fifty_six_changes_neither_the_case_priority_nor_vegas_severity(world):
+def test_alert_fifty_six_changes_neither_the_case_priority_nor_vegas_severity(world: World) -> None:
     world.secops.max_alerts_per_case = 90
     world.connector_params["max_alerts_in_case"] = "90"
     incident = world.vega.add_incident("Account takeover", signals=55, severity="MEDIUM")
@@ -146,7 +152,7 @@ def test_alert_fifty_six_changes_neither_the_case_priority_nor_vegas_severity(wo
     assert incident.severity == "MEDIUM"
 
 
-def test_nothing_is_written_once_everything_is_in_step(world):
+def test_nothing_is_written_once_everything_is_in_step(world: World) -> None:
     """Assorted states that could ping-pong; after settling, twenty more minutes must write nothing."""
     plain, plain_case = _one_case(world)
     role, role_case = _one_case(world, assignees=["dana@example.com"])
@@ -170,7 +176,9 @@ def test_nothing_is_written_once_everything_is_in_step(world):
     assert not writes, writes
 
 
-def test_an_analyst_tag_equal_to_a_vega_label_survives_the_label_removal_while_tags_travel_one_way(world):
+def test_an_analyst_tag_equal_to_a_vega_label_survives_the_label_removal_while_tags_travel_one_way(
+    world: World,
+) -> None:
     world.job_params["sync_tags_both_ways"] = False
     incident, case = _one_case(world)
     world.secops.analyst_add_tag(case, "vip")
@@ -182,7 +190,7 @@ def test_an_analyst_tag_equal_to_a_vega_label_survives_the_label_removal_while_t
     assert "vip" in case.tags
 
 
-def test_the_index_stays_small_for_cases_that_fail_on_first_touch(world):
+def test_the_index_stays_small_for_cases_that_fail_on_first_touch(world: World) -> None:
     world.secops.failing.add("fetch_comments")
     for index in range(5):
         world.vega.add_incident(f"Incident {index}", signals=1)
@@ -191,7 +199,7 @@ def test_the_index_stays_small_for_cases_that_fail_on_first_touch(world):
     assert not empty, empty
 
 
-def test_the_tag_sweep_reads_many_open_cases_in_few_searches_and_finds_a_new_tag_in_one_run(world):
+def test_the_tag_sweep_reads_many_open_cases_in_few_searches_and_finds_a_new_tag_in_one_run(world: World) -> None:
     incidents = [world.vega.add_incident(f"Incident {number}", signals=1) for number in range(450)]
     world.cycle(30)
     cases = [world.secops.case_of(incident.id) for incident in incidents]
@@ -207,7 +215,7 @@ def test_the_tag_sweep_reads_many_open_cases_in_few_searches_and_finds_a_new_tag
     assert "escalated-to-ir" in incidents[321].labels
 
 
-def test_past_a_thousand_open_cases_the_tag_sweep_takes_turns(world, monkeypatch):
+def test_past_a_thousand_open_cases_the_tag_sweep_takes_turns(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(job_step_modules["discovery"], "_TAG_SWEEP_BATCH", 20)
     incidents = [world.vega.add_incident(f"Incident {number}", signals=1) for number in range(130)]
     world.cycle(12)

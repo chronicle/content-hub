@@ -23,7 +23,7 @@ else:
 
 
 @pytest.fixture
-def world(monkeypatch):
+def world(monkeypatch: pytest.MonkeyPatch):
     from vega.tests.sim.world import World
 
     return World(monkeypatch)

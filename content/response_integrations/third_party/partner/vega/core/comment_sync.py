@@ -38,10 +38,11 @@ def strip_comment_prefix(text: str) -> str:
 
 def message_for_fingerprint(text: str) -> str:
     """The comment's own words: without the sync prefix and without the author the sync put in front."""
-    stripped = strip_comment_prefix(text)
-    if stripped != _own_words(text) and _AUTHOR_SEP in stripped:
-        return stripped.split(_AUTHOR_SEP, 1)[1].strip()
-    return stripped
+    words = _own_words(text)
+    # A comment a person began with "[Vega]" carries the prefix twice once it is copied.
+    while (stripped := strip_comment_prefix(words)) != words:
+        words = stripped.split(_AUTHOR_SEP, 1)[-1].strip()
+    return words
 
 
 def comment_fingerprint(text: str) -> str:
@@ -70,6 +71,8 @@ def _author_name(author: Any) -> str:
 def _written_at(value: Any) -> str:
     """``2026-12-11 14:44 UTC`` from an ISO time or epoch milliseconds, or '' when there is none."""
     moment: datetime | None = None
+    if isinstance(value, str) and value.strip().isdigit():
+        value = int(value.strip())
     if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
         moment = datetime.fromtimestamp(float(value) / 1000.0, tz=timezone.utc)
     elif isinstance(value, str) and value.strip():
@@ -97,7 +100,11 @@ def comment_time_ms(row: dict[str, Any] | None) -> int:
 
 def _with_origin(prefix: str, text: str, author: Any, written: Any) -> str:
     """``[Vega] Dana Levi, 2026-12-11 14:44 UTC | <text>``: the copy is posted later than the original was written."""
-    who = ", ".join(part for part in (_author_name(author), _written_at(written)) if part)
+    name = _author_name(author).replace(_AUTHOR_SEP, " / ")
+    who = ", ".join(part for part in (name, _written_at(written)) if part)
+    if not who and _AUTHOR_SEP in text:
+        # Without an origin in front, the copy would be read as if the text up to the separator were one.
+        who = "Unknown author"
     return f"{prefix} {who}{_AUTHOR_SEP}{text}" if who else f"{prefix} {text}"
 
 

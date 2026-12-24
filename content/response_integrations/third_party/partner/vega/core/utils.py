@@ -14,11 +14,13 @@ from typing import Any, Iterable
 from urllib.parse import urlparse
 
 from .constants import (
+    BACKFILL_DEFAULT,
     BACKFILL_MAX,
     BACKFILL_MIN,
     GRAPHQL_PAGE_SIZE,
     INCIDENT_INVESTIGATION_STATUS_OPTIONS,
     INCIDENT_USER_STATUS_OPTIONS,
+    LOOKBACK_DEFAULT,
     LOOKBACK_MAX,
     LOOKBACK_MIN,
     MIN_PASSWORD_LENGTH,
@@ -81,6 +83,13 @@ def parse_iso_timestamp(value: str | None) -> datetime | None:
     return parsed.astimezone(timezone.utc)
 
 
+def time_order(value: str | None) -> tuple[bool, datetime, str]:
+    """Sort key for ISO times. Vega drops trailing zeros of a second's fraction, so as text ``10:00:00Z`` comes
+    after ``10:00:00.5Z``. What is not a time comes before every time."""
+    parsed = parse_iso_timestamp(value)
+    return parsed is not None, parsed or datetime.min.replace(tzinfo=timezone.utc), str(value or "")
+
+
 def to_iso(value: datetime) -> str:
     return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -106,6 +115,16 @@ def parse_csv_list(raw: Any) -> list[str]:
 
 def truthy(value: Any) -> bool:
     return str(value or "").strip().lower() in ("true", "1", "yes")
+
+
+def web_link(value: object) -> str:
+    """The value when it is a web address, else "": what the integration shows as a link is one an analyst clicks."""
+    text = str(value or "").strip()
+    try:
+        parsed = urlparse(text)
+    except ValueError:
+        return ""
+    return text if parsed.scheme.lower() in ("http", "https") and parsed.netloc else ""
 
 
 def normalize_api_root(value: Any) -> str:
@@ -170,20 +189,13 @@ def coerce_int_in_range(
     minimum: int,
     maximum: int,
     default: int,
-    *,
-    treat_zero_as_invalid: bool = False,
 ) -> tuple[int, str | None]:
-    """Return an int in range, or ``default`` with a warning when the value is bad.
-
-    Empty, non-integer, out-of-range, and optionally ``0`` fall back to ``default``.
-    """
+    """Return an int in range, or ``default`` with a warning when the value is empty, no integer or out of range."""
     text = "" if value is None else str(value).strip()
     display = text if text else "(empty)"
     if text == "" or not re.fullmatch(r"-?\d+", text):
         return default, (f"{name} value {display!r} is invalid; using default {default} (allowed {minimum}-{maximum}).")
     number = int(text)
-    if treat_zero_as_invalid and number == 0:
-        return default, (f"{name} value 0 is not allowed; using default {default} (allowed {minimum}-{maximum}).")
     if number < minimum or number > maximum:
         return default, (f"{name} value {number} is outside {minimum}-{maximum}; using default {default}.")
     return number, None
@@ -195,6 +207,7 @@ def parse_lookback_minutes(value: Any) -> int:
         PARAM_LOOKBACK,
         LOOKBACK_MIN,
         LOOKBACK_MAX,
+        default=LOOKBACK_DEFAULT,
     )
 
 
@@ -204,6 +217,7 @@ def parse_backfill_days(value: Any) -> int:
         PARAM_BACKFILL,
         BACKFILL_MIN,
         BACKFILL_MAX,
+        default=BACKFILL_DEFAULT,
     )
 
 
@@ -466,7 +480,7 @@ def validate_connector_fields(config: ConnectorConfig) -> None:
         raise VegaValidationException(format_connector_field_errors(errors))
 
 
-def write_log(logger_obj, level: str, msg: str, *args) -> None:
+def write_log(logger_obj: object, level: str, msg: str, *args: object) -> None:
     text = msg
     if args:
         try:

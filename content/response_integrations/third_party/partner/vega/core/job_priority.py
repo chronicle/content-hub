@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
-
-from TIPCommon.base.job.job_case import JobCase
+from typing import TYPE_CHECKING
 
 from . import constants
 from .case_content import (
@@ -12,7 +10,6 @@ from .case_content import (
     severity_label,
     verdict_state,
 )
-from .job_run import SyncRun
 from .mapping import (
     priority_number,
 )
@@ -21,10 +18,14 @@ from .secops_cases import (
     BY_SYSTEM,
     priority_changes,
 )
-from .sync_state import CaseSyncState
 
 if TYPE_CHECKING:
+    from TIPCommon.base.job.job_case import JobCase
+    from TIPCommon.data_models import CaseDetails
     from TIPCommon.types import SingleJson
+
+    from .job_run import SyncRun
+    from .sync_state import CaseSyncState
 
 
 def sync_priority(
@@ -189,6 +190,6 @@ def vega_knows_more(memory: SingleJson, incident: SingleJson, wanted: int) -> bo
     return risen or (now_malicious and memory.get("vv") not in (None, constants.VERDICT_MALICIOUS_LABEL))
 
 
-def highest_alert(detail: Any) -> int | None:
+def highest_alert(detail: CaseDetails) -> int | None:
     priorities = [priority_number(getattr(alert, "priority", None)) for alert in detail.alerts or []]
     return max((priority for priority in priorities if priority is not None), default=None)

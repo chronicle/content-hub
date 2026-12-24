@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from TIPCommon.base.job.job_case import JobCase
 from TIPCommon.data_models import CaseDataStatus
@@ -17,11 +17,13 @@ from .comment_sync import (
     comment_fingerprint,
 )
 from .job_run import STOP_ERRORS, SyncRun, alert_count, is_not_found, signal_ids
-from .sync_state import CaseSyncState
 from .utils import parse_iso_timestamp
 
 if TYPE_CHECKING:
+    from TIPCommon.data_models import CaseDetails
     from TIPCommon.types import SingleJson
+
+    from .sync_state import CaseSyncState
 
 
 # A signal that is this old and still not in its full case is not on its way there with the connector's next run.
@@ -172,7 +174,9 @@ def tell_left_out_signals(
     remember_left_out(run, detail, state, incident, keys)
 
 
-def remember_left_out(run: SyncRun, detail: Any, state: CaseSyncState, incident: SingleJson, keys: list[str]) -> bool:
+def remember_left_out(
+    run: SyncRun, detail: CaseDetails, state: CaseSyncState, incident: SingleJson, keys: list[str]
+) -> bool:
     """Note signals as outside the case and dealt with. False when the case can remember no more.
 
     A case remembers a limited number. Past it the job can no longer

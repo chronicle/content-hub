@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from . import constants
-from .job_run import SyncRun
 from .secops_cases import (
     alert_grouping_limit,
     create_custom_field,
@@ -12,6 +13,9 @@ from .secops_cases import (
     ensure_product_tag_rule,
     reopens_closed_cases,
 )
+
+if TYPE_CHECKING:
+    from .job_run import SyncRun
 
 _GROUPING_RULE = "the alert grouping rule"
 _SETTINGS_RETRY_MS = 5 * 60_000

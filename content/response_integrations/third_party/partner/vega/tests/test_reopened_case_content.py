@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from vega.tests.sim.secops import OPEN
 
+if TYPE_CHECKING:
+    from vega.tests.sim.world import World
 
-def test_a_case_reopened_from_vega_is_looked_at_again_on_the_next_run(world):
+
+def test_a_case_reopened_from_vega_is_looked_at_again_on_the_next_run(world: World) -> None:
     incident = world.vega.add_incident("Account takeover", signals=1, ai_verdict="SUSPICIOUS")
     world.settle()
     case = world.secops.case_of(incident.id)

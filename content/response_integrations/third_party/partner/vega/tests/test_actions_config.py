@@ -15,7 +15,7 @@ class _Soar:
 
     LOGGER = logging.getLogger("vega-test")
 
-    def __init__(self, values):
+    def __init__(self, values) -> None:
         self._values = values
 
     def get_configuration(self, provider_name):
@@ -36,19 +36,19 @@ class _Soar:
 
 
 class _Action(VegaApiAction):
-    def __init__(self, values):
+    def __init__(self, values) -> None:
         self._soar = _Soar(values)
 
     @property
     def soar_action(self):
         return self._soar
 
-    def _perform_action(self, _=None):
+    def _perform_action(self, _=None) -> None:
         return None
 
 
 @pytest.mark.parametrize(("stored", "expected"), [("true", True), ("True", True), ("false", False), (None, True)])
-def test_an_action_reads_its_settings_the_way_the_sdk_allows(stored, expected):
+def test_an_action_reads_its_settings_the_way_the_sdk_allows(stored, expected) -> None:
     """Found on a real instance: every action but Ping failed with
     "default_value of 'True' doesn't match expected type str"."""
     values = {"API Root": "https://api.vega.io", "Access Key ID": "id", "Access Key": "key"}

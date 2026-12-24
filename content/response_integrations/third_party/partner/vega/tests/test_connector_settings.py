@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 import yaml
@@ -12,6 +12,9 @@ from soar_sdk.SiemplifyUtils import extract_script_param
 from vega.tests.sim.modules import connector_module, constants
 from vega.tests.sim.secops import ConnectorExecution
 from vega.tests.sim.world import Logger
+
+if TYPE_CHECKING:
+    from vega.tests.sim.world import World
 
 CONNECTOR_YAML = Path(__file__).resolve().parents[1] / "connectors" / "Vega Alerts and Incidents Connector.yaml"
 
@@ -53,12 +56,12 @@ INSTANCE = {
 }
 
 
-def _read(world, **values):
+def _read(world: World, **values):
     execution = Execution(world.secops, Logger(), {**yaml_defaults(CONNECTOR_YAML), **values})
     return connector_module._read_params(execution), execution
 
 
-def test_a_new_connector_needs_no_vega_settings_of_its_own(world):
+def test_a_new_connector_needs_no_vega_settings_of_its_own(world: World) -> None:
     world.secops.integration_instances[world.secops.environment] = "instance-7"
     world.secops.integration_configuration["instance-7"] = dict(INSTANCE)
     params, _ = _read(world)
@@ -72,7 +75,7 @@ def test_a_new_connector_needs_no_vega_settings_of_its_own(world):
 
 
 @pytest.mark.parametrize("left_as_shown", ["", "*" * 15])
-def test_the_connectors_own_key_wins_and_travels_with_its_own_api_root(world, left_as_shown):
+def test_the_connectors_own_key_wins_and_travels_with_its_own_api_root(world: World, left_as_shown) -> None:
     world.secops.integration_instances[world.secops.environment] = "instance-7"
     world.secops.integration_configuration["instance-7"] = dict(INSTANCE)
     params, _ = _read(
@@ -93,12 +96,12 @@ def test_the_connectors_own_key_wins_and_travels_with_its_own_api_root(world, le
     assert params["key_source"] == "instance" and params["api_root"] == "https://api.eu.vega.io"
 
 
-def test_a_connector_without_a_key_and_without_an_instance_says_what_to_do(world):
+def test_a_connector_without_a_key_and_without_an_instance_says_what_to_do(world: World) -> None:
     with pytest.raises(Exception, match="Configure that instance, or enter the API Root, Access Key"):
         _read(world)
 
 
-def test_the_switches_decide_when_an_incident_gets_its_case(world):
+def test_the_switches_decide_when_an_incident_gets_its_case(world: World) -> None:
     params, _ = _read(world, **{constants.PARAM_ACCESS_KEY_ID: "id", constants.PARAM_ACCESS_KEY: "secret"})
     assert params["incident_investigation_statuses"] == constants.TRIAGED_INVESTIGATION_STATUSES
     assert "BENIGN" not in params["incident_verdicts"]
@@ -114,7 +117,9 @@ def test_the_switches_decide_when_an_incident_gets_its_case(world):
     assert params["incident_investigation_statuses"] == "" and params["incident_verdicts"] == ""
 
 
-def test_an_instance_not_updated_since_an_earlier_build_keeps_its_lists_and_hears_once_what_changed(world):
+def test_an_instance_not_updated_since_an_earlier_build_keeps_its_lists_and_hears_once_what_changed(
+    world: World,
+) -> None:
     old = {
         constants.PARAM_ACCESS_KEY_ID: "id",
         constants.PARAM_ACCESS_KEY: "secret",
@@ -137,7 +142,7 @@ def test_an_instance_not_updated_since_an_earlier_build_keeps_its_lists_and_hear
     assert not [line for line in execution.LOGGER.messages("warn") if "switches replaced" in line]
 
 
-def test_alerts_carry_the_signal_severity_and_the_detection_as_rule_generator(world):
+def test_alerts_carry_the_signal_severity_and_the_detection_as_rule_generator(world: World) -> None:
     incident = world.vega.add_incident("Account takeover", signals=2, signal_fields={"severity": "LOW"})
     world.run_connector()
     case = world.secops.case_of(incident.id)

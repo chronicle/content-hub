@@ -24,7 +24,7 @@ def _incident(link: str) -> dict[str, Any]:
     }
 
 
-def test_a_web_address_is_shown_as_a_link_that_cannot_reach_the_page_that_opened_it():
+def test_a_web_address_is_shown_as_a_link_that_cannot_reach_the_page_that_opened_it() -> None:
     insight = build_incident_insight(_incident(LINK))
     assert f"href='{LINK}'" in insight
     assert "target='_blank' rel='noopener noreferrer'" in insight
@@ -45,7 +45,7 @@ def test_a_web_address_is_shown_as_a_link_that_cannot_reach_the_page_that_opened
         "http://[::1",
     ],
 )
-def test_anything_else_is_not_passed_on(link):
+def test_anything_else_is_not_passed_on(link) -> None:
     incident = _incident(link)
     assert incident_link(incident) == ""
     assert "<a " not in build_incident_insight(incident)

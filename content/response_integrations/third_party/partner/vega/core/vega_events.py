@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from .alert_events_parse import (
     buckets_from_alerts_events,
@@ -17,16 +17,19 @@ from .constants import (
     MAX_EVENTS_PER_ALERT,
 )
 from .exceptions import (
-    VegaDeadlineException,
+    NOT_ABOUT_THE_REQUEST,
     VegaException,
-    VegaRateLimitException,
+    VegaUnavailableException,
     VegaValidationException,
+    mask_emails,
 )
 from .mapping import normalize_alert_event
 from .rate_limit import is_rate_limit_error
 
 if TYPE_CHECKING:
     from TIPCommon.types import SingleJson
+
+    from .VegaManager import VegaManager
 
 
 def _could_not_read(message: str) -> bool:
@@ -39,7 +42,7 @@ def _could_not_read(message: str) -> bool:
     return "timed out" in text or "could not be retrieved" in text
 
 
-def _fetch_page(client: Any, alert_ids: list[str], limit: int, offset: int) -> dict[str, SingleJson]:
+def _fetch_page(client: VegaManager, alert_ids: list[str], limit: int, offset: int) -> dict[str, SingleJson]:
     """One getAlertsEvents call. UUID ids go in alertIds (max 10)."""
     ids = dedupe_alert_ids(alert_ids)[: max(1, int(ALERT_EVENTS_ID_BATCH))]
     if not ids:
@@ -64,7 +67,7 @@ def _fetch_page(client: Any, alert_ids: list[str], limit: int, offset: int) -> d
 
 
 def read_alerts_events(
-    client: Any,
+    client: VegaManager,
     alert_ids: list[str],
     page_size: int = ALERT_EVENTS_PAGE_SIZE,
     max_records: int = MAX_EVENTS_PER_ALERT,
@@ -104,7 +107,7 @@ def read_alerts_events(
     for group in groups:
         if not group:
             continue
-        offsets = {alert_id: 0 for alert_id in group}
+        offsets = dict.fromkeys(group, 0)
         finished: set[str] = set()
         while len(finished) < len(group):
             active = [alert_id for alert_id in group if alert_id not in finished]
@@ -117,22 +120,26 @@ def read_alerts_events(
             request_size = min(page_size, remaining)
             try:
                 buckets = _fetch_page(client, page_ids, request_size, offset)
-            except (VegaDeadlineException, VegaRateLimitException):
-                raise
-            except Exception:
+            except Exception as exc:
+                # With ``tolerant`` the rows read before Vega stopped answering are kept: the caller has already
+                # tried on earlier runs and goes on with what there is.
+                outage = isinstance(exc, VegaUnavailableException) and tolerant
+                if isinstance(exc, NOT_ABOUT_THE_REQUEST) and not outage:
+                    raise
                 if any(collected[alert_id] for alert_id in page_ids):
                     client.log(
                         "warn",
                         "Stopped paging Vega alert events after a partial batch of %s alert(s).",
                         len(page_ids),
                     )
+                    unread.update({alert_id: mask_emails(exc) for alert_id in page_ids if not collected[alert_id]})
                     finished.update(page_ids)
                     continue
                 raise
             for alert_id in page_ids:
                 bucket = buckets.get(alert_id) or {}
                 error = bucket.get("error") if isinstance(bucket.get("error"), dict) else {}
-                message = str(error.get("message") or error.get("code") or "")
+                message = mask_emails(error.get("message") or error.get("code"))
                 if message:
                     if not collected[alert_id] and (is_rate_limit_error(error) or _could_not_read(message)):
                         unread[alert_id] = message
@@ -158,17 +165,14 @@ def read_alerts_events(
                     finished.add(alert_id)
                     continue
                 returned = optional_int(bucket.get("returned"))
-                if returned is None:
+                if returned is None or returned <= 0:
                     returned = len(records)
                 room = record_cap - len(collected[alert_id])
                 collected[alert_id].extend(records[:room])
                 offsets[alert_id] += returned
                 total = optional_int(bucket.get("total"))
-                if len(collected[alert_id]) >= record_cap:
-                    finished.add(alert_id)
-                elif total is not None and offsets[alert_id] >= total:
-                    finished.add(alert_id)
-                elif returned < request_size:
+                read_all = total is not None and offsets[alert_id] >= total
+                if len(collected[alert_id]) >= record_cap or read_all or returned < request_size:
                     finished.add(alert_id)
 
     if unread and not tolerant:

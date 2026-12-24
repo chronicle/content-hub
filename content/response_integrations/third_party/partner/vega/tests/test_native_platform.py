@@ -20,10 +20,10 @@ INSTANCE = "projects/p/locations/us/instances/i"
 
 
 class _Response:
-    def __init__(self, body, status=200):
+    def __init__(self, body, status=200) -> None:
         self._body, self.status_code, self.text = body, status, json.dumps(body)
 
-    def raise_for_status(self):
+    def raise_for_status(self) -> None:
         if self.status_code >= 400:
             raise requests.HTTPError(f"{self.status_code} Error", response=self)
 
@@ -34,7 +34,7 @@ class _Response:
 class _Api(OnePlatformSoarApi):
     """The unified platform's client with canned answers per method and path."""
 
-    def __init__(self, answers):
+    def __init__(self, answers) -> None:
         self.requests, self._answers, self.params = [], answers, SimpleNamespace()
 
     def _make_request(self, method, endpoint, params=None, json_payload=None, headers=None):
@@ -43,13 +43,13 @@ class _Api(OnePlatformSoarApi):
         return answer(json_payload) if callable(answer) else answer
 
 
-def _platform(monkeypatch, answers):
+def _platform(monkeypatch: pytest.MonkeyPatch, answers):
     api = _Api(answers)
     use_client(monkeypatch, api)
     return api
 
 
-def _soar_only(monkeypatch):
+def _soar_only(monkeypatch: pytest.MonkeyPatch) -> None:
     use_client(monkeypatch, object())
 
 
@@ -91,7 +91,9 @@ _TWO_PARAGRAPHS = "The sign-in is the user's own travel.\n\nConfirmed with the m
         ("Approved scan.", "Approved scan."),
     ],
 )
-def test_a_closing_comment_is_read_whole_and_without_what_secops_adds(monkeypatch, recorded, read):
+def test_a_closing_comment_is_read_whole_and_without_what_secops_adds(
+    monkeypatch: pytest.MonkeyPatch, recorded, read
+) -> None:
     closed = _record("CASE_CLOSED", "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", 1000, {"kind": 9, "comment": recorded})
     api = _platform(monkeypatch, {("GET", "/cases/1023/caseWallRecords"): _Response({"caseWallRecords": [closed]})})
     monkeypatch.setattr(secops_cases, "get_soar_client", lambda soar: api)
@@ -106,7 +108,9 @@ def test_a_closing_comment_is_read_whole_and_without_what_secops_adds(monkeypatc
     assert secops_cases.read_closing_comment(object(), 1023) == read
 
 
-def test_a_close_record_that_cannot_be_read_is_an_error_and_a_missing_one_is_no_comment(monkeypatch):
+def test_a_close_record_that_cannot_be_read_is_an_error_and_a_missing_one_is_no_comment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     api = _platform(monkeypatch, {("GET", "/cases/1023/caseWallRecords"): _Response({"error": {"code": 503}}, 503)})
     monkeypatch.setattr(secops_cases, "get_soar_client", lambda soar: api)
     with pytest.raises(Exception):
@@ -120,7 +124,7 @@ def test_a_close_record_that_cannot_be_read_is_an_error_and_a_missing_one_is_no_
 # ---------------------------------------------------------------------- who changed a priority
 
 
-def test_the_wall_names_secops_itself_any_automation_and_a_person(monkeypatch):
+def test_the_wall_names_secops_itself_any_automation_and_a_person(monkeypatch: pytest.MonkeyPatch) -> None:
     wall = [
         _record("CASE_STAGE_CHANGED", "System", 1000, {"stage": "Triage"}),
         _priority("Siemplify automation", 2000),
@@ -137,7 +141,9 @@ def test_the_wall_names_secops_itself_any_automation_and_a_person(monkeypatch):
     ]
 
 
-def test_the_priority_a_reopened_case_gets_is_not_a_decision_whoever_reopened_it(monkeypatch):
+def test_the_priority_a_reopened_case_gets_is_not_a_decision_whoever_reopened_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Seen on the real instance: CASE_REOPENED, then 0.4 s later PRIORITY_CHANGED in the reopener's name."""
     wall = [
         _record(
@@ -152,7 +158,7 @@ def test_the_priority_a_reopened_case_gets_is_not_a_decision_whoever_reopened_it
     assert (second["by"], second["reopened"]) == ("person", False)
 
 
-def test_a_record_time_may_be_iso_text_and_one_that_cannot_be_read_is_an_error(monkeypatch):
+def test_a_record_time_may_be_iso_text_and_one_that_cannot_be_read_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
     iso = _priority("0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", "2026-12-10T23:00:00.500Z")
     _platform(monkeypatch, {("GET", "/cases/1023/caseWallRecords"): _Response({"caseWallRecords": [iso]})})
     (change,) = secops_cases.priority_changes(object(), 1023)
@@ -163,7 +169,9 @@ def test_a_record_time_may_be_iso_text_and_one_that_cannot_be_read_is_an_error(m
         secops_cases.priority_changes(object(), 1023)
 
 
-def test_inside_the_platform_the_kinds_are_numbers_and_the_reopening_is_known_by_its_record_name(monkeypatch):
+def test_inside_the_platform_the_kinds_are_numbers_and_the_reopening_is_known_by_its_record_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     reopened = _record(7, "Siemplify automation", 1000, {"comment": "reopened"}, name="CaseReopenedActions9")
     change = _record(3, "System", 1300, {"kind": 11, "comment": "Case priority changed", "newValueJson": "80"})
     _platform(monkeypatch, {("GET", "/cases/1023/caseWallRecords"): _Response({"caseWallRecords": [reopened, change]})})
@@ -171,7 +179,9 @@ def test_inside_the_platform_the_kinds_are_numbers_and_the_reopening_is_known_by
     assert (found["by"], found["reopened"]) == ("system", True)
 
 
-def test_a_wall_that_cannot_be_read_is_an_error_and_a_soar_only_platform_says_nothing(monkeypatch):
+def test_a_wall_that_cannot_be_read_is_an_error_and_a_soar_only_platform_says_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     _platform(monkeypatch, {("GET", "/cases/1023/caseWallRecords"): _Response({"error": {"code": 503}}, 503)})
     with pytest.raises(Exception):
         secops_cases.priority_changes(object(), 1023)
@@ -182,7 +192,7 @@ def test_a_wall_that_cannot_be_read_is_an_error_and_a_soar_only_platform_says_no
 # ---------------------------------------------------------------------- settings
 
 
-def test_the_alerts_per_case_limit_is_read_from_the_alert_grouping_settings(monkeypatch):
+def test_the_alerts_per_case_limit_is_read_from_the_alert_grouping_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     path = "/moduleSettings/AlertGroupingSettings/properties/MaxAGroupingForAlerts"
     answer = {"name": f"{INSTANCE}{path}", "value": "90", "type": "INT", "displayName": "MaxAGroupingForAlerts"}
     _platform(monkeypatch, {("GET", path): _Response(answer)})
@@ -209,7 +219,7 @@ GROUPING_RULES = [
 ]
 
 
-def test_the_grouping_rule_for_product_vega_is_created_only_when_there_is_none(monkeypatch):
+def test_the_grouping_rule_for_product_vega_is_created_only_when_there_is_none(monkeypatch: pytest.MonkeyPatch) -> None:
     created = []
     api = _platform(
         monkeypatch,
@@ -245,14 +255,14 @@ def test_the_grouping_rule_for_product_vega_is_created_only_when_there_is_none(m
     ]
 
 
-def test_a_rule_an_administrator_set_to_group_vega_another_way_is_left_alone(monkeypatch):
+def test_a_rule_an_administrator_set_to_group_vega_another_way_is_left_alone(monkeypatch: pytest.MonkeyPatch) -> None:
     by_entities = {"category": "PRODUCT_NAME", "groupingType": "ENTITIES", "categoryDetails": [{"identifier": "Vega"}]}
     api = _platform(monkeypatch, {("GET", "/alertGroupingRules"): _Response({"alertGroupingRules": [by_entities]})})
     assert secops_cases.ensure_grouping_rule(object(), "Vega", create=True) == "other"
     assert all(method == "GET" for method, _path, _body in api.requests)
 
 
-def test_the_tag_rule_for_product_vega_is_created_only_when_there_is_none(monkeypatch):
+def test_the_tag_rule_for_product_vega_is_created_only_when_there_is_none(monkeypatch: pytest.MonkeyPatch) -> None:
     created = []
     answers = {
         ("GET", "/caseTagDefinitions"): _Response({
@@ -287,7 +297,7 @@ def test_the_tag_rule_for_product_vega_is_created_only_when_there_is_none(monkey
 
 
 class _Session:
-    def __init__(self, answers):
+    def __init__(self, answers) -> None:
         self.requests, self._answers = [], answers
 
     def request(self, method, url, params=None, json=None, timeout=None):
@@ -331,13 +341,14 @@ FIELDS = {
 }
 
 
-def _soar(monkeypatch, answers):
+def _soar(monkeypatch: pytest.MonkeyPatch, answers):
     monkeypatch.setattr(secops_cases, "get_sdk_api_uri", lambda soar: "https://chronicle.test/v1alpha")
     return SimpleNamespace(session=_Session(answers))
 
 
-def test_case_custom_fields_are_found_by_name_and_only_with_case_scope(monkeypatch):
+def test_case_custom_fields_are_found_by_name_and_only_with_case_scope(monkeypatch: pytest.MonkeyPatch) -> None:
     soar = _soar(monkeypatch, {("GET", "/customFields"): _Response(FIELDS)})
+    monkeypatch.setattr(secops_cases, "is_unified_platform", lambda: True)
     names = ["Vega Incident ID", "Vega Verdict", "Vega Severity"]
     assert secops_cases.custom_field_ids(soar, names) == {"Vega Incident ID": 2, "Vega Verdict": 1}
     soar = _soar(monkeypatch, {("GET", "/customFields"): _Response({})})
@@ -347,7 +358,7 @@ def test_case_custom_fields_are_found_by_name_and_only_with_case_scope(monkeypat
         secops_cases.custom_field_ids(soar, names)
 
 
-def test_a_custom_field_is_created_with_case_scope_and_its_options(monkeypatch):
+def test_a_custom_field_is_created_with_case_scope_and_its_options(monkeypatch: pytest.MonkeyPatch) -> None:
     sent = []
     _platform(
         monkeypatch, {("POST", "/customFields"): lambda body: sent.append(body) or _Response({"id": "7", **body})}
@@ -369,7 +380,7 @@ def test_a_custom_field_is_created_with_case_scope_and_its_options(monkeypatch):
         secops_cases.create_custom_field(object(), "Vega Verdict", "LIST", ("Malicious",), "The verdict.")
 
 
-def test_the_values_of_one_case_are_written_in_one_request(monkeypatch):
+def test_the_values_of_one_case_are_written_in_one_request(monkeypatch: pytest.MonkeyPatch) -> None:
     answer = {"customFieldValues": [{"customFieldId": "1", "scope": "CASE", "values": ["Malicious"]}]}
     soar = _soar(monkeypatch, {("POST", "/cases/1062/customFieldValues:batchUpdate"): _Response(answer)})
     secops_cases.set_case_custom_fields(soar, 1062, {1: "Malicious", 2: "INC-EF56G"})
@@ -419,19 +430,19 @@ def test_the_values_of_one_case_are_written_in_one_request(monkeypatch):
         ),
     ],
 )
-def test_the_title_starts_with_the_verdict_or_with_what_stands_in_its_place(incident, state, title):
+def test_the_title_starts_with_the_verdict_or_with_what_stands_in_its_place(incident, state, title) -> None:
     assert verdict_state(incident) == state
     assert incident_case_title({**incident, "vegaUniqueIncidentId": "INC-AB12C"}) == title
 
 
-def test_a_severity_or_verdict_vega_does_not_define_gives_a_medium_priority_and_never_an_error():
+def test_a_severity_or_verdict_vega_does_not_define_gives_a_medium_priority_and_never_an_error() -> None:
     assert case_priority({"verdict": "MALICIOUS", "severity": "URGENT"}) == 80
     assert case_priority({"verdict": "SOMETHING NEW", "severity": "HIGH"}) == 80
     assert case_priority({"verdict": "SOMETHING NEW", "severity": None}) == 60
     assert case_priority({}) == 60
 
 
-def test_closing_a_case_as_maintenance_says_nothing_about_the_verdict():
+def test_closing_a_case_as_maintenance_says_nothing_about_the_verdict() -> None:
     assert closure_verdict(reason="Maintenance", current="SUSPICIOUS") is None
     assert closure_verdict(reason="MAINTENANCE", comment="patch window", current="SUSPICIOUS") is None
     assert closure_verdict(reason="NotMalicious", current="SUSPICIOUS").value == "BENIGN"
@@ -458,7 +469,7 @@ def _alert(incident_id, signal_id):
 class _Action:
     """What the SDK gives an action: the case, and the current alert unless the action runs on the whole case."""
 
-    def __init__(self, alerts, current=None, state=None, raises=False):
+    def __init__(self, alerts, current=None, state=None, raises=False) -> None:
         self.case = SimpleNamespace(alerts=alerts)
         self._current, self._state, self._raises = current, state, raises
         self.LOGGER = SimpleNamespace(warn=lambda *args, **kwargs: None)
@@ -474,7 +485,7 @@ class _Action:
         return self._state
 
 
-def test_on_an_alert_an_action_means_that_alerts_incident_and_signal():
+def test_on_an_alert_an_action_means_that_alerts_incident_and_signal() -> None:
     alerts = [_alert("inc-a", "sig-1"), _alert("inc-b", "sig-2")]
     action = _Action(alerts, current=alerts[1], state=json.dumps({"incident": "inc-a"}))
     assert case_context.current_incident_id(action) == "inc-b"
@@ -482,14 +493,14 @@ def test_on_an_alert_an_action_means_that_alerts_incident_and_signal():
 
 
 @pytest.mark.parametrize("raises", [False, True], ids=["current alert is None", "the SDK raises"])
-def test_on_a_whole_case_an_action_means_the_incident_the_job_follows_and_no_single_signal(raises):
+def test_on_a_whole_case_an_action_means_the_incident_the_job_follows_and_no_single_signal(raises) -> None:
     alerts = [_alert("inc-b", "sig-1"), _alert("inc-b", "sig-2"), _alert("inc-a", "sig-3")]
     action = _Action(alerts, state=json.dumps({"incident": "inc-a"}), raises=raises)
     assert case_context.current_incident_id(action) == "inc-a"
     assert case_context.current_signal_ids(action) == []
 
 
-def test_on_a_case_the_job_has_not_synced_yet_it_is_the_incident_with_the_most_alerts():
+def test_on_a_case_the_job_has_not_synced_yet_it_is_the_incident_with_the_most_alerts() -> None:
     alerts = [_alert("inc-a", "sig-1"), _alert("inc-b", "sig-2"), _alert("inc-b", "sig-3")]
     assert case_context.current_incident_id(_Action(alerts, state=None)) == "inc-b"
     assert case_context.current_incident_id(_Action([], state="not json")) == ""

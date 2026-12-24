@@ -35,8 +35,10 @@ QUERY_PATH = "/api/v1/query"
 DEFAULT_HTTP_TIMEOUT = (10, 60)
 LOOKBACK_MIN = 1
 LOOKBACK_MAX = 60
+LOOKBACK_DEFAULT = 5
 BACKFILL_MIN = 0
 BACKFILL_MAX = 365
+BACKFILL_DEFAULT = 1
 GRAPHQL_PAGE_SIZE = 50
 ALERT_EVENTS_PAGE_SIZE = 100
 ALERT_EVENTS_MAX_FETCH = 2500
@@ -138,6 +140,7 @@ TIMELINE_MAX_FETCH = 2500
 TEST_RUN_MAX_FETCH = 5
 MAX_CONSECUTIVE_429 = 6
 RATE_LIMIT_FALLBACK_WAIT_SECONDS = 10
+RATE_LIMIT_MAX_WAIT_SECONDS = 60
 # Vega allows 100 requests a minute for the whole organization, shared by
 # every access key. The connector and the job each keep to this share, so
 # together they leave room for the customer's other Vega API clients.
@@ -280,8 +283,6 @@ TAGS_BIDIRECTIONAL_PARAM_ATTR = ("sync_tags_both_ways",)
 MERGE_VEGA_INCIDENTS_PARAM_ATTR = "merge_vega_incidents"
 CREATE_VEGA_SETTINGS_PARAM_ATTR = "create_vega_settings"
 # Job UI "Vega Close Reason Mapping" → camel_to_snake_case.
-VEGA_CLOSE_REASON_MAPPING_PARAM_ATTR = "vega_close_reason_mapping"
-DEFAULT_VEGA_CLOSE_REASON_MAPPING_JSON = '{"MALICIOUS":"Malicious","BENIGN":"NotMalicious","*":"Inconclusive"}'
 COMMENT_PREFIX_VEGA = "[Vega]"
 COMMENT_PREFIX_SECOPS = "[SecOps]"
 STATUS_CLOSE_ROOT_CAUSE = "Other"
@@ -310,10 +311,21 @@ MSG_SERVER_ERROR = "Vega is temporarily unavailable. Try again later."
 MSG_TIMEOUT = "Connection to Vega timed out. Check the API Root and network access, then try again."
 MSG_UNREACHABLE = MSG_INVALID_API_ROOT
 
+
 # getAlerts used by ingest. Arguments match what the connector sends. Extra
 # unused args (sortBy, originType, alertNames, ...) are omitted: unknown
 # arguments reject the whole query. AlertInfo fields including vegaAlertId
 # and labels are valid here (they are not valid on IncidentAlertSummary).
+def _variant(query: str, *changes: tuple[str, str]) -> str:
+    """The query with each text replaced. A text that is not in it exactly once stops the import, so that an edit
+    of the query cannot leave a variant unchanged without anyone noticing."""
+    for old, new in changes:
+        if query.count(old) != 1:
+            raise ValueError(f"a query variant expects this text exactly once: {old!r}")
+        query = query.replace(old, new)
+    return query
+
+
 GET_ALERTS_QUERY = """
 query GetAlerts(
   $alertIds: [ID!],
@@ -390,9 +402,11 @@ query GetAlerts(
 # The same query with Vega's origin filter. Vega answers an id lookup without the signals of detections in
 # test mode unless it is asked for any origin. A stack that does not know the argument rejects the whole
 # query, so it is only sent for ids the plain query did not return.
-GET_ALERTS_ANY_ORIGIN_QUERY = GET_ALERTS_QUERY.replace(
-    "  $offset: Int\n)", "  $offset: Int,\n  $originType: AlertOriginType\n)"
-).replace("    offset: $offset\n  )", "    offset: $offset,\n    originType: $originType\n  )")
+GET_ALERTS_ANY_ORIGIN_QUERY = _variant(
+    GET_ALERTS_QUERY,
+    ("  $offset: Int\n)", "  $offset: Int,\n  $originType: AlertOriginType\n)"),
+    ("    offset: $offset\n  )", "    offset: $offset,\n    originType: $originType\n  )"),
+)
 ALERT_ORIGIN_ANY = "ANY"
 
 # Incident list used by the Yes path. Nested `alerts` is IncidentAlertSummary
@@ -497,9 +511,7 @@ _FEED_UNUSED_SELECTIONS = (
     "        cells { cellName query queryId }\n      }\n",
     "      skills { id name version }\n",
 )
-GET_INCIDENT_FEED_QUERY = GET_INCIDENTS_QUERY
-for _selection in _FEED_UNUSED_SELECTIONS:
-    GET_INCIDENT_FEED_QUERY = GET_INCIDENT_FEED_QUERY.replace(_selection, "")
+GET_INCIDENT_FEED_QUERY = _variant(GET_INCIDENTS_QUERY, *((selection, "") for selection in _FEED_UNUSED_SELECTIONS))
 RELATED_INCIDENTS_FIELD = "relatedIncidents"
 # resolvedAt is older than relatedIncidents in Vega's API, so a stack that has the second has the first.
 RELATED_INCIDENTS_SELECTION = f"{RELATED_INCIDENTS_FIELD} {{ id vegaUniqueIncidentId name relation }} resolvedAt"

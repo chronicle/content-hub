@@ -78,7 +78,7 @@ class Ping(Action):
             )
         )
 
-    def _perform_action(self, _=None) -> None:
+    def _perform_action(self, _: object = None) -> None:
         try:
             self.api_client.test_connection()
         except Exception:

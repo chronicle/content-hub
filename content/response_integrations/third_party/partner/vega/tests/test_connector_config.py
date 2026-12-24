@@ -1,3 +1,5 @@
+from typing import Never
+
 import pytest
 
 from vega.core.constants import (
@@ -78,7 +80,7 @@ def test_validate_connector_fields_lists_every_invalid_field() -> None:
     assert "URGENT" in text
 
 
-def test_coerce_int_in_range_falls_back_for_empty_zero_and_oor() -> None:
+def test_coerce_int_in_range_falls_back_for_empty_and_out_of_range() -> None:
     value, note = coerce_int_in_range(
         "",
         PARAM_MAX_ALERTS_IN_CASE,
@@ -95,10 +97,9 @@ def test_coerce_int_in_range_falls_back_for_empty_zero_and_oor() -> None:
         0,
         200,
         MAX_EVENTS_PER_ALERT_DEFAULT,
-        treat_zero_as_invalid=True,
     )
-    assert value == MAX_EVENTS_PER_ALERT_DEFAULT
-    assert note and "using default" in note
+    assert value == 0
+    assert note is None
 
     value, note = coerce_int_in_range("999", PARAM_MAX_ALERTS_IN_CASE, 1, 90, MAX_ALERTS_IN_CASE_DEFAULT)
     assert value == MAX_ALERTS_IN_CASE_DEFAULT
@@ -130,7 +131,7 @@ def test_format_test_connection_summary_includes_config_notes() -> None:
 def test_test_connection_maps_graphql_400_to_invalid_access_key_id() -> None:
     manager = _manager()
 
-    def _get_alerts(_variables, max_records=None):
+    def _get_alerts(_variables, max_records=None) -> Never:
         raise VegaBadRequestException(MSG_BAD_REQUEST)
 
     manager.get_alerts = _get_alerts  # type: ignore[method-assign]

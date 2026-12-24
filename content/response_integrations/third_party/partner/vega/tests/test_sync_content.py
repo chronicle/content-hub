@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from vega.tests.sim.world import copies
+
+if TYPE_CHECKING:
+    from vega.tests.sim.world import World
 
 COMMENTS = "sync_comments_both_ways"
 
@@ -11,14 +16,14 @@ def _signal_alerts(case):
     return [alert for alert in case.alerts if ":signal:" in alert.ticket_id]
 
 
-def _one_case(world, **fields):
+def _one_case(world: World, **fields):
     incident = world.vega.add_incident("Account takeover", signals=2, **fields)
     world.settle()
     return incident, world.secops.case_of(incident.id)
 
 
 class TestComments:
-    def test_comments_are_copied_once_in_each_direction_and_never_back(self, world):
+    def test_comments_are_copied_once_in_each_direction_and_never_back(self, world: World) -> None:
         incident, case = _one_case(world)
         world.vega.add_comment(incident, "Confirmed with the user", author="Dana Levi")
         world.secops.analyst_comment(case, "Blocked the IP", author="Omar Haddad")
@@ -27,7 +32,7 @@ class TestComments:
         assert len(copies([row["text"] for row in incident.comments], "SecOps", "Omar Haddad", "Blocked the IP")) == 1
         assert len(case.comments) == 2 and len(incident.comments) == 2
 
-    def test_a_comment_alone_reaches_secops_although_vega_does_not_report_it_as_a_change(self, world):
+    def test_a_comment_alone_reaches_secops_although_vega_does_not_report_it_as_a_change(self, world: World) -> None:
         incident, case = _one_case(world)
         updated = incident.updated_ms
         world.vega.add_comment(incident, "Only a comment")
@@ -35,7 +40,7 @@ class TestComments:
         assert incident.updated_ms == updated
         assert copies(world.secops.comment_texts(case), "Vega", "Dana Levi", "Only a comment")
 
-    def test_two_comments_with_the_same_words_both_arrive_once(self, world):
+    def test_two_comments_with_the_same_words_both_arrive_once(self, world: World) -> None:
         incident, case = _one_case(world)
         world.vega.add_comment(incident, "ack")
         world.cycle(3)
@@ -46,7 +51,7 @@ class TestComments:
         assert len(copies(texts, "Vega", "Omar Haddad", "ack")) == 1
         assert len(case.comments) == 2 and len(incident.comments) == 2
 
-    def test_a_copy_an_analyst_deleted_is_not_posted_again(self, world):
+    def test_a_copy_an_analyst_deleted_is_not_posted_again(self, world: World) -> None:
         incident, case = _one_case(world)
         world.vega.add_comment(incident, "Seen once")
         world.cycle(3)
@@ -55,14 +60,14 @@ class TestComments:
         world.cycle(6)
         assert not case.comments
 
-    def test_a_comment_that_secops_marks_deleted_is_not_copied_to_vega(self, world):
+    def test_a_comment_that_secops_marks_deleted_is_not_copied_to_vega(self, world: World) -> None:
         incident, case = _one_case(world)
         world.secops.analyst_comment(case, "Typo, removed")
         case.comments[-1]["is_deleted"] = True
         world.cycle(4)
         assert not incident.comments
 
-    def test_one_way_mode_copies_vega_comments_only(self, world):
+    def test_one_way_mode_copies_vega_comments_only(self, world: World) -> None:
         world.job_params[COMMENTS] = False
         incident, case = _one_case(world)
         world.vega.add_comment(incident, "From Vega")
@@ -71,7 +76,7 @@ class TestComments:
         assert copies(world.secops.comment_texts(case), "Vega", "Dana Levi", "From Vega")
         assert [row["text"] for row in incident.comments] == ["From Vega"]
 
-    def test_existing_vega_comments_are_on_a_new_case(self, world):
+    def test_existing_vega_comments_are_on_a_new_case(self, world: World) -> None:
         incident = world.vega.add_incident("Account takeover", signals=1)
         world.vega.add_comment(incident, "Earlier note")
         world.settle()
@@ -80,22 +85,22 @@ class TestComments:
 
 
 class TestTags:
-    def test_labels_and_the_verdict_become_tags(self, world):
+    def test_labels_and_the_verdict_become_tags(self, world: World) -> None:
         incident, case = _one_case(world, labels=["vip", "finance"])
         assert case.tags == ["Vega", "vip", "finance", "Vega Verdict: Malicious"]
 
-    def test_the_verdict_tag_follows_the_verdict_and_there_is_only_one(self, world):
+    def test_the_verdict_tag_follows_the_verdict_and_there_is_only_one(self, world: World) -> None:
         incident, case = _one_case(world, ai_verdict="SUSPICIOUS")
         world.vega.edit(incident, analyst_verdict="BENIGN")
         world.settle()
         assert [tag for tag in case.tags if tag.startswith("Vega Verdict")] == ["Vega Verdict: Benign"]
 
-    def test_no_verdict_tag_while_vega_has_no_verdict(self, world):
+    def test_no_verdict_tag_while_vega_has_no_verdict(self, world: World) -> None:
         world.connector_params["incident_investigation_statuses"] = ""
         incident, case = _one_case(world, ai_verdict="NA", investigation_status="INVESTIGATING")
         assert not [tag for tag in case.tags if tag.startswith("Vega Verdict")]
 
-    def test_a_label_removed_in_vega_is_removed_and_analyst_tags_stay(self, world):
+    def test_a_label_removed_in_vega_is_removed_and_analyst_tags_stay(self, world: World) -> None:
         incident, case = _one_case(world, labels=["vip", "finance"])
         world.secops.analyst_add_tag(case, "my-own-tag")
         world.vega.edit(incident, labels=["finance"])
@@ -103,7 +108,7 @@ class TestTags:
         assert "vip" not in case.tags
         assert "my-own-tag" in case.tags and "finance" in case.tags and "Vega" in case.tags
 
-    def test_a_tag_whose_removal_failed_is_still_removed_later(self, world):
+    def test_a_tag_whose_removal_failed_is_still_removed_later(self, world: World) -> None:
         incident, case = _one_case(world, labels=["vip", "finance"])
         world.secops.failing.add("remove_tag")
         world.vega.edit(incident, labels=["finance"])
@@ -114,7 +119,7 @@ class TestTags:
         assert "vip" not in case.tags and "finance" in case.tags
         assert not world.job_failures
 
-    def test_a_tag_whose_removal_failed_is_removed_with_the_next_change_at_the_latest(self, world):
+    def test_a_tag_whose_removal_failed_is_removed_with_the_next_change_at_the_latest(self, world: World) -> None:
         incident, case = _one_case(world, labels=["vip", "finance"])
         world.secops.failing.add("remove_tag")
         world.vega.edit(incident, labels=["finance"])
@@ -125,7 +130,7 @@ class TestTags:
         world.settle()
         assert "vip" not in case.tags
 
-    def test_a_label_an_analyst_also_added_by_hand_stays_while_tags_travel_one_way(self, world):
+    def test_a_label_an_analyst_also_added_by_hand_stays_while_tags_travel_one_way(self, world: World) -> None:
         world.job_params["sync_tags_both_ways"] = False
         incident, case = _one_case(world, labels=["finance"])
         world.secops.analyst_add_tag(case, "vip")
@@ -136,7 +141,7 @@ class TestTags:
         # The tag was on the case before Vega had the label: it is the analyst's.
         assert "vip" in case.tags
 
-    def test_more_tags_than_vega_takes_in_one_request_all_become_labels(self, world):
+    def test_more_tags_than_vega_takes_in_one_request_all_become_labels(self, world: World) -> None:
         incident, case = _one_case(world)
         tags = [f"tag-{number}" for number in range(130)]
         for tag in tags:
@@ -145,7 +150,7 @@ class TestTags:
         assert set(tags) <= set(incident.labels)
         assert not world.job_failures
 
-    def test_a_tag_added_in_secops_becomes_a_label_and_its_removal_removes_it(self, world):
+    def test_a_tag_added_in_secops_becomes_a_label_and_its_removal_removes_it(self, world: World) -> None:
         incident, case = _one_case(world, labels=["finance"])
         world.secops.analyst_add_tag(case, "SecOps test")
         world.settle()
@@ -158,7 +163,7 @@ class TestTags:
         assert sorted(case.tags) == ["SecOps test", "Vega", "Vega Verdict: Malicious"]
         assert incident.labels == ["SecOps test"]
 
-    def test_a_label_removed_in_vega_removes_the_tag_an_analyst_added(self, world):
+    def test_a_label_removed_in_vega_removes_the_tag_an_analyst_added(self, world: World) -> None:
         incident, case = _one_case(world)
         world.secops.analyst_add_tag(case, "vip")
         world.settle()
@@ -167,7 +172,7 @@ class TestTags:
         world.settle()
         assert "vip" not in case.tags
 
-    def test_tags_from_before_the_job_and_the_integrations_own_tags_stay_out_of_vega(self, world):
+    def test_tags_from_before_the_job_and_the_integrations_own_tags_stay_out_of_vega(self, world: World) -> None:
         incident = world.vega.add_incident("Account takeover", signals=2)
         world.run_connector()
         case = world.secops.case_of(incident.id)
@@ -176,7 +181,7 @@ class TestTags:
         assert incident.labels == []
         assert "from-a-tag-rule" in case.tags and "Vega Verdict: Malicious" in case.tags
 
-    def test_a_key_that_may_not_change_labels_leaves_the_tag_in_secops_and_says_so_once(self, world):
+    def test_a_key_that_may_not_change_labels_leaves_the_tag_in_secops_and_says_so_once(self, world: World) -> None:
         world.vega.labels_permitted = False
         incident, case = _one_case(world)
         world.secops.analyst_add_tag(case, "vip")
@@ -186,7 +191,7 @@ class TestTags:
         assert len([line for line in world.logger.messages("warn") if "LabelsWrite" in line]) == 1
         assert not world.job_failures
 
-    def test_a_tag_vega_refused_becomes_a_label_once_the_key_may_change_labels(self, world):
+    def test_a_tag_vega_refused_becomes_a_label_once_the_key_may_change_labels(self, world: World) -> None:
         world.vega.labels_permitted = False
         incident, case = _one_case(world)
         world.secops.analyst_add_tag(case, "vip")
@@ -197,7 +202,7 @@ class TestTags:
         assert incident.labels == ["vip"] and "vip" in case.tags
         assert not world.job_failures
 
-    def test_a_tag_removal_vega_refused_removes_the_label_once_the_key_may_change_labels(self, world):
+    def test_a_tag_removal_vega_refused_removes_the_label_once_the_key_may_change_labels(self, world: World) -> None:
         incident, case = _one_case(world)
         world.secops.analyst_add_tag(case, "vip")
         world.settle()
@@ -211,7 +216,7 @@ class TestTags:
         world.cycle(62, connector=False)
         assert incident.labels == [] and "vip" not in case.tags
 
-    def test_a_key_that_may_not_change_labels_is_asked_again_once_an_hour_not_every_run(self, world):
+    def test_a_key_that_may_not_change_labels_is_asked_again_once_an_hour_not_every_run(self, world: World) -> None:
         world.vega.labels_permitted = False
         incident, case = _one_case(world)
         world.secops.analyst_add_tag(case, "vip")
@@ -221,7 +226,7 @@ class TestTags:
         assert len(asked) == len(warned) == 3
         assert incident.labels == [] and not world.job_failures
 
-    def test_a_label_vega_failed_to_write_is_written_on_a_later_run(self, world):
+    def test_a_label_vega_failed_to_write_is_written_on_a_later_run(self, world: World) -> None:
         incident, case = _one_case(world)
         world.vega.failing_operations["modifyObjectLabels"] = "Internal server error"
         world.secops.analyst_add_tag(case, "vip")
@@ -231,14 +236,14 @@ class TestTags:
         world.cycle(10, connector=False)
         assert incident.labels == ["vip"]
 
-    def test_a_signals_labels_stay_on_its_alert_and_are_not_case_tags(self, world):
+    def test_a_signals_labels_stay_on_its_alert_and_are_not_case_tags(self, world: World) -> None:
         incident = world.vega.add_incident("Account takeover", signals=1, signal_fields={"labels": ["okta"]})
         world.settle()
         case = world.secops.case_of(incident.id)
         assert sorted(case.tags) == ["Vega", "Vega Verdict: Malicious"]
         assert any("okta" in str(event.get("labels", "")) for event in case.alerts[0].events)
 
-    def test_the_vega_tag_is_put_back_when_the_tag_rule_is_missing(self, world):
+    def test_the_vega_tag_is_put_back_when_the_tag_rule_is_missing(self, world: World) -> None:
         incident, case = _one_case(world)
         case.tags.remove("Vega")
         world.vega.edit(incident, labels=["vip"])
@@ -247,7 +252,7 @@ class TestTags:
 
 
 class TestTitleAndDescription:
-    def test_the_description_is_the_conclusion_only(self, world):
+    def test_the_description_is_the_conclusion_only(self, world: World) -> None:
         actions = [
             {"name": "Revoke sessions", "description": "End every active session.", "actionKey": "k"},
             {"name": "Reset password", "description": "", "actionKey": "k"},
@@ -256,14 +261,14 @@ class TestTitleAndDescription:
         assert case.description == incident.summary
         assert "https://" not in case.description and "Revoke sessions" not in case.description
 
-    def test_a_long_summary_is_cut_at_the_end_of_a_sentence(self, world):
+    def test_a_long_summary_is_cut_at_the_end_of_a_sentence(self, world: World) -> None:
         sentences = [f"Sentence {number} describes one more step of the attack in some detail." for number in range(30)]
         incident, case = _one_case(world, summary=" ".join(sentences))
         summary = case.description.splitlines()[0]
         assert summary.endswith("in some detail.") and summary.startswith("Sentence 0 ")
         assert 900 < len(summary) <= 1000
 
-    def test_an_investigation_that_failed_says_so(self, world):
+    def test_an_investigation_that_failed_says_so(self, world: World) -> None:
         world.connector_params["incident_investigation_statuses"] = ""
         incident, case = _one_case(
             world, investigation_status="FAILED", summary="", findings=[], actions=[], ai_verdict="NA"
@@ -271,7 +276,7 @@ class TestTitleAndDescription:
         assert case.description.startswith("Vega could not complete its investigation of this incident.")
         assert not case.insights
 
-    def test_a_case_that_holds_only_part_of_the_signals_says_so(self, world):
+    def test_a_case_that_holds_only_part_of_the_signals_says_so(self, world: World) -> None:
         world.connector_params["max_alerts_in_case"] = "3"
         incident = world.vega.add_incident("Noisy", signals=8)
         world.settle()
@@ -279,18 +284,18 @@ class TestTitleAndDescription:
         assert len(case.alerts) == 3
         assert "This case shows 3 of the incident's 8 signals; the others are in Vega." in case.description.splitlines()
 
-    def test_a_new_conclusion_replaces_the_description(self, world):
+    def test_a_new_conclusion_replaces_the_description(self, world: World) -> None:
         incident, case = _one_case(world)
         world.vega.complete_investigation(incident, summary="The sign-ins came from an approved VPN.")
         world.settle()
         assert case.description.splitlines()[0] == "The sign-ins came from an approved VPN."
 
-    def test_a_description_longer_than_secops_allows_is_cut(self, world):
+    def test_a_description_longer_than_secops_allows_is_cut(self, world: World) -> None:
         incident, case = _one_case(world, summary="word " * 600)
         assert 900 < len(case.description) <= 1000
         assert not world.logger.messages("warn")
 
-    def test_a_description_an_analyst_wrote_stays_for_good(self, world):
+    def test_a_description_an_analyst_wrote_stays_for_good(self, world: World) -> None:
         incident, case = _one_case(world)
         world.secops.analyst_edit(case, description="My own notes")
         world.vega.edit(incident, severity="LOW")
@@ -304,12 +309,12 @@ class TestTitleAndDescription:
         # The new conclusion still reaches the analyst, as an insight.
         assert len(case.insights) == 2 and "The forwarding rule is gone." in case.insights[-1]["content"]
 
-    def test_the_title_shows_the_verdict_first_and_no_incident_id(self, world):
+    def test_the_title_shows_the_verdict_first_and_no_incident_id(self, world: World) -> None:
         incident, case = _one_case(world, ai_verdict="SUSPICIOUS")
         assert case.name == "[Suspicious] Account takeover"
         assert incident.display_id not in case.name
 
-    def test_the_title_follows_the_verdict(self, world):
+    def test_the_title_follows_the_verdict(self, world: World) -> None:
         incident, case = _one_case(world, ai_verdict="SUSPICIOUS")
         world.vega.edit(incident, ai_verdict="MALICIOUS")
         world.settle()
@@ -318,18 +323,20 @@ class TestTitleAndDescription:
         world.settle()
         assert case.name == "[Benign] Account takeover"
 
-    def test_the_title_follows_a_rename_in_vega(self, world):
+    def test_the_title_follows_a_rename_in_vega(self, world: World) -> None:
         incident, case = _one_case(world)
         world.vega.edit(incident, name="Okta account takeover of j.smith")
         world.settle()
         assert case.name == "[Malicious] Okta account takeover of j.smith"
 
-    def test_the_title_is_set_when_secops_names_cases_after_something_else(self, world):
+    def test_the_title_is_set_when_secops_names_cases_after_something_else(self, world: World) -> None:
         world.secops.case_name_from = "name"
         incident, case = _one_case(world)
         assert case.name == "[Malicious] Account takeover"
 
-    def test_an_earlier_title_of_the_integration_that_secops_puts_back_is_replaced_and_not_kept(self, world):
+    def test_an_earlier_title_of_the_integration_that_secops_puts_back_is_replaced_and_not_kept(
+        self, world: World
+    ) -> None:
         """Each alert carries the title of its time as rule generator; SecOps may name a case after one again."""
         incident, case = _one_case(world, ai_verdict="SUSPICIOUS")
         world.vega.edit(incident, ai_verdict="MALICIOUS")
@@ -340,13 +347,13 @@ class TestTitleAndDescription:
         world.settle()
         assert case.name == "[Benign] Account takeover"
 
-    def test_a_very_long_incident_name_is_cut_to_what_a_case_title_holds(self, world):
+    def test_a_very_long_incident_name_is_cut_to_what_a_case_title_holds(self, world: World) -> None:
         incident = world.vega.add_incident("Account takeover " * 30, signals=1)
         world.settle()
         case = world.secops.case_of(incident.id)
         assert case.name.startswith("[Malicious] Account takeover") and len(case.name) <= 200
 
-    def test_a_name_an_analyst_wrote_stays_and_keeps_the_verdict_in_front(self, world):
+    def test_a_name_an_analyst_wrote_stays_and_keeps_the_verdict_in_front(self, world: World) -> None:
         incident, case = _one_case(world, ai_verdict="SUSPICIOUS")
         world.secops.analyst_edit(case, name="P1 - CFO account")
         world.vega.edit(incident, severity="LOW")
@@ -360,7 +367,7 @@ class TestTitleAndDescription:
         world.cycle(6)
         assert world.secops.calls.count("set_title") == writes
 
-    def test_an_analyst_who_edits_the_name_behind_the_verdict_keeps_that_name(self, world):
+    def test_an_analyst_who_edits_the_name_behind_the_verdict_keeps_that_name(self, world: World) -> None:
         incident, case = _one_case(world, ai_verdict="SUSPICIOUS")
         world.secops.analyst_edit(case, name="[Suspicious] Account takeover (CFO, IR-4411)")
         world.vega.edit(incident, ai_verdict="MALICIOUS")
@@ -373,7 +380,7 @@ class TestTitleAndDescription:
 
 
 class TestInsight:
-    def test_one_insight_when_the_investigation_is_complete(self, world):
+    def test_one_insight_when_the_investigation_is_complete(self, world: World) -> None:
         incident, case = _one_case(world, analyst_reasoning="Mailbox rule forwards to an outside address.")
         assert [insight["title"] for insight in case.insights] == [f"{incident.display_id}: Malicious"]
         content = case.insights[0]["content"]
@@ -383,7 +390,7 @@ class TestInsight:
         assert incident.findings[0] in content
         assert case.insights[0]["severity"] == 2
 
-    def test_the_insight_leaves_out_what_the_case_shows_elsewhere(self, world):
+    def test_the_insight_leaves_out_what_the_case_shows_elsewhere(self, world: World) -> None:
         incident, case = _one_case(
             world,
             assets=[{"type": "USER", "value": "j.morgan@example.com"}, {"type": "HOSTNAME", "value": "FIN-LT-0482"}],
@@ -394,7 +401,7 @@ class TestInsight:
         assert "FIN-LT-0482" not in content and "198.51.100.47" not in content, "assets and indicators are entities"
         assert "Malicious" not in content, "the verdict is in the title, a tag and a field"
 
-    def test_a_new_investigation_with_new_findings_posts_one_updated_insight(self, world):
+    def test_a_new_investigation_with_new_findings_posts_one_updated_insight(self, world: World) -> None:
         incident, case = _one_case(world, findings=[f"Finding {number}" for number in range(8)])
         world.vega.complete_investigation(incident, findings=[f"Finding {number}" for number in range(9)])
         world.cycle(6)
@@ -408,7 +415,7 @@ class TestInsight:
         world.cycle(6)
         assert len(case.insights) == 2
 
-    def test_routine_updates_post_no_new_insight(self, world):
+    def test_routine_updates_post_no_new_insight(self, world: World) -> None:
         incident, case = _one_case(world)
         world.vega.edit(incident, severity="LOW", labels=["vip"], assignees=["dana@example.com"])
         world.vega.add_comment(incident, "note")
@@ -419,7 +426,7 @@ class TestInsight:
         world.cycle(6)
         assert len(case.insights) == 1
 
-    def test_a_new_conclusion_posts_one_updated_insight(self, world):
+    def test_a_new_conclusion_posts_one_updated_insight(self, world: World) -> None:
         incident, case = _one_case(world)
         world.vega.complete_investigation(
             incident, ai_verdict="BENIGN", summary="Approved VPN.", findings=["VPN egress matches"]
@@ -432,7 +439,7 @@ class TestInsight:
         assert "VPN egress matches" in case.insights[1]["content"]
         assert case.insights[1]["severity"] == 0
 
-    def test_a_reworded_summary_or_new_actions_alone_post_no_new_insight(self, world):
+    def test_a_reworded_summary_or_new_actions_alone_post_no_new_insight(self, world: World) -> None:
         actions = [{"name": "Revoke sessions", "description": "End every active session.", "actionKey": "k"}]
         incident, case = _one_case(world, actions=actions)
         world.vega.complete_investigation(
@@ -444,14 +451,14 @@ class TestInsight:
         assert len(case.insights) == 1
         assert case.description == "Reworded after a new signal."
 
-    def test_reasoning_an_analyst_writes_in_vega_posts_an_updated_insight(self, world):
+    def test_reasoning_an_analyst_writes_in_vega_posts_an_updated_insight(self, world: World) -> None:
         incident, case = _one_case(world)
         world.vega.edit(incident, analyst_verdict="MALICIOUS", analyst_reasoning="Confirmed with the user by phone.")
         world.cycle(6)
         assert case.insights[-1]["title"] == f"{incident.display_id}: Malicious (updated)"
         assert "<p>Confirmed with the user by phone.</p>" in case.insights[-1]["content"]
 
-    def test_the_insight_holds_the_findings_the_response_and_the_attack_timeline(self, world):
+    def test_the_insight_holds_the_findings_the_response_and_the_attack_timeline(self, world: World) -> None:
         actions = [
             {"name": "Isolate the host", "description": "Contain FIN-LT-0482.", "actionKey": "isolate_endpoint"},
             {"name": "Rotate the credentials", "description": "Rotate what was read.", "actionKey": None},
@@ -476,7 +483,7 @@ class TestInsight:
         assert "<b>Dec 15 16:11 UTC</b> Administrator logged on over SSH." in content
         assert content.index("Recommended response") < content.index("Attack timeline")
 
-    def test_a_change_of_letter_case_or_spacing_posts_no_new_insight(self, world):
+    def test_a_change_of_letter_case_or_spacing_posts_no_new_insight(self, world: World) -> None:
         incident, case = _one_case(world)
         world.vega.complete_investigation(
             incident,
@@ -486,7 +493,7 @@ class TestInsight:
         world.cycle(6)
         assert len(case.insights) == 1
 
-    def test_closing_and_reopening_the_case_does_not_repeat_its_own_closure_as_an_insight(self, world):
+    def test_closing_and_reopening_the_case_does_not_repeat_its_own_closure_as_an_insight(self, world: World) -> None:
         incident, case = _one_case(world)
         world.secops.analyst_close(case, "Malicious", comment="Blocked and reset.")
         world.settle()
@@ -496,7 +503,7 @@ class TestInsight:
         assert incident.user_status == "OPEN"
         assert len(case.insights) == 1
 
-    def test_no_insight_before_the_investigation_ends(self, world):
+    def test_no_insight_before_the_investigation_ends(self, world: World) -> None:
         world.connector_params["incident_investigation_statuses"] = ""
         incident, case = _one_case(
             world, investigation_status="INVESTIGATING", summary="", findings=[], ai_verdict="NA"
@@ -509,7 +516,7 @@ class TestInsight:
         assert case.description.splitlines()[0] == "Confirmed."
         assert case.name == "[Malicious] Account takeover"
 
-    def test_a_long_investigation_still_fits_the_insights_widget(self, world):
+    def test_a_long_investigation_still_fits_the_insights_widget(self, world: World) -> None:
         incident, case = _one_case(
             world,
             summary="sentence " * 400,
@@ -523,7 +530,7 @@ class TestInsight:
         assert len(content) <= 20000
         assert all(f"finding {index} " in content for index in range(12))
 
-    def test_text_from_vega_cannot_inject_markup(self, world):
+    def test_text_from_vega_cannot_inject_markup(self, world: World) -> None:
         incident, case = _one_case(world, summary="<script>alert(1)</script>", findings=["<img src=x>"])
         content = case.insights[0]["content"]
         assert "<script>" not in content and "<img" not in content
@@ -532,7 +539,7 @@ class TestInsight:
 class TestClosingOneAlert:
     """SecOps moves an alert that is closed on its own into a new, closed case. Nothing changes in Vega."""
 
-    def test_closing_one_alert_does_not_resolve_the_incident_or_close_its_case(self, world):
+    def test_closing_one_alert_does_not_resolve_the_incident_or_close_its_case(self, world: World) -> None:
         incident = world.vega.add_incident("Account takeover", signals=3)
         world.settle()
         case = world.secops.case_of(incident.id)
@@ -545,7 +552,9 @@ class TestClosingOneAlert:
         assert any("closed on their own" in line for line in world.logger.messages("info"))
         assert not world.job_failures
 
-    def test_an_alert_closed_before_the_job_first_saw_its_case_does_not_resolve_the_incident(self, world):
+    def test_an_alert_closed_before_the_job_first_saw_its_case_does_not_resolve_the_incident(
+        self, world: World
+    ) -> None:
         incident = world.vega.add_incident("Account takeover", signals=3)
         world.run_connector()
         case = world.secops.case_of(incident.id)
@@ -553,7 +562,7 @@ class TestClosingOneAlert:
         world.cycle(10)
         assert incident.user_status == "OPEN" and case.is_open
 
-    def test_the_case_keeps_syncing_and_closes_the_incident_when_it_is_closed_itself(self, world):
+    def test_the_case_keeps_syncing_and_closes_the_incident_when_it_is_closed_itself(self, world: World) -> None:
         incident = world.vega.add_incident("Account takeover", signals=3)
         world.settle()
         case = world.secops.case_of(incident.id)
@@ -563,7 +572,7 @@ class TestClosingOneAlert:
         world.settle()
         assert incident.user_status == "RESOLVED"
 
-    def test_a_whole_case_closed_before_its_first_sync_still_resolves_the_incident(self, world):
+    def test_a_whole_case_closed_before_its_first_sync_still_resolves_the_incident(self, world: World) -> None:
         incident = world.vega.add_incident("Account takeover", signals=2)
         world.run_connector()
         case = world.secops.case_of(incident.id)
@@ -583,7 +592,7 @@ class TestInvestigationEntities:
         {"type": "REGISTRY_KEY", "value": "HKLM\\Software\\Run"},
     ]
 
-    def test_assets_and_indicators_are_added_once_to_one_alert_of_the_incident(self, world):
+    def test_assets_and_indicators_are_added_once_to_one_alert_of_the_incident(self, world: World) -> None:
         incident, case = _one_case(world, assets=self.ASSETS, observables=self.INDICATORS)
         assert world.secops.added_entities(case) == sorted([
             ("203.0.113.41", "ADDRESS"),
@@ -599,14 +608,14 @@ class TestInvestigationEntities:
         world.cycle(8)
         assert world.secops.calls.count("add_entity") == adds == 5
 
-    def test_what_a_later_investigation_adds_is_added_and_nothing_twice(self, world):
+    def test_what_a_later_investigation_adds_is_added_and_nothing_twice(self, world: World) -> None:
         incident, case = _one_case(world, assets=self.ASSETS)
         world.vega.complete_investigation(incident, observables=[{"type": "IP", "value": "203.0.113.9"}])
         world.settle()
         assert ("203.0.113.9", "ADDRESS") in world.secops.added_entities(case)
         assert len(world.secops.added_entities(case)) == 3
 
-    def test_nothing_is_added_before_the_investigation_ends(self, world):
+    def test_nothing_is_added_before_the_investigation_ends(self, world: World) -> None:
         incident = world.vega.add_incident(
             "Slow", signals=1, investigation_status="INVESTIGATING", ai_verdict="NA", assets=self.ASSETS
         )
@@ -617,7 +626,7 @@ class TestInvestigationEntities:
         world.settle()
         assert len(world.secops.added_entities(case)) == 2
 
-    def test_an_entity_that_could_not_be_added_is_tried_again(self, world):
+    def test_an_entity_that_could_not_be_added_is_tried_again(self, world: World) -> None:
         world.secops.failing.add("add_entity")
         incident, case = _one_case(world, assets=self.ASSETS)
         assert not world.secops.added_entities(case) and len(case.insights) == 1
@@ -630,7 +639,7 @@ class TestLateSignalsBeyondTheLimit:
     """SecOps groups a limited number of alerts into one case. An important signal that arrives after that is named."""
 
     @staticmethod
-    def _full_case(world, limit=5):
+    def _full_case(world: World, limit=5):
         world.secops.max_alerts_per_case = limit
         incident = world.vega.add_incident("Noisy", signals=limit + 3)
         world.settle()
@@ -638,7 +647,7 @@ class TestLateSignalsBeyondTheLimit:
         assert len(case.alerts) == limit
         return incident, case
 
-    def test_a_high_severity_signal_that_joins_a_full_case_is_named_in_one_comment(self, world):
+    def test_a_high_severity_signal_that_joins_a_full_case_is_named_in_one_comment(self, world: World) -> None:
         incident, case = self._full_case(world)
         late = world.vega.attach_signal(incident, severity="CRITICAL")
         world.vega.attach_signal(incident, severity="LOW")
@@ -659,19 +668,21 @@ class TestLateSignalsBeyondTheLimit:
         assert len([text for text in world.secops.comment_texts(case) if "not in this case" in text]) == 1
         assert not [row for row in incident.comments if "not in this case" in row["text"]]
 
-    def test_a_low_severity_signal_changes_the_count_in_the_description_and_writes_no_comment(self, world):
+    def test_a_low_severity_signal_changes_the_count_in_the_description_and_writes_no_comment(
+        self, world: World
+    ) -> None:
         incident, case = self._full_case(world)
         world.vega.attach_signal(incident, severity="LOW")
         world.cycle(15)
         assert not [text for text in world.secops.comment_texts(case) if "not in this case" in text]
         assert "This case shows 5 of the incident's 9 signals" in case.description
 
-    def test_signals_left_out_when_the_case_opened_are_counted_and_not_named(self, world):
+    def test_signals_left_out_when_the_case_opened_are_counted_and_not_named(self, world: World) -> None:
         incident, case = self._full_case(world)
         world.cycle(15)
         assert not [text for text in world.secops.comment_texts(case) if "not in this case" in text]
 
-    def test_a_signal_the_connector_has_not_sent_yet_is_not_called_left_out(self, world):
+    def test_a_signal_the_connector_has_not_sent_yet_is_not_called_left_out(self, world: World) -> None:
         world.secops.max_alerts_per_case = 30
         incident = world.vega.add_incident("Account takeover", signals=3)
         world.settle()

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -62,6 +62,7 @@ from .constants import (
     UPDATE_INCIDENTS_MUTATION,
 )
 from .exceptions import (
+    NOT_ABOUT_THE_REQUEST,
     VegaBadRequestException,
     VegaConnectionException,
     VegaDeadlineException,
@@ -89,15 +90,6 @@ from .vega_events import read_alerts_events
 
 logger = logging.getLogger(__name__)
 
-# Errors that say nothing about the ids asked for: credentials, the request budget, Vega being down, the run's time.
-_NOT_ABOUT_THE_REQUEST = (
-    VegaUnauthorizedException,
-    VegaForbiddenException,
-    VegaRateLimitException,
-    VegaUnavailableException,
-    VegaDeadlineException,
-)
-
 
 def _requests() -> Any:
     import requests
@@ -114,11 +106,17 @@ class VegaClientConfig:
     """Connection settings for VegaManager."""
 
     api_root: str
-    access_key_id: str
-    access_key: str
+    access_key_id: str = field(repr=False)
+    access_key: str = field(repr=False)
     verify_ssl: bool = True
     timeout: float | tuple[float, float] = DEFAULT_HTTP_TIMEOUT
     requests_per_minute: int = 0
+
+
+def _same_when_repeated(payload: SingleJson) -> bool:
+    """True for an update that leaves the same record when Vega gets it twice: a comment is added each time, and
+    Vega may learn from a verdict each time."""
+    return not {"comment", "verdict"} & payload.keys()
 
 
 class VegaManager:
@@ -234,6 +232,9 @@ class VegaManager:
             raise VegaValidationException(MSG_INVALID_API_ROOT) from exc
         except requests.ConnectionError as exc:
             raise VegaConnectionException(MSG_INVALID_API_ROOT) from exc
+        except requests.RequestException:
+            # Not chained: a refused header is quoted in the error, and the access key is sent in one.
+            raise VegaConnectionException(MSG_INVALID_API_ROOT) from None
 
     def _wait_rate_limit(self, source: str, wait_seconds: int | None = None) -> int:
         remaining = None if self.deadline is None else self.deadline - self._clock()
@@ -247,6 +248,7 @@ class VegaManager:
         path: str,
         allow_relogin: bool = True,
         apply_success: bool = True,
+        retry_server_errors: bool = True,
         **kwargs: Any,
     ) -> Any:
         server_attempts = 0
@@ -260,7 +262,7 @@ class VegaManager:
                 if path == LOGIN_PATH:
                     self._raise_http(response, path)
                 server_attempts += 1
-                if server_attempts <= SERVER_ERROR_RETRIES:
+                if retry_server_errors and server_attempts <= SERVER_ERROR_RETRIES:
                     self._sleeper(SERVER_ERROR_WAIT_SECONDS)
                     continue
                 self._raise_http(response, path)
@@ -321,8 +323,14 @@ class VegaManager:
             self._session_cache.put(self._jwt)
         return self._jwt
 
-    def graphql(self, query: str, variables: SingleJson | None = None) -> SingleJson:
-        """Execute a GraphQL query/mutation and return the data object."""
+    def graphql(
+        self, query: str, variables: SingleJson | None = None, *, retry_server_errors: bool = True
+    ) -> SingleJson:
+        """Execute a GraphQL query/mutation and return the data object.
+
+        A mutation that would add something a second time turns ``retry_server_errors`` off: Vega may have
+        done it before the server error came back. The caller reads Vega again before it repeats one.
+        """
         while True:
             response = self._request(
                 "POST",
@@ -330,6 +338,7 @@ class VegaManager:
                 headers=self._auth_headers(),
                 json={"query": query, "variables": variables or {}},
                 apply_success=False,
+                retry_server_errors=retry_server_errors,
             )
             try:
                 payload = response.json()
@@ -437,7 +446,11 @@ class VegaManager:
             total = envelope.get("total")
             if total is not None:
                 # Vega says how many there are: a page shorter than asked for is not the end.
-                if offset >= int(total):
+                try:
+                    finished = offset >= int(total)
+                except (TypeError, ValueError):
+                    finished = len(records) < page_limit
+                if finished:
                     break
             elif len(records) < page_limit:
                 break
@@ -796,7 +809,7 @@ class VegaManager:
             """The records of one request, and the error when Vega answered this request with one."""
             try:
                 return self.get_incidents({var_key: batch, "from": ID_LOOKUP_FROM}, max_records=len(batch)) or [], None
-            except _NOT_ABOUT_THE_REQUEST:
+            except NOT_ABOUT_THE_REQUEST:
                 raise
             except VegaException as exc:
                 self.log("warn", "getIncidents(%s) failed for %s id(s) %s: %s", var_key, len(batch), batch, exc)
@@ -826,7 +839,7 @@ class VegaManager:
                     # only use up the request budget.
                     _give_up(batch, error)
                     return
-                for part, part_answer in zip(parts, answers):
+                for part, part_answer in zip(parts, answers, strict=True):
                     _lookup(var_key, alt_key, part, part_answer)
                 return
             if not records and len(batch) == 1 and not _failed(error):
@@ -847,7 +860,9 @@ class VegaManager:
 
     def update_alerts(self, payload: SingleJson) -> SingleJson:
         """Apply an updateAlerts mutation and return the response envelope."""
-        data = self.graphql(UPDATE_ALERTS_MUTATION, {"input": payload})
+        data = self.graphql(
+            UPDATE_ALERTS_MUTATION, {"input": payload}, retry_server_errors=_same_when_repeated(payload)
+        )
         envelope = data.get("updateAlerts") or {}
         error = envelope.get("error") or {}
         if error.get("code") or error.get("message"):
@@ -856,7 +871,9 @@ class VegaManager:
 
     def update_incidents(self, payload: SingleJson) -> SingleJson:
         """Apply an updateIncidents mutation and return the response envelope."""
-        data = self.graphql(UPDATE_INCIDENTS_MUTATION, {"input": payload})
+        data = self.graphql(
+            UPDATE_INCIDENTS_MUTATION, {"input": payload}, retry_server_errors=_same_when_repeated(payload)
+        )
         envelope = data.get("updateIncidents") or {}
         errors = envelope.get("errors") or []
         if errors:
@@ -871,7 +888,8 @@ class VegaManager:
 
     def create_label(self, name: str) -> SingleJson:
         """Create a label of the organization and return it. Needs LabelsWrite."""
-        return self.graphql(CREATE_LABEL_MUTATION, {"input": {"name": name}}).get("createLabelPublic") or {}
+        data = self.graphql(CREATE_LABEL_MUTATION, {"input": {"name": name}}, retry_server_errors=False)
+        return data.get("createLabelPublic") or {}
 
     def modify_incident_labels(self, incident_id: str, label_ids: list[str], *, attach: bool) -> None:
         """Attach labels to an incident, or remove them from it. Needs LabelsWrite."""
@@ -890,10 +908,12 @@ class VegaManager:
 
     def merge_incidents(self, source_ids: list[str], target_id: str, reason: str = "") -> SingleJson:
         """Merge incidents into an existing target incident and return the merged incident."""
+        if not source_ids or not target_id:
+            raise VegaValidationException("A merge needs at least one source incident and a target incident.")
         payload: SingleJson = {"ids": list(source_ids), "targetId": target_id}
         if reason:
             payload["reason"] = reason[:2000]
-        data = self.graphql(MERGE_INCIDENTS_MUTATION, {"input": payload})
+        data = self.graphql(MERGE_INCIDENTS_MUTATION, {"input": payload}, retry_server_errors=False)
         envelope = data.get("mergeIncidents") or {}
         errors = envelope.get("userErrors") or []
         if errors:

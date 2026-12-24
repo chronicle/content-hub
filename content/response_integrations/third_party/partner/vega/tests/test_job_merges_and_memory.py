@@ -3,24 +3,30 @@
 from __future__ import annotations
 
 import json
+from typing import TYPE_CHECKING
 
 from vega.tests.sim.modules import constants
 from vega.tests.sim.secops import CLOSED, MERGED
 
+if TYPE_CHECKING:
+    import pytest
+
+    from vega.tests.sim.world import World
+
 JOB_ID = "Vega - Sync Cases_job-1"
 
 
-def _index(world):
+def _index(world: World):
     return json.loads(world.secops.job_context[(JOB_ID, constants.JOB_INDEX_CONTEXT_KEY)])
 
 
-def _one_case(world, **fields):
+def _one_case(world: World, **fields):
     incident = world.vega.add_incident("Account takeover", signals=2, **fields)
     world.settle()
     return incident, world.secops.case_of(incident.id)
 
 
-def _two_cases(world):
+def _two_cases(world: World):
     first = world.vega.add_incident("Okta takeover", signals=3)
     world.wait(1)
     second = world.vega.add_incident("Mailbox rule", signals=2)
@@ -31,7 +37,7 @@ def _two_cases(world):
 # ---------------------------------------------------------------- insight
 
 
-def test_a_sync_that_fails_after_the_insight_does_not_post_the_insight_again(world):
+def test_a_sync_that_fails_after_the_insight_does_not_post_the_insight_again(world: World) -> None:
     """The insight is posted before the comments are read; state is saved only at the end of _sync_case."""
     incident = world.vega.add_incident("Account takeover", signals=2)
     world.secops.failing.add("fetch_comments")
@@ -40,7 +46,9 @@ def test_a_sync_that_fails_after_the_insight_does_not_post_the_insight_again(wor
     assert len(case.insights) <= 1, f"{len(case.insights)} insights after 10 runs"
 
 
-def test_a_run_that_stops_for_the_rate_limit_mid_case_does_not_post_the_insight_twice(world, monkeypatch):
+def test_a_run_that_stops_for_the_rate_limit_mid_case_does_not_post_the_insight_twice(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """VegaRateLimitException from a Vega write leaves _sync_case before the state is saved."""
     incident, case = _one_case(world)
     assert len(case.insights) == 1
@@ -62,7 +70,7 @@ def test_a_run_that_stops_for_the_rate_limit_mid_case_does_not_post_the_insight_
     assert len(updated) == 1, f"{len(updated)} copies of the updated insight"
 
 
-def test_merged_cases_show_each_conclusion_once(world):
+def test_merged_cases_show_each_conclusion_once(world: World) -> None:
     source, target, source_case, target_case = _two_cases(world)
     world.vega.merge([source], target)
     world.settle()
@@ -74,7 +82,7 @@ def test_merged_cases_show_each_conclusion_once(world):
 # ---------------------------------------------------------------- merges
 
 
-def test_the_absorbed_case_of_a_vega_merge_leaves_the_job_memory(world):
+def test_the_absorbed_case_of_a_vega_merge_leaves_the_job_memory(world: World) -> None:
     source, target, source_case, target_case = _two_cases(world)
     world.vega.merge([source], target)
     world.cycle(10)
@@ -83,7 +91,7 @@ def test_the_absorbed_case_of_a_vega_merge_leaves_the_job_memory(world):
     assert not merged, f"merged-away case(s) still tracked as open: {merged}, pending={index['pending']}"
 
 
-def test_the_absorbed_case_of_an_analyst_merge_leaves_the_job_memory(world):
+def test_the_absorbed_case_of_an_analyst_merge_leaves_the_job_memory(world: World) -> None:
     first, second, first_case, second_case = _two_cases(world)
     world.secops.analyst_merge(first_case, second_case)
     world.cycle(10)
@@ -92,7 +100,7 @@ def test_the_absorbed_case_of_an_analyst_merge_leaves_the_job_memory(world):
     assert str(second_case.id) not in index["pending"], index["pending"]
 
 
-def test_merged_away_cases_do_not_starve_the_queue(world):
+def test_merged_away_cases_do_not_starve_the_queue(world: World) -> None:
     """Every merged-away case stays first in the pending queue for ever; fifty of them fill every run."""
     pairs = []
     for index in range(constants.CASES_SYNC_LIMIT + 2):
@@ -111,7 +119,7 @@ def test_merged_away_cases_do_not_starve_the_queue(world):
     assert case.priority == 100, f"pending={len(_index(world)['pending'])}"
 
 
-def test_reopening_a_merged_incident_in_vega_is_not_undone_by_the_job(world):
+def test_reopening_a_merged_incident_in_vega_is_not_undone_by_the_job(world: World) -> None:
     source, target, source_case, target_case = _two_cases(world)
     world.vega.merge([source], target)
     world.settle()
@@ -124,7 +132,7 @@ def test_reopening_a_merged_incident_in_vega_is_not_undone_by_the_job(world):
     assert source.user_status == "OPEN" and not merges, f"job called mergeIncidents {len(merges)} time(s)"
 
 
-def test_moving_one_alert_to_another_case_does_not_merge_the_incidents_in_vega(world):
+def test_moving_one_alert_to_another_case_does_not_merge_the_incidents_in_vega(world: World) -> None:
     """Any case that holds alerts of two open incidents is read as 'the analyst merged two cases'."""
     first, second, first_case, second_case = _two_cases(world)
     moved = second_case.alerts.pop()
@@ -136,7 +144,7 @@ def test_moving_one_alert_to_another_case_does_not_merge_the_incidents_in_vega(w
     assert second.user_status == "OPEN", "the job merged the second incident into the first in Vega"
 
 
-def test_a_merge_target_vega_does_not_show_yet_does_not_close_the_case(world):
+def test_a_merge_target_vega_does_not_show_yet_does_not_close_the_case(world: World) -> None:
     """A merge into a new incident: the target is hidden while Vega names it."""
     first, second, first_case, second_case = _two_cases(world)
     merged = world.vega.merge([first, second], name="Okta takeover with mailbox rule")
@@ -154,7 +162,7 @@ def test_a_merge_target_vega_does_not_show_yet_does_not_close_the_case(world):
     )
 
 
-def test_comments_of_an_absorbed_case_are_not_posted_to_vega_a_second_time(world):
+def test_comments_of_an_absorbed_case_are_not_posted_to_vega_a_second_time(world: World) -> None:
     """The younger incident's case is absorbed; its analyst comment is already on the target as 'From INC-…'."""
     older = world.vega.add_incident("Okta takeover", signals=2)
     world.settle()
@@ -168,7 +176,7 @@ def test_comments_of_an_absorbed_case_are_not_posted_to_vega_a_second_time(world
     assert len(copies) == 1, copies
 
 
-def test_vega_comments_carried_by_a_merge_are_not_duplicated_on_the_case(world):
+def test_vega_comments_carried_by_a_merge_are_not_duplicated_on_the_case(world: World) -> None:
     source, target, source_case, target_case = _two_cases(world)
     world.vega.add_comment(source, "Checked the sign-in logs")
     world.cycle(15)

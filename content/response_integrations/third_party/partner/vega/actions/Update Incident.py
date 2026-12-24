@@ -36,14 +36,14 @@ class UpdateIncident(VegaApiAction):
         self.comment = extract_action_param(self.soar_action, param_name="Comment", default_value="")
         self.emails_raw = extract_action_param(self.soar_action, param_name="Assignee Emails", default_value="")
 
-    def _perform_action(self, _=None) -> None:
+    def _perform_action(self, _: object = None) -> None:
         incident_ids = parse_csv_list(self.incident_ids_raw)
         if not incident_ids:
             current = current_incident_id(self.soar_action)
             if current:
                 incident_ids = [current]
         if not incident_ids:
-            raise ValueError("Incident IDs are required. Enter them, or run this action on a Vega alert.")
+            raise ValueError("Incident IDs are required. Enter them, or run this action on a Vega case or alert.")
         payload = {"incidentIds": incident_ids}
         user_status = str(self.user_status or "").strip()
         severity = str(self.severity or "").strip()

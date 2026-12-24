@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from vega.core import AlertPackager, constants, secops_cases
 from vega.tests.sim.vega import API_KEY, API_KEY_ID
 from vega.tests.sim.world import API_ROOT
+
+if TYPE_CHECKING:
+    from vega.tests.sim.world import World
 
 MASK = "***************"
 
@@ -27,7 +30,7 @@ class _Answer:
 
 
 @pytest.mark.parametrize("left_as_shown", ["", MASK])
-def test_a_job_without_keys_of_its_own_connects_as_the_integration_instance(world, left_as_shown):
+def test_a_job_without_keys_of_its_own_connects_as_the_integration_instance(world: World, left_as_shown) -> None:
     world.job_params.update(access_key_id=left_as_shown, access_key=left_as_shown)
     world.secops.integration_instances["Default Environment"] = "instance-7"
     world.secops.integration_configuration["instance-7"] = {
@@ -43,21 +46,21 @@ def test_a_job_without_keys_of_its_own_connects_as_the_integration_instance(worl
     assert any("Access Key of the Vega integration instance" in line for line in world.logger.messages("info"))
 
 
-def test_a_job_without_keys_anywhere_says_where_to_enter_them(world):
+def test_a_job_without_keys_anywhere_says_where_to_enter_them(world: World) -> None:
     world.job_params.update(access_key_id=MASK, access_key=MASK)
     world.run_job()
     assert world.job_failures
     assert "in the job" in str(world.job_failures[-1]) and "Vega integration instance" in str(world.job_failures[-1])
 
 
-def test_a_job_with_keys_of_its_own_does_not_read_the_integration_instance(world):
+def test_a_job_with_keys_of_its_own_does_not_read_the_integration_instance(world: World) -> None:
     world.vega.add_incident("Account takeover", signals=2)
     world.settle()
     assert "integration_configuration" not in world.secops.calls
     assert not world.job_failures
 
 
-def test_cases_synced_before_a_field_existed_get_its_value_without_waiting_for_a_change(world):
+def test_cases_synced_before_a_field_existed_get_its_value_without_waiting_for_a_change(world: World) -> None:
     world.secops.failing.add("create_custom_field")
     incident = world.vega.add_incident("Account takeover", signals=2, ai_verdict="SUSPICIOUS")
     world.settle()
@@ -69,7 +72,9 @@ def test_cases_synced_before_a_field_existed_get_its_value_without_waiting_for_a
     assert world.secops.custom_field(case, "Vega Verdict") == "Suspicious"
 
 
-def test_a_free_text_field_secops_refuses_by_its_documented_type_is_created_in_the_platform_spelling(monkeypatch):
+def test_a_free_text_field_secops_refuses_by_its_documented_type_is_created_in_the_platform_spelling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Inside the platform SecOps answered 400 to FREE_TEXT and accepted LIST for the same request."""
     sent: list[str] = []
 
@@ -85,7 +90,7 @@ def test_a_free_text_field_secops_refuses_by_its_documented_type_is_created_in_t
     assert sent == ["FREE_TEXT", "FreeText"]
 
 
-def test_a_refused_field_reports_what_secops_answered(monkeypatch):
+def test_a_refused_field_reports_what_secops_answered(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(secops_cases, "is_unified_platform", lambda: True)
     monkeypatch.setattr(
         secops_cases, "_request", lambda *args, **kwargs: _Answer(400, text='{"error": "scopes is required"}')
@@ -94,7 +99,7 @@ def test_a_refused_field_reports_what_secops_answered(monkeypatch):
         secops_cases.create_custom_field(object(), "Vega Incident ID", "FREE_TEXT", (), "The incident.")
 
 
-def test_an_alert_names_its_signal_and_carries_where_it_came_from(world):
+def test_an_alert_names_its_signal_and_carries_where_it_came_from(world: World) -> None:
     incident = world.vega.add_incident("Account takeover", signals=1, signal_fields={"labels": ["vip", "okta"]})
     signal = world.vega.signals[incident.signal_ids[0]]
     world.settle()
@@ -117,11 +122,11 @@ def test_an_alert_names_its_signal_and_carries_where_it_came_from(world):
         (None, ""),
     ],
 )
-def test_an_alert_shows_the_detection_origin_in_words(from_vega, shown):
+def test_an_alert_shows_the_detection_origin_in_words(from_vega, shown) -> None:
     assert AlertPackager._detection_source_label(from_vega) == shown
 
 
-def test_an_insight_an_earlier_build_posted_is_not_posted_again_in_the_new_form(world):
+def test_an_insight_an_earlier_build_posted_is_not_posted_again_in_the_new_form(world: World) -> None:
     incident = world.vega.add_incident("Account takeover", signals=2)
     world.settle()
     case = world.secops.case_of(incident.id)
@@ -136,7 +141,7 @@ def test_an_insight_an_earlier_build_posted_is_not_posted_again_in_the_new_form(
     assert world.case_state(case.id)["insight"].startswith("4:")
 
 
-def test_the_job_finds_the_integration_instance_of_its_own_environment(monkeypatch):
+def test_the_job_finds_the_integration_instance_of_its_own_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     rows = [
         {"identifier": "inst-default", "environment": "Default Environment"},
         {"identifier": "inst-acme", "environment": "Acme SOC"},

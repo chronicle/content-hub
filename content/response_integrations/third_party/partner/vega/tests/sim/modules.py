@@ -12,6 +12,10 @@ import importlib.util
 import os
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import pytest
 
 PACKAGE_DIR = os.environ.get("VEGA_PACKAGE_DIR", "")
 
@@ -62,7 +66,7 @@ def job_name(name: str):
     return next(getattr(module, name) for module in job_modules if hasattr(module, name))
 
 
-def patch_job(monkeypatch, name: str, value) -> None:
+def patch_job(monkeypatch: pytest.MonkeyPatch, name: str, value) -> None:
     """Replace a name in every module of the job that uses it."""
     for module in job_modules:
         if hasattr(module, name):

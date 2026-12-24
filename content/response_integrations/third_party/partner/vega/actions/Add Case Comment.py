@@ -24,7 +24,7 @@ class AddCaseComment(Action):
             default_value="",
         )
 
-    def _perform_action(self, _=None) -> None:
+    def _perform_action(self, _: object = None) -> None:
         comment = str(self.comment or "").strip()
         if not comment:
             raise ValueError("Comment is required.")

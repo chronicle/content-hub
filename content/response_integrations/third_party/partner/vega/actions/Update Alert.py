@@ -34,7 +34,7 @@ class UpdateAlert(VegaApiAction):
         self.comment = extract_action_param(self.soar_action, param_name="Comment", default_value="")
         self.assignees_raw = extract_action_param(self.soar_action, param_name="Assignees", default_value="")
 
-    def _perform_action(self, _=None) -> None:
+    def _perform_action(self, _: object = None) -> None:
         alert_ids = parse_csv_list(self.alert_ids_raw)
         if not alert_ids:
             alert_ids = current_signal_ids(self.soar_action)[:1]

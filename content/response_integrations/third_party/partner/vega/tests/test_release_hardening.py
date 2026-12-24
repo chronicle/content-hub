@@ -4,14 +4,19 @@ a merge, and what SecOps does with a signal for a closed case, in both of its se
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import pytest
 
+if TYPE_CHECKING:
+    from vega.tests.sim.world import World
 
-def _notes(world, case, words="not in this case"):
+
+def _notes(world: World, case, words="not in this case"):
     return [text for text in world.secops.comment_texts(case) if words in text]
 
 
-def _full_case(world, limit=5, extra=3):
+def _full_case(world: World, limit=5, extra=3):
     world.secops.max_alerts_per_case = limit
     incident = world.vega.add_incident("Noisy", signals=limit + extra)
     world.settle()
@@ -23,7 +28,7 @@ def _full_case(world, limit=5, extra=3):
 # ---------------------------------------------------------------------- signals an id lookup leaves out
 
 
-def test_a_signal_of_a_detection_in_test_mode_arrives_with_its_details(world):
+def test_a_signal_of_a_detection_in_test_mode_arrives_with_its_details(world: World) -> None:
     """Vega answers an id lookup without test-mode signals unless asked for any origin."""
     incident = world.vega.add_incident("Account takeover", signals=1)
     quiet = world.vega.attach_signal(incident, test_mode=True, severity="CRITICAL")
@@ -34,7 +39,9 @@ def test_a_signal_of_a_detection_in_test_mode_arrives_with_its_details(world):
     assert alert.extensions["vega_signal_severity"] == "CRITICAL" and alert.extensions["Severity"] == "Critical"
 
 
-def test_on_a_stack_without_the_origin_filter_such_a_signal_still_arrives_and_the_log_says_it_is_brief(world):
+def test_on_a_stack_without_the_origin_filter_such_a_signal_still_arrives_and_the_log_says_it_is_brief(
+    world: World,
+) -> None:
     world.vega.knows_origin_filter = False
     incident = world.vega.add_incident("Account takeover", signals=1)
     quiet = world.vega.attach_signal(incident, test_mode=True)
@@ -48,7 +55,7 @@ def test_on_a_stack_without_the_origin_filter_such_a_signal_still_arrives_and_th
 # ---------------------------------------------------------------------- signals outside a full case
 
 
-def test_an_older_signal_that_joins_a_full_case_is_named(world):
+def test_an_older_signal_that_joins_a_full_case_is_named(world: World) -> None:
     incident, case = _full_case(world)
     world.wait(3600)
     older = world.vega.add_signal("Credential dumping", severity="CRITICAL", created_ms=case.created_ms - 600_000)
@@ -58,7 +65,7 @@ def test_an_older_signal_that_joins_a_full_case_is_named(world):
     assert older.display_id in note and "1 high-severity or escalated signal" in note
 
 
-def test_the_signals_left_out_when_the_case_opened_are_never_named(world):
+def test_the_signals_left_out_when_the_case_opened_are_never_named(world: World) -> None:
     incident, case = _full_case(world, extra=40)
     world.vega.touch(incident)
     world.cycle(10)
@@ -66,7 +73,7 @@ def test_the_signals_left_out_when_the_case_opened_are_never_named(world):
     assert world.case_state(case.id)["left_out_base"] == 1 and len(world.case_state(case.id)["left_out"]) == 40
 
 
-def test_a_signal_vega_does_not_return_is_counted_in_the_comment_and_asked_for_once(world):
+def test_a_signal_vega_does_not_return_is_counted_in_the_comment_and_asked_for_once(world: World) -> None:
     world.vega.knows_origin_filter = False
     incident, case = _full_case(world)
     world.vega.attach_signal(incident, test_mode=True, severity="CRITICAL")
@@ -79,7 +86,7 @@ def test_a_signal_vega_does_not_return_is_counted_in_the_comment_and_asked_for_o
     assert len(_notes(world, case)) == 1
 
 
-def test_an_incident_with_more_signals_outside_the_case_than_a_case_remembers_says_so_once(world):
+def test_an_incident_with_more_signals_outside_the_case_than_a_case_remembers_says_so_once(world: World) -> None:
     incident, case = _full_case(world)
     for _ in range(1300):
         world.vega.attach_signal(incident, severity="LOW")
@@ -95,7 +102,7 @@ def test_an_incident_with_more_signals_outside_the_case_than_a_case_remembers_sa
 # ---------------------------------------------------------------------- a merge above SecOps's limit
 
 
-def _two_cases_of_one_incident(world, limit=6):
+def _two_cases_of_one_incident(world: World, limit=6):
     world.secops.max_alerts_per_case = limit
     first = world.vega.add_incident("Phishing wave", signals=4)
     second = world.vega.add_incident("Mailbox rules", signals=4)
@@ -104,7 +111,7 @@ def _two_cases_of_one_incident(world, limit=6):
     return first, second, merged
 
 
-def test_when_secops_refuses_a_merge_above_its_limit_both_cases_stay_and_say_so(world):
+def test_when_secops_refuses_a_merge_above_its_limit_both_cases_stay_and_say_so(world: World) -> None:
     world.secops.merge_refuses_over_limit = True
     first, second, merged = _two_cases_of_one_incident(world)
     world.cycle(12)
@@ -123,7 +130,7 @@ def test_when_secops_refuses_a_merge_above_its_limit_both_cases_stay_and_say_so(
     assert not world.job_failures
 
 
-def test_when_secops_takes_a_merge_above_its_limit_there_is_one_case_and_no_alert_is_added_to_it(world):
+def test_when_secops_takes_a_merge_above_its_limit_there_is_one_case_and_no_alert_is_added_to_it(world: World) -> None:
     first, second, merged = _two_cases_of_one_incident(world)
     world.cycle(12)
     (case,) = world.secops.live_cases()
@@ -138,7 +145,7 @@ def test_when_secops_takes_a_merge_above_its_limit_there_is_one_case_and_no_aler
 # ---------------------------------------------------------------------- entities across a merge
 
 
-def test_entities_of_a_merged_case_are_not_added_a_second_time(world):
+def test_entities_of_a_merged_case_are_not_added_a_second_time(world: World) -> None:
     assets = [{"type": "USERNAME", "value": "a.hickman@example.com"}]
     indicators = [{"type": "IP", "value": "203.0.113.41"}]
     first = world.vega.add_incident("Phishing wave", signals=2, assets=assets, observables=indicators)
@@ -159,7 +166,7 @@ def test_entities_of_a_merged_case_are_not_added_a_second_time(world):
 
 
 @pytest.mark.parametrize("reopens", [False, True], ids=["SecOps opens a new case", "SecOps reopens the closed case"])
-def test_a_signal_for_an_incident_whose_case_an_analyst_closed_ends_in_one_open_case(world, reopens):
+def test_a_signal_for_an_incident_whose_case_an_analyst_closed_ends_in_one_open_case(world: World, reopens) -> None:
     """With the status switch off a closed case leaves its incident open in Vega, so signals keep coming."""
     world.secops.reopen_closed_on_grouping = reopens
     world.job_params["sync_status_both_ways"] = False

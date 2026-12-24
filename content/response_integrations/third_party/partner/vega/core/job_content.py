@@ -5,10 +5,9 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from soar_sdk.SiemplifyDataModel import InsightType
-from TIPCommon.base.job.job_case import JobCase
 from TIPCommon.rest.soar_api import (
     add_tags_to_case_in_bulk,
     remove_case_tag,
@@ -47,11 +46,14 @@ from .secops_cases import (
     set_case_description,
     set_case_title,
 )
-from .sync_state import CaseSyncState
 from .utils import parse_iso_timestamp
 
 if TYPE_CHECKING:
+    from TIPCommon.base.job.job_case import JobCase
+    from TIPCommon.data_models import CaseDetails
     from TIPCommon.types import SingleJson
+
+    from .sync_state import CaseSyncState
 
 
 _ANALYSTS_DESCRIPTION = "analyst"
@@ -71,7 +73,7 @@ def _text_fingerprint(text: str) -> str:
 
 
 def sync_title(
-    run: SyncRun, detail: Any, state: CaseSyncState, incident: SingleJson, adopted: bool, moved: bool = False
+    run: SyncRun, detail: CaseDetails, state: CaseSyncState, incident: SingleJson, adopted: bool, moved: bool = False
 ) -> None:
     """``[Verdict] name``: the verdict in front is Vega's and is kept current on every case.
 
@@ -125,6 +127,8 @@ def sync_title(
             run.log.info(f"Case {detail.id_}: title updated.")
         except Exception as exc:
             run.log.warn(f"Unable to set the title of case {detail.id_}: {exc}")
+            if not refused(exc):
+                run.failed_writes.append("title")
             return
     state.title = expected
     state.title_name = record_name(incident) if ours else ""
@@ -162,6 +166,8 @@ def sync_description(
             run.log.info(f"Case {detail.id_}: description updated.")
         except Exception as exc:
             run.log.warn(f"Unable to set the description of case {detail.id_}: {exc}")
+            if not refused(exc):
+                run.failed_writes.append("description")
             return
     state.description = fingerprint
 
@@ -305,25 +311,31 @@ def sync_vega_labels(
             if created.get("id"):
                 known[name.casefold()] = str(created["id"])
         for names, attached in ((attach, True), (detach, False)):
-            found = [name for name in names if name.casefold() in known]
-            if not found:
-                continue
-            try:
-                run.vega.modify_incident_labels(
-                    incident_id, [known[name.casefold()] for name in found], attach=attached
+            batches = [[name for name in names if name.casefold() in known]]
+            while batches:
+                batch = batches.pop()
+                if not batch:
+                    continue
+                try:
+                    run.vega.modify_incident_labels(
+                        incident_id, [known[name.casefold()] for name in batch], attach=attached
+                    )
+                except VegaBadRequestException as exc:
+                    if len(batch) > 1:
+                        # Vega refuses the whole request for one label it does not take: each goes by itself.
+                        batches = [[name] for name in batch]
+                        continue
+                    rejected.update(batch)
+                    run.log.warn(
+                        f"Vega does not {'add' if attached else 'remove'} the label {batch[0]!r} "
+                        f"for case {case_id}; the tag stays as it is: {exc}"
+                    )
+                    continue
+                written.update(dict.fromkeys(batch, attached))
+                run.log.info(
+                    f"Case {case_id}: {len(batch)} Vega label(s) {'added to' if attached else 'removed from'} "
+                    "the incident, as on the case."
                 )
-            except VegaBadRequestException as exc:
-                rejected.update(found)
-                run.log.warn(
-                    f"Vega does not {'add' if attached else 'remove'} the label(s) {', '.join(found)} "
-                    f"for case {case_id}; the tags stay as they are: {exc}"
-                )
-                continue
-            written.update(dict.fromkeys(found, attached))
-            run.log.info(
-                f"Case {case_id}: {len(found)} Vega label(s) {'added to' if attached else 'removed from'} "
-                "the incident, as on the case."
-            )
         run.index.pop(constants.LABELS_REFUSED_INDEX_KEY, None)
     except VegaForbiddenException as exc:
         run.labels_refused = True

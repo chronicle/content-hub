@@ -287,9 +287,7 @@ def _validate_params(params: dict[str, Any]) -> None:
     )
 
 
-def _resolve_max_limits(
-    params: dict[str, Any],
-) -> tuple[int, int, list[str]]:
+def _resolve_max_limits(params: SingleJson) -> tuple[int, int, list[str]]:
     """Resolve Max Alerts / Max Events, falling back to defaults when invalid."""
     notes: list[str] = []
     max_alerts, alert_note = coerce_int_in_range(
@@ -342,7 +340,7 @@ _GROUPING_UNVERIFIED = (
 )
 
 
-def _grouping_block(siemplify: SiemplifyConnectorExecution, params: dict[str, Any], *, remember: bool = True) -> str:
+def _grouping_block(siemplify: SiemplifyConnectorExecution, params: SingleJson, *, remember: bool = True) -> str:
     """Why the connector must not send now, or "" when it may.
 
     It sends when SecOps says that a rule groups product Vega by source
@@ -362,8 +360,8 @@ def _grouping_block(siemplify: SiemplifyConnectorExecution, params: dict[str, An
             # The rule is gone or wrong now: an earlier good check no longer counts for anything.
             try:
                 _write_json(siemplify, identifier, GROUPING_CHECK_PROPERTY_KEY, {"ok": 0, "misses": 0})
-            except Exception:
-                pass
+            except Exception as error:
+                siemplify.LOGGER.warn(f"Unable to clear the saved alert grouping check: {error}")
         return _GROUPING_PROBLEMS[problem]
     misses = int(seen.get("misses") or 0) + 1 if problem else 0
     allowed = (
@@ -379,8 +377,8 @@ def _grouping_block(siemplify: SiemplifyConnectorExecution, params: dict[str, An
                 GROUPING_CHECK_PROPERTY_KEY,
                 {"ok": 1 if not problem else seen.get("ok") or 0, "misses": misses},
             )
-        except Exception:
-            pass
+        except Exception as error:
+            siemplify.LOGGER.warn(f"Unable to save the alert grouping check: {error}")
     if allowed and problem:
         siemplify.LOGGER.info(
             "SecOps did not let the connector check the alert grouping rule for product Vega; it goes by "
@@ -408,8 +406,8 @@ def _secops_alert_limit(siemplify: SiemplifyConnectorExecution) -> int | None:
             return int(known) if known else None
         if limit != known:
             _write_json(siemplify, identifier, ALERT_LIMIT_PROPERTY_KEY, {"limit": limit})
-    except Exception:
-        pass
+    except Exception as error:
+        siemplify.LOGGER.warn(f"Unable to read or save SecOps's limit of alerts per case: {error}")
     return limit
 
 

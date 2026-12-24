@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
-
-from TIPCommon.base.job.job_case import JobCase
+from typing import TYPE_CHECKING
 
 from . import constants
 from .case_content import (
@@ -14,12 +12,11 @@ from .case_content import (
     stale_verdict_tags,
     tag_mark,
 )
+from .exceptions import ClosedFirst, Later, OwedWrites
 from .job_content import sync_custom_fields, sync_description, sync_entities, sync_insight, sync_tags, sync_title
 from .job_merges import absorbed_cases, join_duplicate_case, merge_incidents_in_vega, post_merge_notices
 from .job_priority import sync_priority
 from .job_run import (
-    ClosedFirst,
-    Later,
     SyncRun,
     alert_count,
     case_tag_names,
@@ -33,20 +30,19 @@ from .mapping import (
     related_incidents,
     user_status,
 )
-from .sync_state import CaseSyncState
 
 if TYPE_CHECKING:
+    from TIPCommon.base.job.job_case import JobCase
+    from TIPCommon.data_models import AlertCard, CaseDetails
     from TIPCommon.types import SingleJson
+
+    from .sync_state import CaseSyncState
 
 
 _MERGE_TARGET_WAIT_MINUTES = 60
 
 
-class OwedWrites(Exception):
-    """Some changes of the case could not be written. They are owed to the other side until they are."""
-
-
-def _is_own_alert(alert: Any) -> bool:
+def _is_own_alert(alert: AlertCard) -> bool:
     """True for an alert this version's connector sent: only it writes the case priority among the alert's fields."""
     return "vega_case_priority" in parse_alert_additional_properties(getattr(alert, "additional_properties", None))
 
@@ -87,7 +83,8 @@ def sync_case(run: SyncRun, job_case: JobCase) -> None:
         # Saved whatever happens: each step records what it wrote, and a
         # step that is repeated after a failure must find that record.
         if str(case_id) not in run.gone:
-            run.save_state(case_id, state)
+            # Read from the run: after a merge that SecOps continues under this case's id, the state is the merged one.
+            run.save_state(case_id, run.state(case_id))
     if run.failed_writes:
         raise OwedWrites("not written: " + ", ".join(run.failed_writes))
     if run.waiting_for:
@@ -247,7 +244,9 @@ def sync_case_content(run: SyncRun, job_case: JobCase, state: CaseSyncState) -> 
         run.case_of_incident.setdefault(primary_id, str(case_id))
 
 
-def first_incident(run: SyncRun, detail: Any, ticket_incidents: list[str], absorbed: dict[str, CaseSyncState]) -> str:
+def first_incident(
+    run: SyncRun, detail: CaseDetails, ticket_incidents: list[str], absorbed: dict[str, CaseSyncState]
+) -> str:
     """The incident a case stands for when the job sees it for the first time.
 
     A case that continues merged cases stands for the incident of the

@@ -23,10 +23,10 @@ class GetIncidentTimeline(VegaApiAction):
             print_value=True,
         )
 
-    def _perform_action(self, _=None) -> None:
+    def _perform_action(self, _: object = None) -> None:
         incident_id = str(self.incident_id or "").strip() or current_incident_id(self.soar_action)
         if not incident_id:
-            raise ValueError("Incident ID is required. Enter it, or run this action on a Vega alert.")
+            raise ValueError("Incident ID is required. Enter it, or run this action on a Vega case or alert.")
         if not is_graphql_alert_id(incident_id):
             # The timeline query takes the incident's UUID only; INC-… ids are looked up first.
             incident = self.api_client.get_incident(incident_id)

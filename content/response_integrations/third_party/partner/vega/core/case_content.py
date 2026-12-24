@@ -7,7 +7,6 @@ import html
 import json
 import re
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlsplit
 
 from .constants import (
     CASE_DESCRIPTION_MAX_CHARS,
@@ -25,7 +24,7 @@ from .constants import (
     VERDICT_PRIORITY,
 )
 from .mapping import record_display_id, record_name
-from .utils import parse_iso_timestamp
+from .utils import parse_iso_timestamp, web_link
 
 if TYPE_CHECKING:
     from TIPCommon.types import SingleJson
@@ -75,12 +74,7 @@ def verdict_label(incident: SingleJson) -> str:
 
 def incident_link(incident: SingleJson) -> str:
     """The incident's page in Vega, when it is a web address: the case shows it as a link an analyst clicks."""
-    link = _text((incident or {}).get("link"))
-    try:
-        scheme = urlsplit(link).scheme.lower()
-    except ValueError:
-        return ""
-    return link if scheme in ("http", "https") else ""
+    return web_link(_text((incident or {}).get("link")))
 
 
 def see_in_vega(what: str, incident: SingleJson) -> str:
@@ -407,10 +401,10 @@ def _item(head: str, text: str) -> str:
 
 
 def _clip_html(item: str, chars: int) -> str:
-    """``<b>head</b> text`` items are clipped on their text only."""
+    """Shorten an item of ``_item``, its bold head and its text each to ``chars``."""
     if item.startswith("<b>") and "</b>" in item:
         head, _, text = item.partition("</b>")
-        return f"{head}</b>{html.escape(_clip(html.unescape(text), chars))}"
+        return _item(_clip(html.unescape(head[len("<b>") :]), chars), _clip(html.unescape(text), chars))
     return html.escape(_clip(html.unescape(item), chars))
 
 
@@ -464,6 +458,9 @@ def build_incident_insight(incident: SingleJson, timeline: list[SingleJson] | No
         rendered = "<div>" + "".join(parts) + "</div>"
         if len(rendered) <= INSIGHT_MAX_CHARS:
             break
+    while len(rendered) > INSIGHT_MAX_CHARS and parts:
+        parts.pop()
+        rendered = "<div>" + "".join(parts) + "</div>"
     return rendered
 
 

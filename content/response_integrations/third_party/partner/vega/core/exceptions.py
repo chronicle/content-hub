@@ -57,3 +57,29 @@ class VegaConnectionException(VegaValidationException, VegaUnavailableException)
 
 class VegaDeadlineException(VegaException):
     """The script's own time limit was reached before the request could be sent."""
+
+
+# Errors that say nothing about the ids asked for: credentials, the request budget, Vega being down, the run's time.
+NOT_ABOUT_THE_REQUEST = (
+    VegaUnauthorizedException,
+    VegaForbiddenException,
+    VegaRateLimitException,
+    VegaUnavailableException,
+    VegaDeadlineException,
+)
+
+
+class Later(Exception):
+    """The case cannot be synced yet; it is tried again on a later run."""
+
+
+class ClosedFirst(Later):
+    """A closed case the job has never synced: decided after every other case of the run."""
+
+
+class OwedWrites(Exception):
+    """Some changes of the case could not be written. They are owed to the other side until they are."""
+
+
+class NoCloseReason(Exception):
+    """SecOps answered, but its answer does not say how the case was closed."""

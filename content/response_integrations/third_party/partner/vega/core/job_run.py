@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from TIPCommon.base.job.job_case import JobCase
 from TIPCommon.data_models import CaseDataStatus
@@ -34,10 +33,15 @@ from .secops_cases import (
 )
 from .sync_state import CaseSyncState
 from .utils import to_iso
-from .VegaManager import VegaManager
 
 if TYPE_CHECKING:
-    from TIPCommon.types import SingleJson
+    from collections.abc import Callable
+
+    from TIPCommon.base.interfaces.logger import ScriptLogger
+    from TIPCommon.data_models import AlertCard, CaseDetails, Container
+    from TIPCommon.types import ChronicleSOAR, SingleJson
+
+    from .VegaManager import VegaManager
 
 
 _CASE_CONTEXT = 1
@@ -72,14 +76,6 @@ GONE, MERGED, HOLDS, EMPTY, UNKNOWN, UNREADABLE = "gone", "merged", "holds", "em
 STOP_ERRORS = (VegaDeadlineException, VegaRateLimitException, VegaUnavailableException)
 
 
-class Later(Exception):
-    """The case cannot be synced yet; it is tried again on a later run."""
-
-
-class ClosedFirst(Later):
-    """A closed case the job has never synced: decided after every other case of the run."""
-
-
 def refused(exc: Exception) -> bool:
     """True when SecOps answered that the request itself is wrong (4xx): sending it again cannot help."""
     status = getattr(getattr(exc, "response", None), "status_code", None)
@@ -103,7 +99,7 @@ def ms_to_iso(ms: int) -> str:
     return to_iso(datetime.fromtimestamp(max(0, int(ms)) / 1000.0, tz=timezone.utc))
 
 
-def is_incident_alert(alert: Any) -> bool:
+def is_incident_alert(alert: AlertCard) -> bool:
     """True for the alert that stands for an incident itself, of this version or of version 1.0."""
     ticket = str(getattr(alert, "ticket_id", None) or "")
     return bool(extract_incident_id_from_ticket(ticket) and not extract_signal_id_from_ticket(ticket)) or (
@@ -145,7 +141,7 @@ def signal_ids(job_case: JobCase) -> list[str]:
     return ids
 
 
-def alert_count(detail: Any) -> int:
+def alert_count(detail: CaseDetails) -> int:
     """Alerts in the case. The alert list itself can be cut at 50, the count is not."""
     try:
         return max(int(getattr(detail, "alert_count", 0) or 0), len(detail.alerts or []))
@@ -174,7 +170,7 @@ def case_tag_names(job_case: JobCase) -> list[str]:
     return names
 
 
-def anchor_alert(job_case: JobCase, incident: SingleJson) -> Any:
+def anchor_alert(job_case: JobCase, incident: SingleJson) -> AlertCard | None:
     """The alert that carries what belongs to the incident as a whole: SecOps hangs insights and entities
     on an alert. A case may hold an alert for the incident itself; otherwise the oldest
     alert of this incident stays put, also when the case holds another incident's alerts after a merge."""
@@ -198,10 +194,10 @@ class SyncRun:
     def __init__(
         self,
         *,
-        soar: Any,
+        soar: ChronicleSOAR,
         vega: VegaManager,
-        log: Any,
-        params: Any,
+        log: ScriptLogger,
+        params: Container,
         name_id: str,
         now_ms: int,
         last_run_time: int,
@@ -229,7 +225,6 @@ class SyncRun:
         self.states: dict[str, CaseSyncState] = {}
         self.users: list[SingleJson] | None = None
         self.users_unavailable = False
-        self.close_mapping: dict[str, str] | None = None
         # Vega's labels by name, read once a run when a tag is to become one; and whether Vega refused the key.
         self._label_ids: dict[str, str] | None = None
         self.labels_refused = False
@@ -350,14 +345,24 @@ class SyncRun:
         payload = json.dumps(self.index, separators=(",", ":"))
         if len(payload) > _INDEX_MAX_CHARS:
             # Far more cases than the job was sized for: forget the cases that were closed longest ago first.
-            closed = sorted((int(entry["c"]), case_id) for case_id, entry in cases.items() if entry.get("c"))
+            # One that still owes Vega or SecOps a write goes last.
+            retry = self.index["retry"]
+            closed = sorted(
+                (case_id in retry, int(entry["c"]), case_id) for case_id, entry in cases.items() if entry.get("c")
+            )
             excess = len(payload) - _INDEX_MAX_CHARS
-            for _closed_at, case_id in closed:
+            evicted: set[str] = set()
+            for _owed, _closed_at, case_id in closed:
                 if excess <= 0:
                     break
                 excess -= len(json.dumps(cases[case_id], separators=(",", ":"))) + len(case_id) + 4
                 del cases[case_id]
-            self.index["probed"] = self.index["probed"][-500:]
+                evicted.add(case_id)
+            self.index["pending"] = [case_id for case_id in self.index["pending"] if case_id not in evicted]
+            self.index["retry"] = {case_id: entry for case_id, entry in retry.items() if case_id not in evicted}
+            for memory in ("probed", "looked"):
+                if memory in self.index:
+                    self.index[memory] = self.index[memory][-500:]
             self.log.warn(
                 "The job tracks more cases than fit its memory; the longest-closed ones are no longer followed."
             )
@@ -372,7 +377,7 @@ class SyncRun:
             case_id: [entry["i"]] for case_id, entry in cases.items() if entry.get("i") and not entry.get("c")
         }
 
-    def state(self, case_id: Any) -> CaseSyncState:
+    def state(self, case_id: int | str) -> CaseSyncState:
         key = str(case_id)
         if key not in self.states:
             raw = self.soar.get_context_property(
@@ -383,7 +388,7 @@ class SyncRun:
             self.states[key] = CaseSyncState.loads(raw)
         return self.states[key]
 
-    def save_state(self, case_id: Any, state: CaseSyncState) -> None:
+    def save_state(self, case_id: int | str, state: CaseSyncState) -> None:
         self.states[str(case_id)] = state
         self.soar.set_context_property(
             context_type=_CASE_CONTEXT,
@@ -482,7 +487,7 @@ class SyncRun:
                     self.case_of_incident[incident_id] = other
                     break
 
-    def read_case(self, case_id: str) -> Any:
+    def read_case(self, case_id: str) -> CaseDetails:
         return read_case(self.soar, case_id, case_expand=["tags"], alert_expand=["ClosureDetails"])
 
     def read_failed(self, case_id: str, exc: Exception) -> str:
@@ -580,7 +585,7 @@ class SyncRun:
         except Exception:
             return 0
 
-    def case_alert_limit(self, detail: Any) -> int:
+    def case_alert_limit(self, detail: CaseDetails) -> int:
         """How many alerts this case can hold: SecOps's limit per case, or the connector's own when that is lower.
 
         The connector writes the number it works with on every alert it sends; the newest alert has the

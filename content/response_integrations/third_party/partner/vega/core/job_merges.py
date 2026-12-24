@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from TIPCommon.base.job.job_case import JobCase
-
 from . import constants
 from .case_content import (
     incident_display_id,
@@ -16,6 +14,7 @@ from .case_content import (
 from .comment_sync import (
     comment_fingerprint,
 )
+from .exceptions import Later
 from .job_run import (
     EMPTY,
     EVIDENCE_MS,
@@ -23,7 +22,6 @@ from .job_run import (
     MERGED,
     STOP_ERRORS,
     UNKNOWN,
-    Later,
     SyncRun,
     alert_count,
     alerts_of,
@@ -38,10 +36,12 @@ from .secops_cases import (
     merge_cases,
     merged_sources,
 )
-from .sync_state import CaseSyncState
 
 if TYPE_CHECKING:
+    from TIPCommon.base.job.job_case import JobCase
     from TIPCommon.types import SingleJson
+
+    from .sync_state import CaseSyncState
 
 
 # Attempts at a case merge before the two cases are kept apart: when SecOps refuses and the two hold more
@@ -245,7 +245,6 @@ def join_duplicate_case(
     cases[survivor] = entry
     run.save_state(survivor, kept)
     run.gone.discard(survivor)
-    run.gone.add(case_id)
     run.case_of_incident[primary_id] = survivor
     holders = run.cases_of_incident.setdefault(primary_id, [])
     if survivor not in holders:
@@ -349,9 +348,7 @@ def merge_incidents_in_vega(
                 state.merged_incidents.append(incident_id)
     if not sources:
         return
-    if not merges_to_vega(
-        run,
-    ):
+    if not merges_to_vega(run):
         why = "the job's Merge Vega Incidents setting is off"
     elif user_status(primary) in constants.CLOSED_USER_STATUSES:
         why = f"incident {primary_id} is already resolved in Vega"
