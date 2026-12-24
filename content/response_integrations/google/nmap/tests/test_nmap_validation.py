@@ -80,6 +80,10 @@ class TestValidateNmapRootRequiredOptions:
             "--spoof-mac=0",
             "--mtu=16",
             "-O",
+            "-vO",
+            "-Ov",
+            "-Ddecoy",
+            "-S1.1.1.1",
         ],
     )
     def test_root_options_and_bypasses_blocked(self, restricted_options: str) -> None:

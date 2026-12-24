@@ -72,25 +72,35 @@ def validate_nmap_root_required_options(options_string: str) -> None:
 
     root_required_options: list[str] = []
     for raw_opt in options:
-        if not raw_opt.startswith("-"):
+        if not raw_opt.startswith("-") or raw_opt == "-":
             continue
-        opt = raw_opt.split("=", 1)[0]
-        if opt in constants.NMAP_ROOT_REQUIRED_OPTIONS:
-            if opt not in root_required_options:
-                root_required_options.append(opt)
-        elif opt.startswith("-s") and not opt.startswith("--") and len(opt) > 3:
-            # Handle combined -s scan flags (e.g., '-sSV' -> '-sS') without
-            # false-matching attached arguments like '-p1-65535' or '-iLScanList.txt'
-            scan_modes = set(opt[2:])
-            for restricted in constants.NMAP_ROOT_REQUIRED_OPTIONS:
-                if (
-                    restricted.startswith("-s")
-                    and len(restricted) == 3
-                    and restricted[2] in scan_modes
-                    and restricted not in root_required_options
-                ):
-                    root_required_options.append(restricted)
-
+        if raw_opt.startswith("--"):
+            opt = raw_opt.split("=", 1)[0]
+            if opt in constants.NMAP_ROOT_REQUIRED_OPTIONS:
+                if opt not in root_required_options:
+                    root_required_options.append(opt)
+            continue
+        i = 1
+        while i < len(raw_opt):
+            char = raw_opt[i]
+            short_opt = f"-{char}"
+            if short_opt in constants.NMAP_ROOT_REQUIRED_OPTIONS:
+                if short_opt not in root_required_options:
+                    root_required_options.append(short_opt)
+            if char == "s" and i + 1 < len(raw_opt):
+                scan_modes = set(raw_opt[i + 1 :])
+                for restricted in constants.NMAP_ROOT_REQUIRED_OPTIONS:
+                    if (
+                        restricted.startswith("-s")
+                        and len(restricted) == 3
+                        and restricted[2] in scan_modes
+                        and restricted not in root_required_options
+                    ):
+                        root_required_options.append(restricted)
+                break
+            if char in ("p", "g", "D", "S", "e", "i", "o", "b", "c", "d", "m", "T"):
+                break
+            i += 1
     if root_required_options:
         raise exceptions.NmapValidationError(
             "The following options "
