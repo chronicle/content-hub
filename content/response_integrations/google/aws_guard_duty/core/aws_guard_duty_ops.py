@@ -487,7 +487,7 @@ class FindingsOperationsMixin(AWSGuardDutyBaseOperations):
                 }
             },
             SortCriteria={
-                "AttributeName": sort_by,
+                "AttributeName": (sort_by or "").strip() or "updatedAt",
                 "OrderBy": consts.ASC if asc else consts.DESC,
             },
             PaginationConfig=pagination_config,
@@ -528,19 +528,22 @@ class FindingsOperationsMixin(AWSGuardDutyBaseOperations):
             "PageSize": consts.PAGE_SIZE,
         }
 
-        sort_criteria = {}
-        if sort_by:
-            sort_criteria = {"AttributeName": sort_by, "OrderBy": order_by}
-
         paginator = self.client.get_paginator("list_findings")
 
         findings_ids = []
 
-        page_iterator = paginator.paginate(
-            DetectorId=detector_id,
-            SortCriteria=sort_criteria,
-            PaginationConfig=pagination_config,
-        )
+        paginate_kwargs: dict[str, Any] = {
+            "DetectorId": detector_id,
+            "PaginationConfig": pagination_config,
+        }
+        normalized_sort_by = sort_by.strip() if sort_by else ""
+        if normalized_sort_by:
+            paginate_kwargs["SortCriteria"] = {
+                "AttributeName": normalized_sort_by,
+                "OrderBy": order_by or consts.ASC,
+            }
+
+        page_iterator = paginator.paginate(**paginate_kwargs)
 
         for page in page_iterator:
             if max_results is not None and len(findings_ids) >= max_results:
@@ -578,7 +581,7 @@ class FindingsOperationsMixin(AWSGuardDutyBaseOperations):
             DetectorId=detector_id,
             FindingIds=findings_ids,
             SortCriteria={
-                "AttributeName": sort_by or "updatedAt",
+                "AttributeName": (sort_by or "").strip() or "updatedAt",
                 "OrderBy": consts.ASC if asc else consts.DESC,
             },
         )
