@@ -13,7 +13,7 @@
 # limitations under the License.
 
 from __future__ import annotations
-
+import ipaddress
 import re
 import shlex
 
