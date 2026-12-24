@@ -1,0 +1,29 @@
+name: Get Risk Score
+description: 'Group-IB''s own risk score (0-100) for every IP, domain and URL entity on the case, from scoring/ip and scoring/domain (a URL is scored by its host) - one request per 50 values, no records. IPv6, private addresses and internal host names are reported as unsupported; a scoring route the account is not granted (403) or that does not exist at the API URL (404) gives score_source "unavailable" and a note once another scoring request in the run answered (so does an answer whose entry has no integer riskScore - API drift, named by type and key); if every scoring request is refused the run ends FAILED naming the key, the grants and the API URL as the possible causes and writes nothing; a refusal on a later batch of a route that already answered is reported as transient (re-run). Marks the entity suspicious at or above the threshold and adds an insight. Writes GIB_TI_score_* properties; use Enrich IoC for the ioc/primary context. The result value is true when at least one entity was scored, suspicious or not.'
+integration_identifier: Group-IB-TI
+parameters:
+-   name: Suspicious threshold
+    default_value: '60'
+    type: string
+    description: 'Risk score (1-100) at or above which the entity is marked suspicious (the flag only;
+        every entity looked up gets an insight). Group-IB bands: 1-39 Low, 40-59 Suspicious, 60-79 High, 80-100 Malicious; 0 or no
+        score = Unknown (no data, never flagged). Well-known public infrastructure routinely scores
+        20-35, so 60 is the recommended boundary.'
+    is_mandatory: false
+-   name: Create insight
+    default_value: 'true'
+    type: boolean
+    description: One insight per entity looked up, whatever the outcome - the score, its source and
+        whether it is at or above the threshold, or that the value was not found or has no score. The
+        threshold decides only the suspicious flag (GIB_TI_*_is_suspicious); put conditions in the playbook.
+        A value that is not sent to Group-IB (a private or internal one, an IPv6 address, a URL whose host cannot be scored) gets one insight saying why - once per entity, not again when Enrich IoC, Get Risk Score or Get WHOIS already left that reason on it.
+        Off - the properties and result JSON only.
+    is_mandatory: false
+dynamic_results_metadata:
+-   result_example_path: resources/get_risk_score_JsonResult_example.json
+    result_name: JsonResult
+    show_result: true
+default_result_value: 'false'
+creator: a27bf531-e234-4aff-b717-18a554a6a8b9
+simulation_data_json: '{"Entities": ["ADDRESS", "HOSTNAME", "DestinationURL"]}'
+script_result_name: is_success

@@ -1,0 +1,32 @@
+name: Get TI Record by ID
+description: 'One to ten Group-IB TI records by collection and id, for the Search TI flow: Search TI''s insight names record ids, a playbook fetches the ones it needs here. Not part of the IoC chain (Summarize IoC does not read it). Collection is one of the feeds Search TI pulls, except the report feeds (use Get Report) and compromised/breacheddb (use Search Compromised Email); anything else fails before any request. Record IDs takes up to 10 ids separated by commas or line breaks (duplicates dropped; more than 10 fail before any request); an id that does not have its collection''s form is refused and named by its position, never by its value. The compromised/* collections, darkweb/forums, osi/git_repository, osi/public_leak, malware/signature, malware/yara and attacks/ddos are read from the account''s hunting-rule-scoped feed view, so no record outside the account''s scope is returned (on the *_group collections give the group id; a public leak comes as the feed delivers it, its data cut at about 64 KiB); the other collections are global by design and read by id. An unknown id is found: false on a COMPLETED run; attacks/phishing_group answers an unknown id with HTTP 500 after about a minute, which stays that id''s failure, never "not found". 401/403, 429, timeouts and TLS failures end the run FAILED with the records already found kept; a 5xx, a dropped connection, an oversized answer or one of the wrong shape is that id''s note; when no ID got an answer and one of them met a server or connection error, the run ends FAILED. Records follow Mask sensitive data (a public leak''s dump and matches are never masked), long strings are cut with a marker, and the largest records are omitted with a note when the result would pass the platform''s JSON size limit. With Create insight on, one case insight lists one line per id saying what the record is (see Create insight), never its body. Record values never reach a log line.'
+integration_identifier: Group-IB-TI
+parameters:
+-   name: Collection
+    default_value: ''
+    type: string
+    description: 'The collection the ids belong to, as Search TI names it (for example darkweb/forums, malware/cnc, osi/public_leak, suspicious_ip/tor_node). Free text checked in code: report feeds are pointed to Get Report, compromised/breacheddb to Search Compromised Email, any other unknown name fails before any request.'
+    is_mandatory: true
+-   name: Record IDs
+    default_value: ''
+    type: string
+    description: Up to 10 record ids, separated by commas or line breaks (for example the ids Search TI's insight lists). An id that does not have its collection's form is refused by its position.
+    is_mandatory: true
+-   name: Mask sensitive data
+    default_value: 'false'
+    type: boolean
+    description: 'Off (default): the records reach the result as Group-IB delivers them - passwords, card data, raw posts, git secrets included. On: they are masked with their collection''s rules. A public leak''s dump and its matches (osi/public_leak data and matches) are never masked: the leak is already public. The data lands in the action result and its run history, visible to everyone with access to the case; turn this on if your compliance team requires masking - PCI DSS for card data, GDPR for personal data. Log lines never carry record values, whatever this says.'
+    is_mandatory: false
+-   name: Create insight
+    default_value: 'true'
+    type: boolean
+    description: 'One case insight per run, one line per id saying what the record is. Case-shaped collections (compromised/*, darkweb/forums, osi/public_leak, osi/git_repository): the record''s title line and first date (card numbers as BIN + last 4). Other collections: a fixed set of fields - malware/cnc: the C2 address, malware, threat actor, resolved IPs with ASN, provider and country, platform, first and last seen; ioc/primary: the indicators, risk score, malware, threat actor, source; suspicious_ip/*: what the IP is listed as, country, categories, proxy port and type, VPN name; attacks/*: target or phishing domain, brand, objective, protocol, threat actor, dates (attacks/phishing_kit: the kit hash and dates); malware/signature: the rule name, SID, class, severity, malware and creation date; malware/yara: the rule name, source, malware and creation date - never a rule body; malware/config: malware, a sample hash, dates; osi/vulnerability: CVSS, title, whether an exploit exists - never the proof of concept; hi/open_threats: the source, threat actors, dates and how many IPs, domains, hashes and which CVEs the post names - never its text. Network indicators are defanged (hxxp, [.]) so the insight holds no live link; the exact value is in the result. TLP and severity are shown when the record carries them, and the record''s own portal link when the API returns one (attacks/deface). An empty field is left out; a line is cut at 500 characters. Or why the id was not found or not read. Off: the result JSON only.'
+    is_mandatory: false
+dynamic_results_metadata:
+-   result_example_path: resources/get_ti_record_JsonResult_example.json
+    result_name: JsonResult
+    show_result: true
+default_result_value: 'false'
+creator: a27bf531-e234-4aff-b717-18a554a6a8b9
+simulation_data_json: '{"Entities": []}'
+script_result_name: is_success

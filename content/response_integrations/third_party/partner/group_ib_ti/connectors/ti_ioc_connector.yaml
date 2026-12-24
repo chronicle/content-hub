@@ -1,0 +1,112 @@
+name: TI IoC Connector
+parameters:
+-   name: API login
+    default_value: analyst@example.com
+    type: email
+    description: API login - your email address used to enter the Group-IB TI Portal
+    is_mandatory: true
+    is_advanced: false
+    mode: script
+-   name: API key
+    type: password
+    description: API key - API key, generated at your Group-IB TI Profile
+    is_mandatory: true
+    is_advanced: false
+    mode: script
+-   name: API URL
+    default_value: https://tap.group-ib.com/api/v2/
+    type: string
+    description: API URL - Group-IB TI Portal URL
+    is_mandatory: true
+    is_advanced: false
+    mode: script
+-   name: Verify SSL
+    default_value: true
+    type: boolean
+    description: Whether to verify SSL certificates
+    is_mandatory: true
+    is_advanced: false
+    mode: regular
+-   name: IoC type
+    default_value: network
+    type: string
+    description: 'Which ioc/primary indicators this instance ingests: network (IP addresses, domains,
+        URLs - one event per indicator), file (one event per record with md5, sha1 and sha256) or all
+        (both kinds in one instance: each fetched portion gives up to two alerts, still grouped per type
+        per day, exactly as two single-type instances would). With all, Max records per run, the time
+        budget and Minimum risk score are one shared budget and one threshold for both kinds: a burst
+        of network indicators delays file hashes until the connector catches up. For high volume or a
+        different threshold per kind, run two instances (network and file) instead. Changing it on an
+        existing instance resumes from the stored position (no backfill).'
+    is_mandatory: true
+    is_advanced: false
+    mode: script
+-   name: Minimum risk score
+    type: string
+    description: 'Empty = every indicator. A number 0-100 keeps indicators whose Group-IB risk score is
+        at least that value: it is sent to the API as risk_score=N (keeps records whose highest
+        element scores >= N) and applied per indicator. Indicators without a score are not
+        compared with it: Include unscored IoCs decides about them. The higher the value, the fewer network
+        indicators are kept; file indicators usually carry the top score, so the filter hardly reduces them.'
+    is_mandatory: false
+    is_advanced: false
+    mode: script
+-   name: Include unscored IoCs
+    default_value: true
+    type: boolean
+    description: 'Keep indicators that carry no risk score (most domains) with risk_level = Unknown.
+        Applies with or without Minimum risk score: with a minimum set, the API returns the records
+        whose highest-scored indicator reaches it, and such a record can also hold indicators without
+        a score - they are kept when this is on and dropped when it is off. To receive only indicators
+        scored at or above the minimum, turn this off.'
+    is_mandatory: false
+    is_advanced: false
+    mode: script
+-   name: Start date
+    type: string
+    description: 'First run only: the date to start from, YYYY-MM-DD. Resolved to the collection''s
+        seqUpdate cursor via sequence_list. Default: one day back. Later runs
+        continue from the stored cursor; changing IoC type keeps it too (no backfill - create a new
+        instance to read earlier records of another type).'
+    is_mandatory: false
+    is_advanced: true
+    mode: script
+-   name: Max records per run
+    default_value: '500'
+    type: integer
+    description: 'Upper bound on records fetched in one run (stops on a portion boundary and saves
+        the cursor; the next run continues). Each portion of up to 100 records becomes one alert.'
+    is_mandatory: false
+    is_advanced: true
+    mode: script
+-   name: DeviceProductField
+    default_value: device_product
+    type: string
+    description: The field name used to determine the device product
+    is_mandatory: true
+    is_advanced: false
+    mode: regular
+-   name: EventClassId
+    default_value: event_type
+    type: string
+    description: The field name used to determine the event name (sub-type)
+    is_mandatory: true
+    is_advanced: false
+    mode: regular
+-   name: PythonProcessTimeout
+    default_value: '630'
+    type: string
+    description: The timeout limit (in seconds) for the python process running current
+        script
+    is_mandatory: true
+    is_advanced: false
+    mode: regular
+description: 'Ingests Group-IB ioc/primary indicators (network: IP, domain, URL; file: hashes) as
+    events, one alert per fetched portion, grouped per IoC type per day, case priority from the
+    highest risk score. For tenants without Group-IB SIEM feed ingestion; feeds a playbook that
+    pushes the entities to a blocklist or a SecOps data table.'
+integration: Group-IB-TI
+documentation_link: 'https://tap.group-ib.com/hc/api?scope=integrations&q=en%2FIntegrations%2FCustom%20and%20native%20integrations%2FGoogle%20SecOps%2FGoogle%20SecOps'
+rules: []
+is_connector_rules_supported: true
+creator: a27bf531-e234-4aff-b717-18a554a6a8b9

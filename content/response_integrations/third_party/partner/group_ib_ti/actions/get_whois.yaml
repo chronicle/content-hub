@@ -1,0 +1,17 @@
+name: Get WHOIS
+description: 'WHOIS for each IP and domain entity on the case (utils/graph), trimmed to the fields an analyst acts on: registrar, creation, update and expiry dates, name servers and status for a domain; ASN, country, network name, provider and range for an IP. The registry history is not returned. Registrant names, e-mails, phones and addresses and the raw WHOIS text are dropped; the registry''s free-text descr and isp fields are kept as network context and can name a person on an end-user assignment. Writes GIB_TI_whois_* properties onto the entity (registrar, created, updated, expires, name_servers, asn, country, netname, provider, range, domain, found, too_large, checked_at) and, with Create insight on, one insight per IP or domain looked up; no score. WHOIS is per registered domain, so a host name is reduced to its registrable domain (at most three labels stripped, never below two); whois_domain names the domain whose record was used and a note says so when it differs from the entity. Values are normalised before the lookup (lower-case, no trailing dot, punycode; an IPv6 address in its canonical form). Private addresses, internal host names and CIDR ranges are not looked up. An unknown domain, or an IP with no WHOIS values, is found: false. An answer too large to read (over 8 MiB) is that entity''s condition: what arrived is written, too_large is true and a note says so. An HTTP 400 on one entity''s value is that entity''s note and leaves it in summary.pending; a 400 on every entity ends the run FAILED. A WHOIS route missing at the API URL, utils/graph not granted, 401/403, 429, 5xx, timeouts, TLS failures and an answer of the wrong shape end the run FAILED with the earlier entities written and earlier GIB_TI_whois_* values kept. Up to 60% of the action timeout is spent; the rest is listed in summary.pending.'
+integration_identifier: Group-IB-TI
+parameters:
+-   name: Create insight
+    default_value: 'true'
+    type: boolean
+    description: 'One insight per IP or domain looked up: ASN, country, network and provider, range (IP); registrar, creation, update and expiry dates, name servers (domain); a record too large to read whole or not found says so. A value that is not sent to Group-IB (a private or internal one) gets one insight saying why - once per entity, not again when Enrich IoC, Get Risk Score or Get WHOIS already left that reason on it. Off: the properties and result JSON only.'
+    is_mandatory: false
+dynamic_results_metadata:
+-   result_example_path: resources/get_whois_JsonResult_example.json
+    result_name: JsonResult
+    show_result: true
+default_result_value: 'false'
+creator: a27bf531-e234-4aff-b717-18a554a6a8b9
+simulation_data_json: '{"Entities": ["ADDRESS", "HOSTNAME"]}'
+script_result_name: is_success

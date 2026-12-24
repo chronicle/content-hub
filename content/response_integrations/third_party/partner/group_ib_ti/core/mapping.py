@@ -391,6 +391,33 @@ mapping_config = {
             "admiralty_code": "evaluation.admiraltyCode",
         },
     },
+    "compromised/breacheddb": {
+        "leak": {
+            "__description": "*Breached database",
+            "name": "leakName",
+            "description": "description",
+            "published": "leakPublished",
+            "author": "authors",
+        },
+        "account": {
+            "__description": "*Exposed account (password masked when Mask sensitive data is on)",
+            "e-mail": "email",
+            "password": "password",
+            "e-mail-domain": "addInfo.emailDomain",
+        },
+        "metadata": {
+            "__description": "*Feed metadata",
+            "object-id": "id",
+            "upload-time": "uploadTime",
+            "update-time": "updateTime",
+        },
+        "evaluation": {
+            "__description": "*Evaluation",
+            "severity": "evaluation.severity",
+            "tlp": "evaluation.tlp",
+            "admiralty_code": "evaluation.admiraltyCode",
+        },
+    },
     "compromised/discord": {
         "chat__discord": {
             "__description": "*Compromised chat information",
@@ -537,6 +564,26 @@ mapping_config = {
             "admiralty_code": "evaluation.admiraltyCode",
             "credibility": "evaluation.credibility",
             "reliability": "evaluation.reliability",
+        },
+    },
+    "darkweb/forums": {
+        "post": {
+            "__description": "*Dark web forum post (body masked when Mask sensitive data is on)",
+            "forum": "forum",
+            "topic": "topic",
+            "thread-id": "thread_id",
+            "url": "url",
+            "author": "nickname",
+            "date": "datetime",
+            "language": "lang",
+            "category": "categories",
+            "message": "message",
+        },
+        "metadata": {
+            "__description": "*Feed metadata",
+            "object-id": "id",
+            "message-hash": "message_hash",
+            "upload-time": "uploadTime",
         },
     },
     "hi/open_threats": {

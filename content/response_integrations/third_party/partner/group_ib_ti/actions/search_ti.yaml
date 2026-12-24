@@ -1,0 +1,42 @@
+name: Search TI
+description: 'Where does Group-IB Threat Intelligence mention this value? Each IP, domain, URL and file-hash entity is searched in a fixed list of collections. IP: ioc/primary, malware/cnc, hi/threat, apt/threat, suspicious_ip/* (scanner, tor_node, open_proxy, socks_proxy, vpn), hi/open_threats, attacks/deface, attacks/ddos. Domain: ioc/primary, malware/cnc, hi/threat, apt/threat, attacks/phishing_group, attacks/deface, hi/open_threats, attacks/ddos. URL: ioc/primary, malware/cnc, hi/threat, apt/threat, attacks/phishing_group (by the URL''s host), attacks/deface, hi/open_threats. File hash: ioc/primary, hi/threat, apt/threat, malware/config, hi/open_threats, attacks/phishing_kit. Only records that carry the value as a whole token are kept, masked when Mask sensitive data is on, up to Max records. Collections replaces the list: that is how osi/*, darkweb/forums, compromised/*, malware/malware, malware/signature, malware/yara, the actor feeds and hi/analytic are searched. /search is not asked unless Also ask global search is on. Nothing is written to the entity. The result lists every collection asked with its status, and reports[]: collection, id, title and actor of each hi/threat and apt/threat record (what Get Report takes). Private addresses and internal host names are not searched; a URL''s credentials are never sent. attacks/ddos is searched within your hunting rules. Limits: attacks/phishing_group cannot be searched by IP; a domain ioc/primary holds only as a URL''s host is found by searching the URL. A failed collection is a note on the entity; with nothing found the entity stays in summary.pending, never not found - also when none of its collections answered. When that is every entity the run ends FAILED (check the licence and the API URL, or wait a few minutes: it can be a temporary account-wide block). 401, 429, timeouts, TLS failures and wrong shapes end the run FAILED: finished entities are kept, the entity being searched keeps nothing. Up to 60% of the action timeout is spent; collections not searched in time are named.'
+integration_identifier: Group-IB-TI
+parameters:
+-   name: Collections
+    default_value: ''
+    type: string
+    description: 'Comma-separated collections to search instead of the default list of the entity type (empty = the default list). The list is replaced, not extended: name every collection you want searched. Legacy /search slugs (ioc/common, ioc/common_v3, compromised/breached, apt/threat_v3, hi/threat_v3, malware/phishing_kit, malware/malware_config, osi/git_leak) are accepted and read as their collection. An unknown collection fails the action before any request; the allowed names are the per-feed cap table (README "Per-feed matrix" and core/feed.py FEED_LIMITS).'
+    is_mandatory: false
+-   name: Also ask global search
+    default_value: 'false'
+    type: boolean
+    description: 'Off (default): only the collections on the list (or in Collections) are asked. On: after them, Group-IB /search is asked as well and the collections it names outside the list are pulled too - except the compromised/* collections and the feeds that tokenise the value (malware/signature, malware/config, malware/yara, malware/malware, attacks/phishing_kit), which are reported with their /search count (search_count, the number of token matches - informational, never a match count) and pulled only when named in Collections. /search takes 45-52 s on most values and stops at about 50 s: it is started only when at least 55 s are left in the entity''s share of the time budget. An answer that is late or cut off at about 50 s is used, with a note and a sentence in the insight (other collections may also mention the value). A /search that is not started (less than 55 s left), is rejected (HTTP 400), answers a 5xx or drops the connection is a note in the result only. In all these cases it never leaves the entity pending. A 401, 403, 404, 429, a timeout, a TLS failure or an answer of the wrong shape on /search fails the run; what the list found for the entities already searched is kept in the result.'
+    is_mandatory: false
+-   name: Search tag
+    default_value: ''
+    type: string
+    description: 'Optional field to search instead of the free query: a value t sends q=t:<value> (for example ipv4.ip, domain, hash.sha256). Requires exactly one collection in Collections - field names are per feed, and a run-wide tag answers 500 on darkweb/forums and a silent 0 on others.'
+    is_mandatory: false
+-   name: Max records
+    default_value: '10'
+    type: string
+    description: 'Upper bound (1-500) on the records returned per entity and collection in the result. The feed is paged at its server cap until that many records carry the value or the entity''s share of the time budget is spent.'
+    is_mandatory: false
+-   name: Create insight
+    default_value: 'true'
+    type: boolean
+    description: 'One insight per looked-up entity. Found: one part per collection whose records carry the value whole - hi/threat and apt/threat: the report title, its Report ID and the threat actor (up to 3 reports per collection; the actor''s own Report ID and collection when there is room), followed by "Open a report with Get Report (Report collection + Report ID)."; suspicious_ip/*: plain words (listed as a Tor node / an open proxy / a SOCKS proxy / a VPN exit / a scanner) with the last-seen date; ioc/primary: one line without ids - the number of records, malware, source, first and last seen dates, the highest risk score and, for an IP, the number of URLs on it; every other collection: the number of records, up to 5 record ids (the ids Get TI Record by ID fetches; a safe portal link appended when the record has one) and that feed''s fixed fields (README "Search TI insight"). Not found: "not found in N collections searched" and those collections by name - or "not found in attacks/ddos (searched within your hunting rules)" when attacks/ddos is the only collection that was searched. Collections not searched are named with the reason (the time budget, an HTTP status, a dropped connection, the page cap) - never presented as a negative; a collection that answered 403 or 404 is not named in the insight (it is in the result). With Also ask global search on: the collections /search named that were pulled without a match, or not pulled by policy (shown only when this account is granted them), and a sentence when /search did not finish. Texts from the API are shown without control characters, < > & " and backticks, at most 120 characters each. Never a record body. A value that is not sent to Group-IB (a private or internal one) gets one insight saying why - once per entity, not again when Enrich IoC, Get Risk Score or Get WHOIS already left that reason on it. Search TI itself writes nothing onto the entity, so after it the next action - or its own re-run - says it again. Off: the result JSON only.'
+    is_mandatory: false
+-   name: Mask sensitive data
+    default_value: 'false'
+    type: boolean
+    description: 'Off (default): pulled records reach the result unmasked, compromised/* included - passwords, card data, session cookies and tokens, raw posts, git secrets and exploit proof-of-concept bodies. On: they are replaced with placeholders. A public leak''s dump and its matches (osi/public_leak data and matches) are never masked: the leak is already public. The data is the customer''s own and has already been compromised, so it is not masked by default; it lands in the case (or the action result) and its run history, visible to everyone with access to the case. Turn this on if your compliance team requires masking - PCI DSS for card data, GDPR for personal data. Log lines never carry record values, whatever this says.'
+    is_mandatory: false
+dynamic_results_metadata:
+-   result_example_path: resources/search_ti_JsonResult_example.json
+    result_name: JsonResult
+    show_result: true
+default_result_value: 'false'
+creator: a27bf531-e234-4aff-b717-18a554a6a8b9
+simulation_data_json: '{"Entities": ["ADDRESS", "HOSTNAME", "DestinationURL", "FILEHASH"]}'
+script_result_name: is_success

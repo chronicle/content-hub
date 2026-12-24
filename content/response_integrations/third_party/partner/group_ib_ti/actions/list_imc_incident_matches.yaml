@@ -1,0 +1,27 @@
+name: List IMC Incident Matches
+description: 'The match pointers of one Group-IB IMC incident, per collection: GET imc/incidents/<id> first (its matchCounts are the baseline and prove the id), then one walk of imc/incidents/<id>/matches/<collection> per selected collection - every collection whose count is non-zero, or the ones named in Collections - always sorted SORT_ORDER_DESC (ascending paging is broken server-side), bounded by Max matches per collection and by the action''s time budget (the first collection is always walked). Each collection row carries the TI route its pointers resolve on, the reported count, the listed count, complete (listed equals reported), evidence (served, partial when the bound cut the walk or a later page failed - the pages read are kept and counted, the note names the failure - unavailable when the API answered no matches against a non-zero count - the evidence cutoff: the API no longer serves that collection''s matches for this incident - or not listed when the collection''s route did not answer) and the matches as {collection_item_id, status, matched_at}; the cursors (idInIncident, nextPageToken) are left out. A collection answering 5xx or dropping the connection after its retries is that collection''s note and the others continue; 401/403, 429, timeouts and TLS failures end the run FAILED with the collections listed so far in the result; a renamed matches key is a wrong shape (FAILED), never "evidence unavailable". An unknown incident is found: false on a COMPLETED run once one nothing-matching probe proved the IMC route. Match pointers carry no personal data. The IMC API is read-only.'
+integration_identifier: Group-IB-TI
+parameters:
+-   name: Incident ID
+    default_value: ''
+    type: string
+    description: The incident UUID.
+    is_mandatory: true
+-   name: Collections
+    default_value: ''
+    type: string
+    description: 'Optional comma-separated IMC collection keys (vulnerability, compromisedAccount, compromisedCard, compromisedMaskedCard, compromisedShop, darkWeb, breachedDb, suspiciousPayment, publicLeak, threat, gitLeak). Empty = every collection with a non-zero match count. A named key with a zero count is noted, not walked.'
+    is_mandatory: false
+-   name: Max matches per collection
+    default_value: '100'
+    type: string
+    description: 'How many pointers to list per collection, 1-1000 (default 100 = one server page; each further page is one paced request). Reaching it marks the collection partial.'
+    is_mandatory: false
+dynamic_results_metadata:
+-   result_example_path: resources/list_imc_incident_matches_JsonResult_example.json
+    result_name: JsonResult
+    show_result: true
+default_result_value: 'false'
+creator: a27bf531-e234-4aff-b717-18a554a6a8b9
+simulation_data_json: '{"Entities": []}'
+script_result_name: is_success
