@@ -17,9 +17,10 @@ from __future__ import annotations
 from unittest.mock import MagicMock
 
 import pytest
-from core import consts
-from core.aws_guard_duty_ops import FindingsOperationsMixin
-from core.datamodels import FindingsQuery
+
+from ..core import consts
+from ..core.aws_guard_duty_ops import FindingsOperationsMixin
+from ..core.datamodels import FindingsQuery
 
 
 class _DummyFindingOps(FindingsOperationsMixin):

@@ -487,7 +487,7 @@ class FindingsOperationsMixin(AWSGuardDutyBaseOperations):
                 }
             },
             SortCriteria={
-                "AttributeName": sort_by or "updatedAt",
+                "AttributeName": (sort_by or "").strip() or "updatedAt",
                 "OrderBy": consts.ASC if asc else consts.DESC,
             },
             PaginationConfig=pagination_config,
@@ -581,7 +581,7 @@ class FindingsOperationsMixin(AWSGuardDutyBaseOperations):
             DetectorId=detector_id,
             FindingIds=findings_ids,
             SortCriteria={
-                "AttributeName": sort_by or "updatedAt",
+                "AttributeName": (sort_by or "").strip() or "updatedAt",
                 "OrderBy": consts.ASC if asc else consts.DESC,
             },
         )
