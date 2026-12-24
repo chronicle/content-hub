@@ -131,4 +131,4 @@ class TestScanEntitiesGracefulHandling:
 
         in_scope = action._get_in_scope_entities()
         assert in_scope == ["scanme.nmap.org"]
-        action.logger.warning.assert_called_once()
+        action.logger.warn.assert_called_once()
