@@ -41,9 +41,7 @@ SCRIPT_NAME = "McAfeeMvisionEDR - Remove File"
 
 def find_in_host(entity, hosts):
     for host in hosts:
-        if entity.identifier.lower() == host.hostname.lower() or entity.identifier in [
-            item.ip for item in host.net_interfaces
-        ]:
+        if host.matches_identifier(entity.identifier):
             return host.ma_guid
     return None
 
