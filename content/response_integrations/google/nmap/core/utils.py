@@ -16,6 +16,8 @@ from __future__ import annotations
 import ipaddress
 
 from TIPCommon.transformation import convert_list_to_comma_string
+import re
+import shlex
 from . import constants
 from . import exceptions
 
@@ -56,11 +58,28 @@ def validate_nmap_root_required_options(options_string: str) -> None:
     Raises:
         NmapValidationError: If the Nmap options require root privileges.
     """
-    options: list[str] = options_string.split()
+    if not options_string:
+        return
+
+    try:
+        options: list[str] = shlex.split(options_string)
+    except ValueError as err:
+        raise exceptions.NmapValidationError(
+            f"Malformed Nmap options string: {err}"
+        ) from err
+
     root_required_options: list[str] = []
-    for opt in options:
+    for raw_opt in options:
+        if not raw_opt.startswith("-"):
+            continue
+        opt = raw_opt.split("=", 1)[0]
         if opt in constants.NMAP_ROOT_REQUIRED_OPTIONS:
             root_required_options.append(opt)
+        elif opt.startswith("-") and not opt.startswith("--") and len(opt) > 2:
+            for restricted in constants.NMAP_ROOT_REQUIRED_OPTIONS:
+                if restricted.startswith("-") and not restricted.startswith("--"):
+                    if restricted[1:] in opt[1:] and restricted not in root_required_options:
+                        root_required_options.append(restricted)
 
     if root_required_options:
         raise exceptions.NmapValidationError(
@@ -68,3 +87,29 @@ def validate_nmap_root_required_options(options_string: str) -> None:
             f"'{convert_list_to_comma_string(root_required_options)}' "
             "requires root privileges and are not permitted for this scan."
         )
+
+
+_HOSTNAME_RE = re.compile(
+    r"^(?=.{1,253}$)(?!-)[A-Za-z0-9-]{1,63}(?<!-)(\.(?!-)[A-Za-z0-9-]{1,63}(?<!-))*\.?$"
+)
+
+
+def validate_nmap_target(target: str) -> str:
+    """Validate that an Nmap target is a valid IP/CIDR or hostname and never a CLI flag."""
+    if not target or not isinstance(target, str):
+        raise exceptions.NmapValidationError("Nmap target must be a non-empty string.")
+    cleaned = target.strip()
+    if not cleaned or cleaned.startswith("-"):
+        raise exceptions.NmapValidationError(
+            f"Invalid Nmap target {target!r}: cannot be empty or start with '-'."
+        )
+    try:
+        ipaddress.ip_network(cleaned, strict=False)
+        return cleaned
+    except ValueError:
+        pass
+    if not _HOSTNAME_RE.match(cleaned):
+        raise exceptions.NmapValidationError(
+            f"Invalid Nmap hostname/domain target: {target!r}"
+        )
+    return cleaned

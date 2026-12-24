@@ -24,6 +24,7 @@ from TIPCommon.types import SingleJson
 from TIPCommon.utils import get_entity_original_identifier
 from ..core import constants
 from ..core.NmapManager import NmapManager, NmapScanResult
+from ..core.utils import validate_nmap_target
 from ..core import utils
 
 
@@ -77,6 +78,8 @@ class ScanEntities(Action):
         return NmapManager(self.soar_action)
 
     def _validate_params(self) -> None:
+        if getattr(self.params, "hostname", None):
+            validate_nmap_target(self.params.hostname)
         utils.validate_ip_address(self.params.ip_address)
         utils.validate_nmap_root_required_options(self.params.options)
 
@@ -92,7 +95,7 @@ class ScanEntities(Action):
 
     def _get_in_scope_entities(self) -> list[str]:
         return [
-            get_entity_original_identifier(entity)
+            validate_nmap_target(get_entity_original_identifier(entity))
             for entity in self.soar_action.target_entities
             if entity.entity_type in self.supported_entity_types
         ]
@@ -155,7 +158,7 @@ class ScanEntities(Action):
         for entity in self.soar_action.target_entities:
             if entity.entity_type not in self.supported_entity_types:
                 continue
-            original_id = get_entity_original_identifier(entity)
+            original_id = validate_nmap_target(get_entity_original_identifier(entity))
             if original_id in self.scan_results:
                 entity.additional_properties.update(
                     self.scan_results[original_id]["enrichment_data"]

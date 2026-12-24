@@ -15,6 +15,7 @@
 from __future__ import annotations
 from dataclasses import dataclass
 import shlex
+from .utils import validate_nmap_target
 import subprocess
 
 from TIPCommon.types import ChronicleSOAR
@@ -74,7 +75,7 @@ class NmapManager:
         Returns:
             NmapScanResult: The result of the Nmap scan.
         """
-        command: list[str] = ["nmap"] + shlex.split(options) + ["-oX", "-"] + [target]
+        command: list[str] = ["nmap"] + shlex.split(options) + ["-oX", "-"] + ["--", validate_nmap_target(target)]
         result: subprocess.CompletedProcess = subprocess.run(
             command,
             text=True,
