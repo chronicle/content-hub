@@ -21,7 +21,11 @@ from unittest.mock import MagicMock, patch
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+from soar_sdk.SiemplifyConnectors import SiemplifyConnectorExecution
+from TIPCommon.smp_io import read_ids as tip_read_ids, write_ids as tip_write_ids
+
 from cyberint.connectors import AlertsConnector
+from cyberint.core import UtilsManager
 
 
 class TestCyberintAlertsConnector(unittest.TestCase):
@@ -149,3 +153,66 @@ class TestCyberintAlertsConnector(unittest.TestCase):
             "phishing-alert-123-Default-CyberInt is processing (overflow protection disabled)."
         )
         self.mock_siemplify.LOGGER.info.assert_any_call("Alert alert-123 was created.")
+
+
+class TestCyberintDbBackedIdPersistence(unittest.TestCase):
+    """Tests for DB-backed alert ID persistence across multi-replica pods (b/597377971)."""
+
+    def test_alerts_connector_imports_tipcommon_smp_io(self) -> None:
+        """AlertsConnector must use TIPCommon.smp_io read_ids and write_ids."""
+        assert AlertsConnector.read_ids is tip_read_ids
+        assert AlertsConnector.write_ids is tip_write_ids
+
+    def test_db_backed_ids_prevent_duplicates_across_pods_without_shared_fs(self) -> None:
+        """Two pods with isolated local disks share processed alert IDs via DB context."""
+        shared_db: dict[tuple[str, str], str] = {}
+
+        def make_pod_siemplify(pod_folder: str) -> MagicMock:
+            siemplify = MagicMock(spec=SiemplifyConnectorExecution)
+            siemplify.LOGGER = MagicMock()
+            siemplify.context = MagicMock()
+            siemplify.run_folder = pod_folder
+            siemplify.context.connector_info.identifier = "7fe834e5-4731-4a84-9e4c-b5a115d04bbf"
+            siemplify.get_connector_context_property.side_effect = (
+                lambda identifier, key: shared_db.get((identifier, key))
+            )
+            siemplify.set_connector_context_property.side_effect = (
+                lambda identifier, key, value: shared_db.__setitem__((identifier, key), value)
+            )
+            return siemplify
+
+        pod_a = make_pod_siemplify("/nonexistent/pod-a")
+        pod_b = make_pod_siemplify("/nonexistent/pod-b")
+
+        # Pod A: first run has no stored IDs; processes alert SII2-1328 and persists to DB
+        existing_ids_a = tip_read_ids(pod_a)
+        assert existing_ids_a == []
+        tip_write_ids(pod_a, [*existing_ids_a, "SII2-1328"])
+
+        # Pod B: different pod with no shared filesystem reads SII2-1328 from DB and skips it
+        existing_ids_b = tip_read_ids(pod_b)
+        assert existing_ids_b == ["SII2-1328"]
+
+        alert = MagicMock()
+        alert.id = "SII2-1328"
+        filtered = UtilsManager.filter_old_alerts(pod_b.LOGGER, [alert], existing_ids_b)
+        assert filtered == []
+
+    def test_utils_manager_read_write_ids_delegate_to_db_backed_tipcommon(self) -> None:
+        """UtilsManager.read_ids/write_ids stay backward-compatible for custom connectors."""
+        shared_db: dict[tuple[str, str], str] = {}
+        siemplify = MagicMock(spec=SiemplifyConnectorExecution)
+        siemplify.LOGGER = MagicMock()
+        siemplify.context = MagicMock()
+        siemplify.run_folder = "/nonexistent/custom-pod"
+        siemplify.context.connector_info.identifier = "custom-connector-id"
+        siemplify.get_connector_context_property.side_effect = (
+            lambda identifier, key: shared_db.get((identifier, key))
+        )
+        siemplify.set_connector_context_property.side_effect = (
+            lambda identifier, key, value: shared_db.__setitem__((identifier, key), value)
+        )
+
+        assert UtilsManager.read_ids(siemplify) == []
+        assert UtilsManager.write_ids(siemplify, ["SII2-1325", "SII2-1326"]) is True
+        assert UtilsManager.read_ids(siemplify) == ["SII2-1325", "SII2-1326"]
