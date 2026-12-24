@@ -77,11 +77,11 @@ class ScanEntities(Action):
         return NmapManager(self.soar_action)
 
     def _validate_params(self) -> None:
-        self.params.hostname = self.params.hostname or []
-        self.params.ip_address = self.params.ip_address or []
-        for hostname in self.params.hostname:
+        hostnames = self.params.hostname or []
+        ip_addresses = self.params.ip_address or []
+        for hostname in hostnames:
             utils.validate_nmap_target(hostname)
-        utils.validate_ip_address(self.params.ip_address)
+        utils.validate_ip_address(ip_addresses)
         utils.validate_nmap_root_required_options(self.params.options)
 
     def _perform_action(self, _) -> None:
