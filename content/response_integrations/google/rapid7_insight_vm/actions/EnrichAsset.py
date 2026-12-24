@@ -18,7 +18,7 @@ from soar_sdk.SiemplifyDataModel import EntityTypes
 from soar_sdk.SiemplifyUtils import add_prefix_to_dict, convert_dict_to_json_result_dict
 from soar_sdk.SiemplifyAction import SiemplifyAction
 from ..core.Rapid7Manager import Rapid7Manager
-from TIPCommon import dict_to_flat, flat_dict_to_csv
+from TIPCommon import dict_to_flat, extract_action_param, flat_dict_to_csv
 
 SCRIPT_NAME = "Rapid7InsightVm - Enrich Asset"
 
@@ -35,6 +35,18 @@ def main():
         conf.get("Verify SSL", "false").lower() == "true",
     )
 
+    fields_to_return_raw = extract_action_param(
+        siemplify,
+        param_name="Fields To Return",
+        default_value="",
+        print_value=True,
+    )
+    fields_to_return = {
+        field.strip().lower()
+        for field in (fields_to_return_raw or "").split(",")
+        if field.strip()
+    }
+
     enriched_entities = []
     json_results = {}
 
@@ -49,7 +61,15 @@ def main():
                 asset_details = rapid7_manager.get_asset_by_hostname(entity.identifier)
 
             if asset_details:
-                json_results[entity.identifier] = asset_details
+                json_results[entity.identifier] = (
+                    {
+                        key: value
+                        for key, value in asset_details.items()
+                        if key.lower() in fields_to_return
+                    }
+                    if fields_to_return
+                    else asset_details
+                )
 
                 constructed_asset_details = rapid7_manager.construct_asset_info(
                     asset_details
