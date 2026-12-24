@@ -59,6 +59,10 @@ class VegaDeadlineException(VegaException):
     """The script's own time limit was reached before the request could be sent."""
 
 
+class VegaFeedException(VegaException):
+    """Vega's list of changes went back in time or repeated itself, so it cannot be followed further."""
+
+
 # Errors that say nothing about the ids asked for: credentials, the request budget, Vega being down, the run's time.
 NOT_ABOUT_THE_REQUEST = (
     VegaUnauthorizedException,

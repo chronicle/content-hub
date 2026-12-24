@@ -9,11 +9,14 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from types import ModuleType
 
+    import requests
+    from requests import Response
     from TIPCommon.types import ChronicleSOAR, SingleJson
 
 from .constants import (
@@ -93,7 +96,7 @@ from .vega_events import read_alerts_events
 logger = logging.getLogger(__name__)
 
 
-def _requests() -> Any:
+def _requests() -> ModuleType:
     import requests
 
     return requests
@@ -127,8 +130,8 @@ class VegaManager:
     def __init__(
         self,
         config: VegaClientConfig,
-        logger_instance: Any = None,
-        session: Any = None,
+        logger_instance: object = None,
+        session: requests.Session | None = None,
         rate_limiter: RateLimitController | None = None,
         sleeper: Callable[[float], None] | None = None,
         clock: Callable[[], float] | None = None,
@@ -216,7 +219,7 @@ class VegaManager:
             raise VegaUnavailableException(MSG_SERVER_ERROR)
         raise VegaException("Vega request failed. Please try again.")
 
-    def _send(self, method: str, path: str, **kwargs: Any) -> Any:
+    def _send(self, method: str, path: str, **kwargs: object) -> Response:
         requests = _requests()
         kwargs.setdefault("timeout", self.timeout)
         kwargs.setdefault("verify", self.verify_ssl)
@@ -238,9 +241,10 @@ class VegaManager:
             # Not chained: a refused header is quoted in the error, and the access key is sent in one.
             raise VegaConnectionException(MSG_INVALID_API_ROOT) from None
 
-    def _wait_rate_limit(self, source: str, wait_seconds: int | None = None) -> int:
+    def _wait_rate_limit(self, source: str, wait_seconds: int | None = None, *, inside_answer: bool = False) -> int:
         remaining = None if self.deadline is None else self.deadline - self._clock()
-        wait = self.rate_limiter.on_429(wait_seconds, remaining_seconds=remaining)
+        refused = self.rate_limiter.on_refusal_inside_answer if inside_answer else self.rate_limiter.on_429
+        wait = refused(wait_seconds, remaining_seconds=remaining)
         self.log("warn", "Vega %s rate limit; waiting %s seconds.", source, wait)
         return wait
 
@@ -251,8 +255,8 @@ class VegaManager:
         allow_relogin: bool = True,
         apply_success: bool = True,
         retry_server_errors: bool = True,
-        **kwargs: Any,
-    ) -> Any:
+        **kwargs: object,
+    ) -> Response:
         server_attempts = 0
         while True:
             response = self._send(method, path, **kwargs)
@@ -395,7 +399,7 @@ class VegaManager:
         envelope_key: str,
         records_key: str,
         variables: SingleJson,
-        max_records: int | None = None,
+        max_records: int,
         deadline_monotonic: float | None = None,
         start_offset: int = 0,
         page_size: int | None = None,
@@ -408,13 +412,9 @@ class VegaManager:
             if collected and self._deadline_passed(deadline_monotonic):
                 truncated = True
                 break
-            if max_records is not None and len(collected) >= max_records:
+            if len(collected) >= max_records:
                 break
-            page_limit = requested_page
-            if max_records is not None:
-                page_limit = min(requested_page, max_records - len(collected))
-                if page_limit <= 0:
-                    break
+            page_limit = min(requested_page, max_records - len(collected))
             page_vars = dict(variables)
             page_vars["limit"] = page_limit
             page_vars["offset"] = offset
@@ -424,7 +424,7 @@ class VegaManager:
             if isinstance(error, dict) and (error.get("code") or error.get("message")):
                 message = error.get("message") or "Vega query failed."
                 if is_rate_limit_error(error):
-                    self._wait_rate_limit("GraphQL", retry_after_from_error(error))
+                    self._wait_rate_limit("GraphQL", retry_after_from_error(error), inside_answer=True)
                     continue
                 classified = classify_credential_error(message)
                 if classified:
@@ -434,12 +434,13 @@ class VegaManager:
                 first = error[0] if isinstance(error[0], dict) else {"message": error[0]}
                 message = first.get("message") if isinstance(first, dict) else str(first)
                 if is_rate_limit_error(first):
-                    self._wait_rate_limit("GraphQL", retry_after_from_error(first))
+                    self._wait_rate_limit("GraphQL", retry_after_from_error(first), inside_answer=True)
                     continue
                 classified = classify_credential_error(message)
                 if classified:
                     raise VegaUnauthorizedException(classified)
                 raise VegaException(message or "Vega query failed.")
+            self.rate_limiter.on_answer()
             records = envelope.get(records_key) or []
             if not records:
                 break
@@ -459,15 +460,13 @@ class VegaManager:
             if self._deadline_passed(deadline_monotonic):
                 truncated = True
                 break
-        if max_records is not None:
-            collected = collected[:max_records]
         self.last_fetch_truncated = truncated
-        return collected
+        return collected[:max_records]
 
     def get_alerts(
         self,
         variables: SingleJson,
-        max_records: int | None = None,
+        max_records: int,
         deadline_monotonic: float | None = None,
         start_offset: int = 0,
         page_size: int | None = None,
@@ -546,7 +545,7 @@ class VegaManager:
     def get_incidents(
         self,
         variables: SingleJson,
-        max_records: int | None = None,
+        max_records: int,
         deadline_monotonic: float | None = None,
         start_offset: int = 0,
         page_size: int | None = None,
@@ -650,8 +649,11 @@ class VegaManager:
             request_size = min(max(int(page_size or 1), 1), max_records - len(collected))
             try:
                 envelope = fetch_page(request_size, offset)
-            except Exception:
+            except NOT_ABOUT_THE_REQUEST:
+                raise
+            except Exception as exc:
                 if collected:
+                    self.log("warn", "Stopped paging Vega %s after %s row(s): %s", label, len(collected), exc)
                     break
                 raise
             if not isinstance(envelope, dict):
@@ -659,7 +661,7 @@ class VegaManager:
             error = envelope.get("error") or {}
             if isinstance(error, dict) and (error.get("code") or error.get("message")):
                 if is_rate_limit_error(error):
-                    self._wait_rate_limit("GraphQL", retry_after_from_error(error))
+                    self._wait_rate_limit("GraphQL", retry_after_from_error(error), inside_answer=True)
                     continue
                 if collected:
                     self.log(
@@ -671,6 +673,7 @@ class VegaManager:
                     )
                     break
                 raise VegaException(error.get("message") or f"{label} fetch failed.")
+            self.rate_limiter.on_answer()
             records = envelope.get(records_key) or []
             if isinstance(records, dict):
                 records = [records]

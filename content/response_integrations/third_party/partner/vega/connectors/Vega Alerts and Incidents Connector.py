@@ -28,6 +28,7 @@ from ..core.constants import (
     DEVICE_PRODUCT,
     GROUPING_CHECK_GRACE_RUNS,
     GROUPING_CHECK_PROPERTY_KEY,
+    INGEST_MAX_ALERTS_PER_RUN,
     INGEST_STOP_BUFFER_SECONDS,
     LEGACY_FILTERS_PROPERTY_KEY,
     MAX_ALERTS_IN_CASE_DEFAULT,
@@ -456,7 +457,7 @@ def _build_manager_and_pipeline(
         incident_verdicts=params["incident_verdicts"],
         max_alerts_in_case=max_alerts,
         max_events_in_alert=max_events,
-        max_fetch=TEST_RUN_MAX_FETCH if params.get("is_test_run") else None,
+        max_fetch=TEST_RUN_MAX_FETCH if params.get("is_test_run") else INGEST_MAX_ALERTS_PER_RUN,
         logger_instance=siemplify.LOGGER,
     )
     return manager, pipeline, max_events, notes

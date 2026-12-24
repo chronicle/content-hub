@@ -195,6 +195,9 @@ EVENT_FIELD_MAX_CHARS = 24000
 # Leave this much time to package cases and write the checkpoint before
 # SecOps kills the connector (PythonProcessTimeout).
 INGEST_STOP_BUFFER_SECONDS = 90
+# A run stops before the next incident once it holds this many alerts, and the next run goes on from there. After
+# a quiet night or a long backfill SecOps gets them in portions, and none is dropped for coming in a burst.
+INGEST_MAX_ALERTS_PER_RUN = 500
 SERVER_ERROR_RETRIES = 3
 SERVER_ERROR_WAIT_SECONDS = 2
 # Max Alerts in Case (signals per incident). SecOps groups at most 90 alerts into a case, 20 unless an

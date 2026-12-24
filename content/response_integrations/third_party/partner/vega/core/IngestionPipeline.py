@@ -13,7 +13,7 @@ import logging
 import time
 from collections import deque
 from datetime import timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from .case_content import build_case_description, case_priority, incident_case_title
 from .checkpoint import ConnectorState, signal_key
@@ -127,7 +127,7 @@ class IngestionPipeline:
         max_alerts_in_case: int = MAX_ALERTS_IN_CASE_DEFAULT,
         max_events_in_alert: int | None = None,
         max_fetch: int | None = None,
-        logger_instance: Any = None,
+        logger_instance: object = None,
         clock: Callable[[], float] | None = None,
         now: object = None,
     ) -> None:
@@ -707,7 +707,12 @@ class IngestionPipeline:
         for incident_id in dict.fromkeys(self._failed_now):
             weight = _OWN_FAILURE if self._sent else 1
             self._state.failures[incident_id] = self._state.failures.get(incident_id, 0) + weight
-        position: FeedPosition = self._reached or self._state.position or start
+        reached = self._reached
+        if reached and not reached.offset and time_order(reached.updated_from) <= time_order(start.updated_from):
+            # Nothing was passed. The run started before the saved position by the lookback, and saving that start
+            # would move the position back by another lookback on every such run.
+            reached = None
+        position: FeedPosition = reached or self._state.position or start
         self._state.position = position
         dropped = self._state.prune()
         if dropped:

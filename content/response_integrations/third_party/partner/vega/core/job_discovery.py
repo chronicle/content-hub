@@ -20,6 +20,7 @@ from .case_content import (
 from .exceptions import (
     VegaDeadlineException,
     VegaException,
+    VegaFeedException,
     VegaRateLimitException,
     VegaUnauthorizedException,
 )
@@ -68,22 +69,26 @@ def discover_vega_changes(run: SyncRun) -> None:
     def fetch(updated_from: str, offset: int, limit: int) -> list[SingleJson]:
         return run.vega.get_incident_changes(updated_from, limit=limit, offset=offset)
 
-    for read, (incident, after) in enumerate(read_changes(fetch, start, _FEED_PAGE), start=1):
-        incident_id = str(incident.get("id") or "")
-        if not run.cases_of_incident.get(incident_id) and not find_earlier_case(run, incident):
-            # No lookup left in this run: the position stays before this incident, so the next run asks.
-            break
-        for case_id in run.cases_of_incident.get(incident_id, []):
-            seen = str((run.index["cases"].get(case_id) or {}).get("u") or "")
-            if seen != str(incident.get("lastUpdated") or ""):
-                run.queue(case_id)
-        reached = parse_iso_timestamp(after.updated_from) or saved
-        furthest = parse_iso_timestamp(newest.updated_from) or saved
-        if after.offset or furthest is None or (reached is not None and reached >= furthest):
-            newest = after
-            run.index["feed"] = after.to_json()
-        if read >= _FEED_PAGE * _FEED_MAX_PAGES or run.out_of_time():
-            break
+    try:
+        for read, (incident, after) in enumerate(read_changes(fetch, start, _FEED_PAGE), start=1):
+            incident_id = str(incident.get("id") or "")
+            if not run.cases_of_incident.get(incident_id) and not find_earlier_case(run, incident):
+                # No lookup left in this run: the position stays before this incident, so the next run asks.
+                break
+            for case_id in run.cases_of_incident.get(incident_id, []):
+                seen = str((run.index["cases"].get(case_id) or {}).get("u") or "")
+                if seen != str(incident.get("lastUpdated") or ""):
+                    run.queue(case_id)
+            reached = parse_iso_timestamp(after.updated_from) or saved
+            furthest = parse_iso_timestamp(newest.updated_from) or saved
+            if after.offset or furthest is None or (reached is not None and reached >= furthest):
+                newest = after
+                run.index["feed"] = after.to_json()
+            if read >= _FEED_PAGE * _FEED_MAX_PAGES or run.out_of_time():
+                break
+    except VegaFeedException as exc:
+        # What changed in SecOps still has to reach Vega on this run.
+        run.log.error(f"Later Vega changes are not read on this run; the next run asks again: {exc}")
 
 
 def adopt_earlier_cases(run: SyncRun) -> None:

@@ -74,9 +74,23 @@ class RateLimitController:
         self._fallback_wait = max(int(fallback_wait), 1)
         self._max_consecutive = max_consecutive
         self.consecutive = 0
+        self._refused_inside = 0
 
     def on_success(self) -> None:
         self.consecutive = 0
+
+    def on_answer(self) -> None:
+        """The answer held what was asked for."""
+        self._refused_inside = 0
+
+    def on_refusal_inside_answer(self, wait_seconds: int | None = None, remaining_seconds: float | None = None) -> int:
+        """A refusal Vega wrote into an otherwise good answer. Counted apart: the request itself went well, which
+        starts the other count anew each time."""
+        self._refused_inside += 1
+        if self._refused_inside >= self._max_consecutive:
+            self._refused_inside = 0
+            raise VegaRateLimitException(MSG_RATE_LIMIT)
+        return self.on_429(wait_seconds, remaining_seconds)
 
     def on_429(self, wait_seconds: int | None = None, remaining_seconds: float | None = None) -> int:
         self.consecutive += 1

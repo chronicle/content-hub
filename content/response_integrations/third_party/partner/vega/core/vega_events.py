@@ -81,8 +81,10 @@ def read_alerts_events(
 
     Vega reports a signal whose events it could not read this time (a
     timeout, a failed or throttled query) inside that signal's bucket.
-    Unless ``tolerant``, that is raised: the signal has events, and
-    the caller decides whether to ask again or go on without them.
+    Unless ``tolerant``, that is raised, and so is any failure after the
+    signal's first page: part of a signal's events is never returned as if
+    it were all of them. The caller decides whether to ask again or to go
+    on with what there is.
     """
 
     requested = dedupe_alert_ids(alert_ids)
@@ -132,7 +134,7 @@ def read_alerts_events(
                         "Stopped paging Vega alert events after a partial batch of %s alert(s).",
                         len(page_ids),
                     )
-                    unread.update({alert_id: mask_emails(exc) for alert_id in page_ids if not collected[alert_id]})
+                    unread.update(dict.fromkeys(page_ids, mask_emails(exc)))
                     finished.update(page_ids)
                     continue
                 raise
@@ -141,7 +143,7 @@ def read_alerts_events(
                 error = bucket.get("error") if isinstance(bucket.get("error"), dict) else {}
                 message = mask_emails(error.get("message") or error.get("code"))
                 if message:
-                    if not collected[alert_id] and (is_rate_limit_error(error) or _could_not_read(message)):
+                    if collected[alert_id] or is_rate_limit_error(error) or _could_not_read(message):
                         unread[alert_id] = message
                     if collected[alert_id]:
                         client.log(

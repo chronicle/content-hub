@@ -103,7 +103,7 @@ def comment_time_ms(row: SingleJson | None) -> int:
 
 def _with_origin(prefix: str, text: str, author: object, written: object) -> str:
     """``[Vega] Dana Levi, 2026-12-11 14:44 UTC | <text>``: the copy is posted later than the original was written."""
-    name = _author_name(author).replace(_AUTHOR_SEP, " / ")
+    name = _author_name(author).replace(_AUTHOR_SEP.strip(), "/")
     who = ", ".join(part for part in (name, _written_at(written)) if part)
     if not who and _AUTHOR_SEP in text:
         # Without an origin in front, the copy would be read as if the text up to the separator were one.

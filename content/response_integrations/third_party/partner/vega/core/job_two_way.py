@@ -54,9 +54,9 @@ _OPEN, _CLOSED = "open", "closed"
 # Syncs that wait for SecOps to say how a case was closed before its incident is resolved without a verdict.
 _CLOSURE_READ_RETRIES = 2
 # Later syncs, about three hours of them, on which SecOps may answer without a reason before the case counts as
-# closed without one.
+# closed without one. A closing comment that cannot be read is tried for as long.
 _CLOSURE_EMPTY_ANSWERS = 10
-_OWED_VERDICT = "owed_verdict"
+_OWED_CLOSURE = "owed_verdict"
 
 
 def _note_earlier(copied: list[str], texts: list[str]) -> None:
@@ -329,11 +329,13 @@ def _closing_comment(run: SyncRun, case_id: int | str, row: SingleJson) -> str:
     return comment or read_closing_comment(run.soar, case_id)
 
 
-def secops_closure(run: SyncRun, job_case: JobCase) -> tuple[str, str, str, bool]:
-    """Reason, root cause and closing comment of a closed SecOps case, and whether SecOps told how it was closed."""
+def secops_closure(run: SyncRun, job_case: JobCase) -> tuple[str, str, str | None]:
+    """Reason, root cause and closing comment of a closed SecOps case. Where SecOps does not tell in time, the
+    reason is "" and the comment None: Vega is owed them."""
     case_id = job_case.case_detail.id_
     row: SingleJson = {}
-    reason = root_cause = comment = ""
+    reason = root_cause = ""
+    comment: str | None = None
     try:
         row = _closure_row(run, case_id)
         reason, root_cause = _close_reason(row)
@@ -347,7 +349,10 @@ def secops_closure(run: SyncRun, job_case: JobCase) -> tuple[str, str, str, bool
         if entry["cr"] <= _CLOSURE_READ_RETRIES:
             raise
         if reason:
-            run.log.warn(f"Unable to read the closing comment of case {case_id}; Vega gets the verdict only: {exc}")
+            run.log.warn(
+                f"Unable to read the closing comment of case {case_id}; Vega gets the verdict now and the comment "
+                f"once SecOps shows it: {exc}"
+            )
         else:
             run.log.warn(
                 f"Unable to read how case {case_id} was closed; its incident is resolved now and gets the verdict "
@@ -355,40 +360,73 @@ def secops_closure(run: SyncRun, job_case: JobCase) -> tuple[str, str, str, bool
             )
             with suppress(Exception):
                 comment = _closing_comment(run, case_id, row)
-    return reason, root_cause, comment, bool(reason)
+    return reason, root_cause, comment
 
 
-def _send_owed_verdict(
+def _send_owed_closure(
     run: SyncRun, case_id: int, state: CaseSyncState, incident: SingleJson, owed: SingleJson
 ) -> None:
-    """Give a resolved incident the verdict of a close whose reason SecOps could not tell at the time."""
-    if str(incident.get("verdict") or "") != str(owed.get("v") or ""):
+    """Give a resolved incident what SecOps could not tell when its case was closed: the verdict (``v``, the one the
+    incident had then), the closing comment (``c``), or both."""
+    if "v" in owed and str(incident.get("verdict") or "") != str(owed.get("v") or ""):
         # Someone gave the incident a verdict in Vega after the close: that decision is the newer one.
+        del owed["v"]
+    if "v" not in owed and not owed.get("c"):
         return
-    state.fields[_OWED_VERDICT] = owed
+    state.fields[_OWED_CLOSURE] = owed
+    reason = root_cause = comment = ""
     try:
         row = _closure_row(run, case_id)
-        reason, root_cause = _close_reason(row)
-        comment = _closing_comment(run, case_id, row)
+        try:
+            reason, root_cause = _close_reason(row)
+        except NoCloseReason:
+            if "v" in owed:
+                raise
+        try:
+            comment = _closing_comment(run, case_id, row)
+        except Exception as exc:
+            owed["t"] = int(owed.get("t") or 0) + 1
+            if owed["t"] < _CLOSURE_EMPTY_ANSWERS:
+                raise
+            run.log.warn(
+                f"The closing comment of case {case_id} cannot be read and does not go to Vega; it is on the wall of "
+                f"the case: {exc}"
+            )
     except Exception as exc:
         if isinstance(exc, NoCloseReason):
             owed["e"] = int(owed.get("e") or 0) + 1
             if owed["e"] >= _CLOSURE_EMPTY_ANSWERS:
                 run.log.warn(f"Case {case_id} was closed without a reason; its Vega incident keeps its verdict.")
-                del state.fields[_OWED_VERDICT]
-                return
-        run.log.warn(f"Still unable to read how case {case_id} was closed; its verdict is owed to Vega: {exc}")
-        run.failed_writes.append("verdict")
+                del owed["v"]
+                if not owed.get("c"):
+                    del state.fields[_OWED_CLOSURE]
+                    return
+        what = "verdict" if "v" in owed else "closing comment"
+        run.log.warn(f"Still unable to read how case {case_id} was closed; its {what} is owed to Vega: {exc}")
+        run.failed_writes.append(what)
         return
-    verdict = closure_verdict(
-        reason=reason, root_cause=root_cause, comment=comment, current=str(incident.get("verdict") or "")
-    )
-    # The incident is resolved already, so a verdict it keeps has no resolution left to give a reason to.
-    if verdict and verdict.changes:
-        run.vega.update_incidents({"incidentIds": [str(incident["id"])], "verdict": verdict.as_input()})
-        run.log.info(f"Case {case_id}: Vega incident got the verdict of the close, {reason}.")
-        _remember_own_verdict(state, incident, verdict)
-    del state.fields[_OWED_VERDICT]
+    payload: SingleJson = {}
+    verdict = None
+    if "v" in owed:
+        verdict = closure_verdict(
+            reason=reason, root_cause=root_cause, comment=comment, current=str(incident.get("verdict") or "")
+        )
+        # The incident is resolved already, so a verdict it keeps has no resolution left to give a reason to.
+        if verdict and verdict.changes:
+            payload["verdict"] = verdict.as_input()
+    if owed.get("c") and comment:
+        text = closure_comment_for_vega(reason=reason, root_cause=root_cause, comment=comment)
+        # It is there already when Vega took it and its answer got lost.
+        if comment_fingerprint(text) not in map(
+            comment_fingerprint, vega_comment_texts(incident.get("comments") or [])
+        ):
+            payload["comment"] = text
+    if payload:
+        run.vega.update_incidents({"incidentIds": [str(incident["id"])], **payload})
+        run.log.info(f"Case {case_id}: Vega incident got the {' and the '.join(payload)} of the close.")
+        if verdict and verdict.changes:
+            _remember_own_verdict(state, incident, verdict)
+    del state.fields[_OWED_CLOSURE]
 
 
 def _remember_own_verdict(state: CaseSyncState, incident: SingleJson, verdict: ClosureVerdict) -> None:
@@ -431,10 +469,10 @@ def sync_status(run: SyncRun, job_case: JobCase, state: CaseSyncState, incident:
             else f"Out of step since before this job: case {case_id} is open and Vega incident {name} is "
             "resolved. The job changes neither. Close the case, or reopen the incident in Vega."
         )
-    owed = state.fields.pop(_OWED_VERDICT, None)
+    owed = state.fields.pop(_OWED_CLOSURE, None)
     try:
         if owed and direction is None and vega == secops == _CLOSED:
-            _send_owed_verdict(run, case_id, state, incident, owed)
+            _send_owed_closure(run, case_id, state, incident, owed)
         elif direction == TO_SECOPS and vega == _CLOSED:
             reason, root_cause = map_vega_verdict_to_secops_close(str(incident.get("verdict") or ""))
             alerts = list(detail.alerts or [])
@@ -453,7 +491,12 @@ def sync_status(run: SyncRun, job_case: JobCase, state: CaseSyncState, incident:
             run.log.info(f"Case {case_id}: reopened, the Vega incident was reopened.")
             secops = _OPEN
         elif direction == TO_VEGA and secops == _CLOSED:
-            reason, root_cause, comment, told = secops_closure(run, job_case)
+            reason, root_cause, comment = secops_closure(run, job_case)
+            owed = {
+                **({} if reason else {"v": str(incident.get("verdict") or "")}),
+                **({"c": 1} if comment is None else {}),
+            }
+            comment = comment or ""
             payload: SingleJson = {
                 "incidentIds": [str(incident["id"])],
                 "userStatus": constants.SYNC_RESOLVED_STATUS,
@@ -474,9 +517,9 @@ def sync_status(run: SyncRun, job_case: JobCase, state: CaseSyncState, incident:
                 f"Case {case_id}: Vega incident resolved, the case was closed as {reason or 'unknown'}. {outcome}"
             )
             vega = _CLOSED
-            if not told:
-                state.fields[_OWED_VERDICT] = {"v": str(incident.get("verdict") or "")}
-                run.failed_writes.append("verdict")
+            if owed:
+                state.fields[_OWED_CLOSURE] = owed
+                run.failed_writes.append("verdict" if "v" in owed else "closing comment")
             if verdict:
                 _remember_own_verdict(state, incident, verdict)
         elif direction == TO_VEGA:

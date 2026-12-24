@@ -9,6 +9,7 @@ import pytest
 from vega.core.alert_event_mapping import build_vega_alert_event_dict
 from vega.core.AlertPackager import event_start_end
 from vega.core.mapping import normalize_alert_event
+from vega.tests.sim.modules import connector_module
 
 if TYPE_CHECKING:
     from vega.tests.sim.world import World
@@ -17,12 +18,25 @@ SECOPS_EVENT_FIELD_LIMIT = 25_000
 
 
 @pytest.mark.parametrize("timeout", ["180", "110"], ids=["180_seconds", "110_seconds"])
-def test_a_short_but_valid_script_timeout_still_ingests(world: World, timeout) -> None:
+def test_a_short_but_valid_script_timeout_still_ingests(world: World, timeout: str) -> None:
     """30 to 3600 is accepted; at 110 or less the run budget is never above the 20 second per-incident reserve."""
     world.connector_params["python_timeout"] = timeout
     incident = world.vega.add_incident("Account takeover", signals=1)
     world.cycle(10, job=False)
     assert len(world.secops.cases_of(incident.id)) == 1, f"no case, and errors logged: {world.logger.messages('error')}"
+
+
+def test_a_burst_reaches_secops_in_portions_and_completely(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(connector_module, "INGEST_MAX_ALERTS_PER_RUN", 20)
+    incidents = [world.vega.add_incident(f"Burst {index}", signals=3) for index in range(60)]
+    sizes = []
+    for _run in range(12):
+        sizes.append(len(world.run_connector()))
+        world.cycle(1, connector=False, job=False)
+    assert max(sizes) < 20 + 3
+    assert sum(sizes) == 60 * 3
+    assert not world.secops.duplicate_ticket_ids()
+    assert all(len(world.secops.cases_of(incident.id)) == 1 for incident in incidents)
 
 
 def test_no_event_field_is_longer_than_secops_keeps() -> None:

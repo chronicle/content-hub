@@ -7,21 +7,23 @@ from typing import TYPE_CHECKING, Never
 
 import pytest
 
-from vega.tests.sim.modules import constants, job_step_modules
+from vega.tests.sim.modules import constants, job_step_modules, manager_module
 from vega.tests.sim.secops import CLOSED
 from vega.tests.sim.vega import _error
 
 if TYPE_CHECKING:
+    from TIPCommon.types import SingleJson
+
     from vega.tests.sim.world import World
 
 JOB_ID = "Vega - Sync Cases_job-1"
 
 
-def _index(world: World):
+def _index(world: World) -> object:
     return json.loads(world.secops.job_context[(JOB_ID, constants.JOB_INDEX_CONTEXT_KEY)])
 
 
-def _one_case(world: World, **fields):
+def _one_case(world: World, **fields) -> tuple[object, object]:
     incident = world.vega.add_incident("Account takeover", signals=2, **fields)
     world.settle()
     return incident, world.secops.case_of(incident.id)
@@ -64,7 +66,7 @@ def test_an_analyst_change_made_while_a_vega_lookup_fails_is_not_lost(
     world.secops.analyst_assign(case, "u-omar")
     real = world.vega._getIncidents
 
-    def flaky(query, variables):
+    def flaky(query: str, variables: SingleJson) -> SingleJson:
         if variables.get("incidentIds") or variables.get("vegaIncidentIds"):
             return _error("upstream request timeout", error_code_name="INTERNAL_SERVER_ERROR")
         return real(query, variables)
@@ -97,7 +99,7 @@ def test_a_close_is_still_sent_after_vega_failed_for_longer_than_the_first_retri
     assert incident.user_status == "RESOLVED"
 
 
-def _runs_45_minutes_apart(world: World, runs) -> None:
+def _runs_45_minutes_apart(world: World, runs: int) -> None:
     for _ in range(runs):
         world.cycle(1, connector=False)
         world.wait(45 * 60)
@@ -121,7 +123,7 @@ def test_a_close_made_while_vega_could_not_be_read_for_twenty_minutes_is_sent_af
     incident, case = _one_case(world)
     served = world.vega._getIncidents
 
-    def fails_by_id(query, variables):
+    def fails_by_id(query: str, variables: SingleJson) -> SingleJson:
         if variables.get("incidentIds") or variables.get("vegaIncidentIds"):
             return _error("Internal server error", error_code_name="INTERNAL_SERVER_ERROR")
         return served(query, variables)
@@ -144,11 +146,11 @@ def test_a_case_that_waits_for_a_slow_retry_does_not_hold_back_the_listing_of_ch
     assert int(world.secops.job_context[(JOB_ID, world._soar_job.TIMESTAMP_KEY)]) >= case.updated_ms
 
 
-def _closure_unreadable(world: World):
+def _closure_unreadable(world: World) -> SingleJson:
     served = world._soar_job.get_case_closure_details
     outage = {"on": True}
 
-    def get_case_closure_details(case_ids):
+    def get_case_closure_details(case_ids: list[str]) -> list[SingleJson] | None:
         if outage["on"]:
             raise RuntimeError("502 Server Error: Bad Gateway")
         return served(case_ids)
@@ -195,7 +197,7 @@ def test_a_late_close_reason_that_agrees_with_the_verdict_changes_nothing(world:
     assert incident.verdict == "SUSPICIOUS"
 
 
-def _closure_answers(world: World, rows):
+def _closure_answers(world: World, rows: list[SingleJson]) -> SingleJson:
     """SecOps answers without an error, and what it answers does not say how the case was closed."""
     served = world._soar_job.get_case_closure_details
     answer = {"rows": rows}
@@ -211,7 +213,7 @@ _WITHOUT_A_REASON = pytest.mark.parametrize(
 
 
 @_WITHOUT_A_REASON
-def test_a_close_waits_for_a_reason_secops_shows_a_moment_later(world: World, rows) -> None:
+def test_a_close_waits_for_a_reason_secops_shows_a_moment_later(world: World, rows: list[SingleJson]) -> None:
     """Resolved at once, the incident would keep Suspicious and Vega would never get the analyst's reasoning."""
     incident, case = _one_case(world, ai_verdict="SUSPICIOUS")
     world.secops.analyst_close(case, "NotMalicious", "Legit action", "Confirmed with the user.")
@@ -244,7 +246,9 @@ def test_a_close_that_keeps_suspicious_still_teaches_vega_when_its_reason_shows_
 
 
 @_WITHOUT_A_REASON
-def test_a_close_whose_reason_shows_after_the_incident_was_resolved_still_sets_the_verdict(world: World, rows) -> None:
+def test_a_close_whose_reason_shows_after_the_incident_was_resolved_still_sets_the_verdict(
+    world: World, rows: list[SingleJson]
+) -> None:
     incident, case = _one_case(world, ai_verdict="SUSPICIOUS")
     world.secops.analyst_close(case, "NotMalicious", "Legit action", "Confirmed with the user.")
     answer = _closure_answers(world, rows)
@@ -280,7 +284,7 @@ def test_a_closing_comment_secops_could_not_show_at_first_becomes_the_reasoning(
     served = world.secops.read_closing_comment
     outage = {"on": True}
 
-    def read_closing_comment(soar, case_id):
+    def read_closing_comment(soar: object, case_id: int) -> str | None:
         if outage["on"]:
             raise RuntimeError("502 Server Error: Bad Gateway")
         return served(soar, case_id)
@@ -294,6 +298,55 @@ def test_a_closing_comment_secops_could_not_show_at_first_becomes_the_reasoning(
     assert world.vega.verdicts_received[0]["reasoning"].endswith("Confirmed with the user.")
 
 
+@pytest.mark.parametrize(
+    ("before", "reason", "after"), [("SUSPICIOUS", "NotMalicious", "BENIGN"), ("MALICIOUS", "Malicious", "MALICIOUS")]
+)
+def test_a_closing_comment_secops_shows_only_after_the_incident_was_resolved_still_reaches_vega_once(
+    world: World, monkeypatch: pytest.MonkeyPatch, before: str, reason: str, after: str
+) -> None:
+    incident, case = _one_case(world, ai_verdict=before)
+    world.secops.analyst_close(case, reason, "Other", "Confirmed with the user.")
+    _closure_answers(world, [{"reason": reason, "rootCause": "Other"}])
+    served = world.secops.read_closing_comment
+    outage = {"on": True}
+
+    def read_closing_comment(soar: object, case_id: int) -> str:
+        if outage["on"]:
+            raise ValueError("unexpected answer to the closing comment")
+        return served(soar, case_id)
+
+    monkeypatch.setattr(job_step_modules["two_way"], "read_closing_comment", read_closing_comment)
+    world.cycle(10, connector=False)
+    assert incident.user_status == "RESOLVED"
+    assert not any("Confirmed with the user." in row["text"] for row in incident.comments)
+    outage["on"] = False
+    _runs_45_minutes_apart(world, 6)
+    assert len([row for row in incident.comments if "Confirmed with the user." in row["text"]]) == 1
+    assert (incident.analyst_verdict or incident.verdict) == after
+    comments = len(incident.comments)
+    _runs_45_minutes_apart(world, 4)
+    assert len(incident.comments) == comments
+
+
+def test_a_closing_comment_that_stays_unreadable_is_named_in_the_log_and_then_left_alone(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    incident, case = _one_case(world, ai_verdict="SUSPICIOUS")
+    world.secops.analyst_close(case, "NotMalicious", "Legit action", "Confirmed with the user.")
+    _closure_answers(world, [{"reason": "NotMalicious", "rootCause": "Legit action"}])
+
+    def unreadable(soar: object, case_id: int) -> Never:
+        raise ValueError("unexpected answer to the closing comment")
+
+    monkeypatch.setattr(job_step_modules["two_way"], "read_closing_comment", unreadable)
+    _runs_45_minutes_apart(world, 20)
+    assert incident.user_status == "RESOLVED"
+    assert [line for line in world.logger.messages("warn") if "it is on the wall of the case" in line]
+    world.logger.lines.clear()
+    _runs_45_minutes_apart(world, 6)
+    assert not world.logger.messages("warn") and not world.logger.messages("error")
+
+
 def test_a_closing_comment_secops_never_shows_does_not_hold_the_resolution_back(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -301,7 +354,7 @@ def test_a_closing_comment_secops_never_shows_does_not_hold_the_resolution_back(
     world.secops.analyst_close(case, "NotMalicious", "Legit action", "Confirmed with the user.")
     _closure_answers(world, [{"reason": "NotMalicious", "rootCause": "Legit action"}])
 
-    def unreadable(soar, case_id) -> Never:
+    def unreadable(soar: object, case_id: int) -> Never:
         raise RuntimeError("502 Server Error: Bad Gateway")
 
     monkeypatch.setattr(job_step_modules["two_way"], "read_closing_comment", unreadable)
@@ -389,3 +442,16 @@ def test_a_case_secops_could_not_serve_once_is_read_again(world: World) -> None:
     world.secops.failing.clear()
     world.cycle(10)
     assert incident.user_status == "RESOLVED"
+
+
+def test_a_vega_feed_that_cannot_be_followed_does_not_keep_secops_changes_from_vega(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    incident, case = _one_case(world)
+    repeated = [{"id": incident.id, "lastUpdated": "2020-01-01T00:00:00Z"}] * 100
+    monkeypatch.setattr(manager_module.VegaManager, "get_incident_changes", lambda *_args, **_kwargs: repeated)
+    world.secops.analyst_assign(case, "u-dana")
+    world.cycle(2, connector=False)
+    assert incident.assignees == ["dana@example.com"]
+    assert any("Later Vega changes are not read" in line for line in world.logger.messages("error"))
+    assert not world.job_failures

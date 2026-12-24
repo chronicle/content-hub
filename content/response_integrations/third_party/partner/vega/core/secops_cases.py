@@ -50,12 +50,14 @@ BY_SYSTEM, BY_AUTOMATION, BY_PERSON = "system", "automation", "person"
 _REOPEN_RESET_MS = 5000
 _SETTINGS_PAGE_SIZE = 1000
 _CASE_CLOSED_KIND = 9
-_COMMENT_LABEL_RE = re.compile(r"^Comment:", re.MULTILINE)
-# SecOps writes these below the analyst's comment when it records a close.
+_COMMENT_LABEL_RE = re.compile(r"^Comment:[ ]?", re.MULTILINE)
+# When SecOps records a close it writes a space, a line break and these lines, in this order, below the
+# analyst's comment. Listed from the last one up.
 _CLOSE_RECORD_ENDINGS = (
-    "all attached playbooks and playbook blocks have been terminated",
     "all alerts were closed",
+    "all attached playbooks and playbook blocks have been terminated",
 )
+_CLOSE_RECORD_SEPARATOR = " \n"
 _PRODUCT_CATEGORY = "PRODUCT_NAME"
 _GROUP_BY_SOURCE_ID = "SOURCE_GROUPING_IDENTIFIER"
 _DATA_FIELDS = ("activityData", "newValue")
@@ -183,7 +185,8 @@ def read_closing_comment(soar: ChronicleSOAR, case_id: int | str) -> str:
     validate_response(response, validate_json=True)
     answer = response.json()
     if "objectsList" in answer:
-        closed = (row for row in answer["objectsList"] or [] if row.get("activityKind") == _CASE_CLOSED_KIND)
+        rows = [row for row in answer["objectsList"] or [] if isinstance(row, dict)]
+        closed = (row for row in rows if row.get("activityKind") == _CASE_CLOSED_KIND)
         _, *after_label = _COMMENT_LABEL_RE.split(str(next(closed, {}).get("description") or ""), maxsplit=1)
         text = "".join(after_label)
     else:
@@ -193,11 +196,19 @@ def read_closing_comment(soar: ChronicleSOAR, case_id: int | str) -> str:
         if not isinstance(data, dict):
             raise ValueError(f"unexpected answer to the closing comment of case {case_id}")
         text = str(data.get("comment") or "")
-    lines = text.splitlines()
-    if not lines or not lines[0].strip():
+    return _analysts_words(text)
+
+
+def _analysts_words(recorded: str) -> str:
+    """The closing comment without the lines SecOps wrote below it. Each of those is taken off once and only from
+    the end, so a line of the analyst's own that reads like one stays."""
+    if recorded.startswith(_CLOSE_RECORD_SEPARATOR):
         return ""
-    endings = (at for at, line in enumerate(lines) if line.strip().casefold().startswith(_CLOSE_RECORD_ENDINGS))
-    return "\n".join(lines[: next(endings, len(lines))]).strip()
+    lines = recorded.rstrip().splitlines()
+    for ending in _CLOSE_RECORD_ENDINGS:
+        if lines and lines[-1].strip().casefold().startswith(ending):
+            lines.pop()
+    return "\n".join(lines).strip()
 
 
 def _expand(fields: list[str]) -> SingleJson | None:
@@ -380,8 +391,9 @@ def list_secops_users(soar: ChronicleSOAR) -> list[SingleJson]:
                 users[key] = row
                 added += 1
         if is_unified_platform() or not added or len(rows) < _USER_PAGE_SIZE:
-            break
-    return list(users.values())
+            return list(users.values())
+    # A case owner missing from a list cut short would look like nobody, and be taken off the Vega incident.
+    raise ValueError("SecOps has more users than this job reads")
 
 
 def read_case_comments(soar: ChronicleSOAR, case_id: int) -> list[SingleJson]:

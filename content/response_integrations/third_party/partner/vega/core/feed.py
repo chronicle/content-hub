@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable, Iterator
 
+from .exceptions import VegaFeedException
 from .utils import parse_iso_timestamp, time_order
 
 if TYPE_CHECKING:
@@ -61,6 +62,24 @@ def _same_instant(left: str, right: str) -> bool:
     return parsed_left is not None and parsed_left == parsed_right
 
 
+def _resume_times(page: list[SingleJson], instant: str) -> list[str]:
+    """For each incident of a page, the time to read from once it is handled: no incident after it is earlier.
+
+    On a page in order that is the incident's own time. One without a readable
+    time counts as changed at the last time read before it: it is known to be
+    no earlier. The result never goes back before ``instant``, where
+    everything has been handled.
+    """
+    times: list[str] = []
+    for item in page:
+        times.append(_changed_at(item) or (times[-1] if times else instant))
+    resume: list[str] = []
+    for value in reversed(times):
+        earliest = min(value, resume[-1], key=time_order) if resume else value
+        resume.append(max(earliest, instant, key=time_order))
+    return resume[::-1]
+
+
 def read_changes(
     fetch_page: FetchPage,
     start: FeedPosition,
@@ -83,6 +102,10 @@ def read_changes(
     This relies on one property of Vega: incidents that share a lastUpdated
     value were written by one statement, so none joins that value after the
     reader has paged into it.
+
+    Every request moves on in time or brings an incident not read before.
+    An answer that goes back in time, or repeats itself, is an error and not
+    the end: whoever reads must learn that later changes were not reached.
     """
     limit = max(int(page_size), 1)
     instant = start.updated_from
@@ -96,34 +119,40 @@ def read_changes(
             known = [
                 index
                 for index, item in enumerate(raw)
-                if _record_id(item) in read_here and _same_instant(_changed_at(item), instant)
+                if _record_id(item) in read_here and _same_instant(_changed_at(item) or instant, instant)
             ]
             if not known and first:
                 offset = first
                 continue
-        for index, incident in enumerate(raw, start=first):
-            changed_at = _changed_at(incident) or instant
-            if not _same_instant(changed_at, instant):
-                yield incident, FeedPosition(changed_at, 0)
+        found_new = False
+        for index, (incident, resume) in enumerate(zip(raw, _resume_times(raw, instant), strict=True), start=first):
+            if not _same_instant(_changed_at(incident) or instant, instant):
+                yield incident, FeedPosition(resume, 0)
                 continue
             identifier = _record_id(incident)
             if identifier in read_here:
                 continue
             if identifier:
                 read_here.add(identifier)
-            if identifier and index + 1 >= limit * _BURST_PAGES:
+                found_new = True
+            if not _same_instant(resume, instant):
+                yield incident, FeedPosition(resume, 0)
+            elif identifier and index + 1 >= limit * _BURST_PAGES:
                 yield incident, FeedPosition(instant, index + 1, identifier)
             else:
                 yield incident, FeedPosition(instant, 0)
         if len(raw) < wanted:
             return
-        last = _changed_at(raw[-1])
-        # Vega sorts by this time. A page that ends without one, or earlier than it was asked from, cannot be
-        # followed: the same pages would come again. The next run continues from the saved position.
-        if time_order(last) < time_order(instant) and not _same_instant(last, instant):
-            return
+        last = next((value for value in map(_changed_at, reversed(raw)) if value), instant)
         if _same_instant(last, instant):
             offset = first + len(raw)
+            # The next page may still lie within what was read before. Past that, it has to bring something new.
+            if not found_new and offset > len(read_here):
+                raise VegaFeedException(
+                    f"Vega returned the same changed incidents again when asked for more from {instant}."
+                )
+        elif time_order(last) < time_order(instant):
+            raise VegaFeedException(f"Vega returned incidents changed at {last} when asked for changes from {instant}.")
         else:
             instant, offset = last, 0
-            read_here = {_record_id(item) for item in raw if _same_instant(_changed_at(item), last)} - {""}
+            read_here = {_record_id(item) for item in raw if _same_instant(_changed_at(item) or last, last)} - {""}

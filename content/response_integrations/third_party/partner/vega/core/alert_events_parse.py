@@ -129,6 +129,26 @@ def events_for_alert_bucket(results: object, alert_id: str) -> tuple[list[Single
     return kept, dropped
 
 
+def _bucket_rows(results: object, alert_id: str, log: Callable[..., None]) -> tuple[list[SingleJson], int]:
+    """The events of one alert, and how many rows Vega returned for it, those of other alerts included."""
+    kept, dropped = events_for_alert_bucket(results, alert_id)
+    if dropped:
+        log(
+            "warn",
+            "Dropped %s getAlertsEvents row(s) for alert %s because they were tagged with a different alert id.",
+            dropped,
+            alert_id,
+        )
+    if not kept and results not in (None, "", [], {}):
+        log(
+            "warn",
+            "getAlertsEvents returned results that did not parse to events (alertId=%s, type=%s).",
+            alert_id,
+            type(results).__name__,
+        )
+    return kept, len(kept) + dropped
+
+
 def dedupe_alert_ids(alert_ids: list[str]) -> list[str]:
     unique: list[str] = []
     seen: set[str] = set()
@@ -189,26 +209,10 @@ def buckets_from_alerts_events(
                     "present": True,
                 }
                 continue
-            raw_results = item.get("results")
-            parsed, dropped = events_for_alert_bucket(raw_results, alert_id)
-            if dropped:
-                log(
-                    "warn",
-                    "Dropped %s getAlertsEvents row(s) for alert %s because "
-                    "they were tagged with a different alert id.",
-                    dropped,
-                    alert_id,
-                )
-            if not parsed and raw_results not in (None, "", [], {}):
-                log(
-                    "warn",
-                    "getAlertsEvents returned results that did not parse to events (alertId=%s, type=%s).",
-                    alert_id,
-                    type(raw_results).__name__,
-                )
+            parsed, returned = _bucket_rows(item.get("results"), alert_id, log)
             buckets[alert_id] = {
                 "results": parsed,
-                "returned": len(parsed) + dropped,
+                "returned": returned,
                 "total": item.get("total"),
                 "error": {},
                 "present": True,
@@ -217,34 +221,16 @@ def buckets_from_alerts_events(
 
     if len(requested) == 1:
         alert_id = requested[0]
-        error = {}
-        if isinstance(envelope, dict) and isinstance(envelope.get("error"), dict):
-            error = envelope.get("error") or {}
-        raw_results = envelope.get("results") if isinstance(envelope, dict) else None
+        envelope = envelope if isinstance(envelope, dict) else {}
+        error = envelope.get("error") if isinstance(envelope.get("error"), dict) else {}
         parsed: list[SingleJson] = []
         returned = 0
         if not (error.get("code") or error.get("message")):
-            parsed, dropped = events_for_alert_bucket(raw_results, alert_id)
-            returned = len(parsed) + dropped
-            if dropped:
-                log(
-                    "warn",
-                    "Dropped %s getAlertsEvents row(s) for alert %s because "
-                    "they were tagged with a different alert id.",
-                    dropped,
-                    alert_id,
-                )
-            if not parsed and raw_results not in (None, "", [], {}):
-                log(
-                    "warn",
-                    "getAlertsEvents returned results that did not parse to events (alertId=%s, type=%s).",
-                    alert_id,
-                    type(raw_results).__name__,
-                )
+            parsed, returned = _bucket_rows(envelope.get("results"), alert_id, log)
         buckets[alert_id] = {
             "results": parsed,
             "returned": returned,
-            "total": envelope.get("total") if isinstance(envelope, dict) else None,
+            "total": envelope.get("total"),
             "error": error,
             "present": True,
         }

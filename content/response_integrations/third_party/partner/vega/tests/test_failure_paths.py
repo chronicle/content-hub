@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable
 
 import pytest
 import requests
@@ -22,6 +22,7 @@ from vega.core.exceptions import (
     VegaValidationException,
 )
 from vega.core.feed import FeedPosition, read_changes
+from vega.core.IngestionPipeline import IngestionPipeline
 from vega.core.rate_limit import RateLimitController, parse_retry_after_seconds
 from vega.core.utils import parse_backfill_days, parse_lookback_minutes
 from vega.core.vega_events import read_alerts_events
@@ -31,9 +32,13 @@ from vega.tests.sim.secops import OPEN
 from vega.tests.sim.vega import _error
 
 if TYPE_CHECKING:
+    from TIPCommon.types import SingleJson
+
     from vega.tests.sim.world import World
 
 KEY_ID, KEY = "key-id-3f2a", "key-value-9c1b"
+OLD = "2026-12-01T00:00:00Z"
+CLOSE_ENDING = " \nAll attached playbooks and playbook blocks have been terminated.\nAll Alerts were closed."
 
 
 def _uuid(index: int) -> str:
@@ -75,7 +80,7 @@ def _client(answer: int | Exception) -> tuple[VegaManager, _Session]:
         lambda client: client.update_alerts({"alertIds": ["a"], "comment": "Confirmed"}),
     ],
 )
-def test_a_write_that_would_count_twice_is_sent_once_when_vega_answers_with_a_server_error(write) -> None:
+def test_a_write_that_would_count_twice_is_sent_once_when_vega_answers_with_a_server_error(write: Callable) -> None:
     client, session = _client(502)
     with pytest.raises(VegaUnavailableException):
         write(client)
@@ -90,7 +95,7 @@ def test_a_write_that_would_count_twice_is_sent_once_when_vega_answers_with_a_se
         lambda client: client.modify_incident_labels("a", ["b"], attach=True),
     ],
 )
-def test_a_request_with_the_same_result_every_time_is_repeated_after_a_server_error(call) -> None:
+def test_a_request_with_the_same_result_every_time_is_repeated_after_a_server_error(call: Callable) -> None:
     client, session = _client(502)
     with pytest.raises(VegaUnavailableException):
         call(client)
@@ -98,7 +103,7 @@ def test_a_request_with_the_same_result_every_time_is_repeated_after_a_server_er
 
 
 @pytest.mark.parametrize(("sources", "target"), [([], "b"), (["a"], "")])
-def test_a_merge_without_a_source_or_a_target_is_not_sent(sources, target) -> None:
+def test_a_merge_without_a_source_or_a_target_is_not_sent(sources: list[str], target: str) -> None:
     client, session = _client(200)
     with pytest.raises(VegaValidationException):
         client.merge_incidents(sources, target)
@@ -124,7 +129,7 @@ def test_no_settings_object_shows_the_access_key() -> None:
     ("value", "seconds"),
     [("inf", None), ("nan", None), ("1e999", None), ("-3", None), ("0", None), ("0.4", 1), ("12.2", 13), (24, 24)],
 )
-def test_a_retry_after_value_becomes_whole_seconds_or_nothing(value, seconds) -> None:
+def test_a_retry_after_value_becomes_whole_seconds_or_nothing(value: int | str, seconds: int | None) -> None:
     assert parse_retry_after_seconds(value) == seconds
 
 
@@ -137,6 +142,39 @@ def test_without_a_time_limit_of_its_own_a_script_does_not_wait_longer_than_a_mi
     limiter.on_success()
     assert limiter.on_429(120, remaining_seconds=600) == 120
     assert waits == [60, 120]
+
+
+def test_vega_throttling_inside_a_good_answer_ends_a_script_without_a_time_limit() -> None:
+    """The request itself goes well each time, so the count of refused requests alone never ends the wait."""
+    client, _session = _client(200)
+    asked: list[str] = []
+
+    def answer(key: str) -> SimpleNamespace:
+        asked.append(key)
+        assert len(asked) < 50, "the script waits forever"
+        body = {"data": {key: {"error": {"code": "TOO_MANY_REQUESTS", "message": "Rate limit exceeded"}}}}
+        return SimpleNamespace(status_code=200, text="", headers={}, json=lambda: body)
+
+    client._jwt = "session"
+    client.session = SimpleNamespace(request=lambda *_args, **_kwargs: answer("getIncidentTimeline"))
+    with pytest.raises(VegaRateLimitException):
+        client.get_all_incident_timeline("incident-1")
+    client.session = SimpleNamespace(request=lambda *_args, **_kwargs: answer("getAlerts"))
+    with pytest.raises(VegaRateLimitException):
+        client.get_alerts({}, max_records=5)
+
+
+def test_a_timeline_vega_stopped_answering_is_not_returned_as_the_whole_timeline() -> None:
+    client, _session = _client(200)
+
+    def page(_incident_id: str, limit: int, offset: int) -> dict:
+        if offset:
+            raise VegaUnavailableException("down")
+        return {"events": [{"title": "Sign-in"}] * limit, "total": limit * 3}
+
+    client.get_incident_timeline = page
+    with pytest.raises(VegaUnavailableException):
+        client.get_all_incident_timeline("incident-1")
 
 
 # ------------------------------------------------------------------ raw events
@@ -169,6 +207,27 @@ def test_an_incident_that_goes_on_without_all_its_events_keeps_the_ones_read_bef
     assert len(read_alerts_events(client, [_uuid(1)], page_size=2)[_uuid(1)]) == 2
 
 
+@pytest.mark.parametrize("inside_the_answer", [False, True])
+def test_part_of_a_signals_events_is_never_returned_as_all_of_them(inside_the_answer: bool) -> None:
+    """Vega refuses the second page, for a reason that says nothing about its own health."""
+    client = _Events(VegaException("alert events could not be retrieved"))
+    if inside_the_answer:
+        first_page = client.graphql
+
+        def graphql(query: str, variables: dict) -> dict:
+            try:
+                return first_page(query, variables)
+            except VegaException as error:
+                refused = {"alertId": _uuid(1), "results": [], "error": {"message": str(error)}}
+                return {"getAlertsEvents": {"alerts": [refused]}}
+
+        client.graphql = graphql
+    with pytest.raises(VegaException, match="could not read the events of 1 signal"):
+        read_alerts_events(client, [_uuid(1)], page_size=2, tolerant=False)
+    client.asked = 0
+    assert len(read_alerts_events(client, [_uuid(1)], page_size=2)[_uuid(1)]) == 2
+
+
 def test_an_address_in_vegas_error_is_masked_in_the_log() -> None:
     client = _Events(VegaException("unused"))
     client.graphql = lambda _query, _variables: {
@@ -192,13 +251,75 @@ def _pages(*pages: list[dict]) -> tuple[list[tuple[str, int, int]], object]:
     return asked, fetch
 
 
-@pytest.mark.parametrize("last", ["2026-12-01T00:00:00Z", "soon"])
-def test_a_page_that_ends_before_it_was_asked_from_ends_the_run(last) -> None:
-    page = [{"id": "a", "lastUpdated": "2026-12-10T10:00:00Z"}, {"id": "b", "lastUpdated": last}]
-    asked, fetch = _pages(page)
-    read = list(read_changes(fetch, FeedPosition("2026-12-10T10:00:00Z"), 2))
-    assert [incident["id"] for incident, _after in read] == ["a", "b"]
+def _changes(*rows: tuple[str, str]) -> list[dict]:
+    return [{"id": key, "lastUpdated": time if time == "soon" else f"2026-12-10T{time}:00Z"} for key, time in rows]
+
+
+def _read(fetch: Callable, start: str, page_size: int) -> tuple[list[tuple[str, str]], str]:
+    """What was read, each with the time saved after it, and the error that ended the reading."""
+    read: list[tuple[str, str]] = []
+    try:
+        for incident, after in read_changes(fetch, FeedPosition(f"2026-12-10T{start}:00Z"), page_size):
+            read.append((incident["id"], after.updated_from[11:16]))
+    except VegaException as error:
+        return read, str(error)
+    return read, ""
+
+
+def test_a_page_that_ends_before_it_was_asked_from_is_an_error_and_not_the_end() -> None:
+    asked, fetch = _pages(_changes(("a", "10:00"), ("b", "08:00")))
+    read, error = _read(fetch, "10:00", 2)
+    assert read == [("a", "10:00"), ("b", "10:00")]
+    assert "when asked for changes from" in error
     assert len(asked) == 1
+
+
+def test_the_same_page_again_and_again_ends_with_an_error() -> None:
+    """A server that does not follow the offset."""
+    burst = _changes(*((f"i{index}", "10:00") for index in range(9)))
+    asked: list[int] = []
+
+    def fetch(_updated_from: str, offset: int, limit: int) -> list[dict]:
+        asked.append(offset)
+        assert len(asked) < 20, "the feed does not end"
+        return burst[:limit]
+
+    read, error = _read(fetch, "10:00", 2)
+    assert read and "the same changed incidents again" in error
+
+
+def test_the_saved_time_never_passes_an_incident_that_is_still_to_come() -> None:
+    _asked, fetch = _pages(_changes(("a", "11:00"), ("b", "13:00"), ("c", "12:00")))
+    read, _error = _read(fetch, "10:00", 5)
+    assert read == [("a", "11:00"), ("b", "12:00"), ("c", "12:00")]
+
+
+def test_an_incident_without_a_readable_time_at_the_end_of_a_page_does_not_hold_up_the_next_page() -> None:
+    first = _changes(("a", "11:00"), ("b", "soon"))
+    asked, fetch = _pages(first, _changes(("a", "11:00"), ("c", "12:00")), _changes(("c", "12:00")))
+    read, error = _read(fetch, "10:00", 2)
+    assert read == [("a", "11:00"), ("b", "11:00"), ("c", "12:00")]
+    assert not error
+    assert [updated_from[11:16] for updated_from, _offset, _limit in asked] == ["10:00", "11:00", "12:00"]
+
+
+def test_two_incidents_without_a_readable_time_are_both_read_when_a_run_stops_between_them() -> None:
+    _asked, fetch = _pages(_changes(("a", "11:00"), ("b", "soon"), ("c", "soon"), ("d", "12:00")))
+    read, _error = _read(fetch, "10:00", 5)
+    assert read == [("a", "11:00"), ("b", "11:00"), ("c", "11:00"), ("d", "12:00")]
+
+
+def test_a_feed_that_cannot_be_followed_is_reported_and_costs_no_incident(world: World) -> None:
+    incident = world.vega.add_incident("Account takeover", signals=1)
+    pipeline = IngestionPipeline(manager=SimpleNamespace(), lookback_minutes="10", backfill_days="1")
+    pipeline.logger = world.logger
+    pipeline._fetch_feed_page = lambda *_args: [{"id": incident.id, "userStatus": "MERGED", "lastUpdated": OLD}] * 50
+    state = ConnectorState()
+    state.position = FeedPosition("2026-12-10T10:00:00Z")
+    summary = pipeline.run(checkpoint=state.dump())
+    assert summary["incomplete"]
+    assert summary["checkpoint"]["position"]["updated_from"] == "2026-12-10T10:00:00Z"
+    assert any("when asked for changes from" in line for line in world.logger.messages("error"))
 
 
 def test_a_time_that_cannot_be_read_is_never_the_position_to_continue_from() -> None:
@@ -225,7 +346,7 @@ def test_two_incidents_without_an_id_are_not_taken_for_one() -> None:
         {"v": "two", "hold": [], "related_backfill": "yes"},
     ],
 )
-def test_a_damaged_field_of_the_saved_state_does_not_stop_the_connector(damage) -> None:
+def test_a_damaged_field_of_the_saved_state_does_not_stop_the_connector(damage: SingleJson) -> None:
     whole = ConnectorState()
     whole.position = FeedPosition("2026-12-10T10:00:00Z")
     state = ConnectorState.load({**whole.dump(), **damage})
@@ -292,7 +413,7 @@ def test_a_case_read_that_timed_out_is_not_repeated_through_another_route(monkey
 
 @pytest.mark.parametrize(("unified", "requests_sent"), [(True, 1), (False, 2)])
 def test_the_user_list_is_asked_for_once_where_every_answer_is_the_whole_list(
-    monkeypatch: pytest.MonkeyPatch, unified, requests_sent
+    monkeypatch: pytest.MonkeyPatch, unified: bool, requests_sent: int
 ) -> None:
     asked: list[int] = []
 
@@ -307,7 +428,9 @@ def test_the_user_list_is_asked_for_once_where_every_answer_is_the_whole_list(
 
 
 @pytest.mark.parametrize("recorded", ["{not json", '["a"]'])
-def test_a_closing_comment_that_cannot_be_read_is_not_an_empty_one(monkeypatch: pytest.MonkeyPatch, recorded) -> None:
+def test_a_closing_comment_that_cannot_be_read_is_not_an_empty_one(
+    monkeypatch: pytest.MonkeyPatch, recorded: str
+) -> None:
     answer = _Answer({"caseWallRecords": [{"activityDataJson": recorded}]})
     client = SimpleNamespace(get_case_close_comment=lambda case_id: answer)
     monkeypatch.setattr(secops_cases, "get_soar_client", lambda soar: client)
@@ -338,6 +461,44 @@ def test_an_instance_that_cannot_be_read_is_reported_without_the_address_asked(m
     assert "SecOps answered 403" in str(raised.value) and "internal.example" not in str(raised.value)
 
 
+@pytest.mark.parametrize(
+    ("recorded", "read"),
+    [
+        ("\nReset by the service desk." + CLOSE_ENDING, "Reset by the service desk."),
+        ("All alerts were closed by the vendor.\nConfirmed." + CLOSE_ENDING, None),
+        ("Confirmed.\nAll alerts were closed by the vendor." + CLOSE_ENDING, None),
+        ("Confirmed.\nAll attached playbooks and playbook blocks have been terminated by hand.", None),
+    ],
+)
+@pytest.mark.parametrize("unified", [True, False])
+def test_every_line_the_analyst_wrote_on_the_close_is_kept(
+    monkeypatch: pytest.MonkeyPatch, unified: bool, recorded: str, read: str | None
+) -> None:
+    legacy = {"activityKind": 9, "description": f"Reason: Malicious\nComment: {recorded}"}
+    body = (
+        {"caseWallRecords": [{"activityDataJson": json.dumps({"comment": recorded})}]}
+        if unified
+        else {"objectsList": [None, legacy]}
+    )
+    client = SimpleNamespace(get_case_close_comment=lambda case_id: _Answer(body))
+    monkeypatch.setattr(secops_cases, "get_soar_client", lambda soar: client)
+    expected = recorded.removesuffix(CLOSE_ENDING) if read is None else read
+    if not recorded.endswith(CLOSE_ENDING):
+        # Without what SecOps writes below it, its own sentence cannot be told from the analyst's.
+        expected = "Confirmed."
+    assert secops_cases.read_closing_comment(object(), 7) == expected
+
+
+def test_a_user_list_that_is_cut_short_is_not_taken_for_every_user(monkeypatch: pytest.MonkeyPatch) -> None:
+    def cards(chronicle_soar: object, requested_page: int, page_size: int) -> dict:
+        return {"objectsList": [{"userName": f"u-{requested_page}-{index}"} for index in range(page_size)]}
+
+    monkeypatch.setattr(secops_cases, "is_unified_platform", lambda: False)
+    monkeypatch.setattr(secops_cases, "get_user_profile_cards", cards)
+    with pytest.raises(ValueError, match="more users"):
+        secops_cases.list_secops_users(object())
+
+
 def test_a_case_without_new_field_values_is_not_written(monkeypatch: pytest.MonkeyPatch) -> None:
     asked = _unified(monkeypatch, _Answer({}))
     secops_cases.set_case_custom_fields(object(), 7, {})
@@ -348,7 +509,7 @@ def test_a_case_without_new_field_values_is_not_written(monkeypatch: pytest.Monk
 
 
 @pytest.mark.parametrize("link", ["javascript:alert(1)", "https:///incidents/1", "//evil.example/x", "https://[x"])
-def test_only_a_whole_web_address_becomes_a_link(link) -> None:
+def test_only_a_whole_web_address_becomes_a_link(link: str) -> None:
     assert incident_link({"link": link}) == ""
     assert _signal_link({"link": link}, "https://app.vega.io/incidents/1") == ""
 
@@ -377,20 +538,21 @@ def test_an_insight_never_exceeds_the_size_secops_takes() -> None:
 
 
 @pytest.mark.parametrize("text", ["[Vega] [Vega] Escalated", "[Vega] Escalated", "Escalated | see ticket", "Escalated"])
-def test_a_copied_comment_is_recognised_as_its_original(text) -> None:
+def test_a_copied_comment_is_recognised_as_its_original(text: str) -> None:
     [(_fingerprint, copy)] = vega_comments_for_case([{"text": text}], [], [])
     assert comment_fingerprint(copy) == comment_fingerprint(text)
 
 
-def test_an_author_name_with_the_separator_in_it_does_not_hide_the_comment() -> None:
-    [(_fingerprint, copy)] = vega_comments_for_case([{"text": "Escalated", "addedBy": "Dana | SOC"}], [], [])
+@pytest.mark.parametrize("author", ["Dana | SOC", "Dana |", "Dana|SOC", "| Dana"])
+def test_an_author_name_with_the_separator_in_it_does_not_hide_the_comment(author: str) -> None:
+    [(_fingerprint, copy)] = vega_comments_for_case([{"text": "Escalated", "addedBy": author}], [], [])
     assert comment_fingerprint(copy) == comment_fingerprint("Escalated")
 
 
 # ------------------------------------------------------------------ the Sync Cases job
 
 
-def _one_case(world: World, **fields):
+def _one_case(world: World, **fields) -> tuple[object, object]:
     incident = world.vega.add_incident("Account takeover", signals=2, **fields)
     world.settle()
     return incident, world.secops.case_of(incident.id)
@@ -400,7 +562,7 @@ def test_one_label_vega_refuses_does_not_hold_back_the_others(world: World, monk
     incident, case = _one_case(world)
     accept = world.vega._modifyObjectLabels
 
-    def refuse_one(query, variables):
+    def refuse_one(query: str, variables: SingleJson) -> SingleJson:
         if world.vega.label_id("Refused") in variables["input"]["labelIds"]:
             return _error("Invalid request fields", error_code_name="INVALID_REQUEST_FIELDS")
         return accept(query, variables)
@@ -414,7 +576,7 @@ def test_one_label_vega_refuses_does_not_hold_back_the_others(world: World, monk
 
 
 @pytest.mark.parametrize("call", ["set_case_title", "set_case_description"])
-def test_a_title_or_description_secops_did_not_take_is_written_on_the_next_run(world: World, call) -> None:
+def test_a_title_or_description_secops_did_not_take_is_written_on_the_next_run(world: World, call: str) -> None:
     incident, case = _one_case(world)
     world.secops.failing.add(call)
     world.vega.edit(incident, name="Payroll fraud", summary="A new summary of what happened.")
@@ -430,7 +592,7 @@ def test_a_run_that_could_not_read_its_memory_leaves_the_saved_case_list_and_wat
     saved = dict(world.secops.job_context)
     read = world._soar_job.get_job_context_property
 
-    def refuse_index(identifier, property_key):
+    def refuse_index(identifier: str, property_key: str) -> str | None:
         if property_key == constants.JOB_INDEX_CONTEXT_KEY:
             raise RuntimeError("503")
         return read(identifier, property_key)
@@ -446,7 +608,7 @@ def test_a_refused_lease_release_does_not_fail_the_run(world: World) -> None:
     incident, case = _one_case(world)
     write = world._soar_job.set_job_context_property
 
-    def refuse_release(identifier, property_key, property_value):
+    def refuse_release(identifier: str, property_key: str, property_value: str) -> None:
         if property_value == "0":
             raise RuntimeError("503")
         return write(identifier, property_key, property_value)
@@ -497,7 +659,7 @@ def test_a_tag_sweep_that_runs_out_of_time_continues_with_the_cases_it_did_not_r
 
 @pytest.mark.parametrize("name", ["userName", "displayName", "userFullName", "userEmail"])
 def test_the_owner_of_a_case_is_found_by_every_name_secops_may_give(
-    world: World, monkeypatch: pytest.MonkeyPatch, name
+    world: World, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
     two_way = job_step_modules["two_way"]
     user = {"email": "dana@example.com", name: "Dana Levi"}
