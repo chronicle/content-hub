@@ -15,10 +15,10 @@
 from __future__ import annotations
 from dataclasses import dataclass
 import shlex
-from .utils import validate_nmap_target
 import subprocess
 
 from TIPCommon.types import ChronicleSOAR
+from .utils import validate_nmap_target
 from . import constants
 from . import exceptions
 from .NmapParser import NmapParser

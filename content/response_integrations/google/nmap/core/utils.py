@@ -13,11 +13,13 @@
 # limitations under the License.
 
 from __future__ import annotations
-import ipaddress
 
-from TIPCommon.transformation import convert_list_to_comma_string
+import ipaddress
 import re
 import shlex
+
+from TIPCommon.transformation import convert_list_to_comma_string
+
 from . import constants
 from . import exceptions
 
@@ -74,12 +76,20 @@ def validate_nmap_root_required_options(options_string: str) -> None:
             continue
         opt = raw_opt.split("=", 1)[0]
         if opt in constants.NMAP_ROOT_REQUIRED_OPTIONS:
-            root_required_options.append(opt)
-        elif opt.startswith("-") and not opt.startswith("--") and len(opt) > 2:
+            if opt not in root_required_options:
+                root_required_options.append(opt)
+        elif opt.startswith("-s") and not opt.startswith("--") and len(opt) > 3:
+            # Handle combined -s scan flags (e.g., '-sSV' -> '-sS') without
+            # false-matching attached arguments like '-p1-65535' or '-iLScanList.txt'
+            scan_modes = set(opt[2:])
             for restricted in constants.NMAP_ROOT_REQUIRED_OPTIONS:
-                if restricted.startswith("-") and not restricted.startswith("--"):
-                    if restricted[1:] in opt[1:] and restricted not in root_required_options:
-                        root_required_options.append(restricted)
+                if (
+                    restricted.startswith("-s")
+                    and len(restricted) == 3
+                    and restricted[2] in scan_modes
+                    and restricted not in root_required_options
+                ):
+                    root_required_options.append(restricted)
 
     if root_required_options:
         raise exceptions.NmapValidationError(
@@ -87,7 +97,6 @@ def validate_nmap_root_required_options(options_string: str) -> None:
             f"'{convert_list_to_comma_string(root_required_options)}' "
             "requires root privileges and are not permitted for this scan."
         )
-
 
 _HOSTNAME_RE = re.compile(
     r"^(?=.{1,253}$)(?!-)[A-Za-z0-9-]{1,63}(?<!-)(\.(?!-)[A-Za-z0-9-]{1,63}(?<!-))*\.?$"
