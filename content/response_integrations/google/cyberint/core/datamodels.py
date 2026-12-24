@@ -13,7 +13,7 @@
 # limitations under the License.
 
 from __future__ import annotations
-from TIPCommon import dict_to_flat, add_prefix_to_dict
+from TIPCommon.transformation import add_prefix_to_dict, dict_to_flat
 from .constants import DEVICE_VENDOR, DEVICE_PRODUCT, SEVERITY_MAP
 import copy
 import uuid

@@ -13,7 +13,6 @@
 # limitations under the License.
 
 from __future__ import annotations
-import json
 import os
 import requests
 import datetime
@@ -23,7 +22,8 @@ from soar_sdk.SiemplifyUtils import (
     unix_now,
     convert_string_to_unix_time,
 )
-from TIPCommon import validate_map_file
+from TIPCommon.envcommon import validate_map_file_exists
+from TIPCommon.smp_io import read_ids as tip_read_ids, write_ids as tip_write_ids
 from EnvironmentCommon import EnvironmentHandle
 from .CyberintExceptions import CyberintGeneralException
 
@@ -126,7 +126,7 @@ def get_environment_common(
     :return: {EnvironmentHandle}
     """
     map_file_path = os.path.join(siemplify.run_folder, map_file)
-    validate_map_file(siemplify, map_file_path)
+    validate_map_file_exists(map_file_path, siemplify.LOGGER)
     return EnvironmentHandle(
         map_file_path,
         siemplify.LOGGER,
@@ -162,60 +162,36 @@ def filter_old_alerts(logger, alerts, existing_ids, id_key="id"):
 # Move to TIPCommon
 def read_ids(siemplify, ids_file_name="ids.json"):
     """
-    Read existing alerts IDs from ids file (from last 24h only)
+    Read existing alerts IDs from TIPCommon DataStream (DB-backed when supported,
+    falling back to local ids file on legacy platforms).
     :param siemplify: {Siemplify} Siemplify object.
     :param ids_file_name: {str} The name of the ids file
     :return: {list} List of ids
     """
-    ids_file_path = os.path.join(siemplify.run_folder, ids_file_name)
-
-    if not os.path.exists(ids_file_path):
-        return []
-
-    try:
-        with open(ids_file_path, "r") as f:
-            return json.loads(f.read())
-    except Exception as e:
-        siemplify.LOGGER.error(f"Unable to read ids file: {e}")
-        siemplify.LOGGER.exception(e)
-        return []
+    return tip_read_ids(siemplify, ids_file_name=ids_file_name)
 
 
 # Move to TIPCommon
 def write_ids(siemplify, ids, ids_file_name="ids.json"):
     """
-    Write ids to the ids file
+    Write ids to TIPCommon DataStream (DB-backed when supported,
+    falling back to local ids file on legacy platforms).
     :param siemplify: {Siemplify} Siemplify object.
     :param ids: {list} The ids to write to the file
     :param ids_file_name: {str} The name of the ids file.
     :return: {bool}
     """
-    ids = ids[-STORED_IDS_LIMIT:]
-
     try:
-        ids_file_path = os.path.join(siemplify.run_folder, ids_file_name)
-
-        if not os.path.exists(os.path.dirname(ids_file_path)):
-            os.makedirs(os.path.dirname(ids_file_path))
-
-        with open(ids_file_path, "w") as f:
-            try:
-                for chunk in json.JSONEncoder().iterencode(ids):
-                    f.write(chunk)
-            except:
-                # Move seeker to start of the file
-                f.seek(0)
-                # Empty the content of the file (the partially written content that was written before the exception)
-                f.truncate()
-                # Write an empty dict to the events data file
-                f.write("[]")
-                raise
-
-        siemplify.LOGGER.info(f"Write ids. Total ids={len(ids)}")
+        tip_write_ids(
+            siemplify,
+            ids,
+            stored_ids_limit=STORED_IDS_LIMIT,
+            ids_file_name=ids_file_name,
+        )
+        siemplify.LOGGER.info(f"Write ids. Total ids={len(ids[-STORED_IDS_LIMIT:])}")
         return True
-
     except Exception as e:
-        siemplify.LOGGER.error(f"Failed writing IDs to IDs file, ERROR: {e}")
+        siemplify.LOGGER.error(f"Failed writing IDs to DataStream, ERROR: {e}")
         siemplify.LOGGER.exception(e)
         return False
 

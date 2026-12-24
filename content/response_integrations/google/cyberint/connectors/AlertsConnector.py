@@ -19,7 +19,8 @@ import sys
 from soar_sdk.SiemplifyConnectors import SiemplifyConnectorExecution
 from soar_sdk.SiemplifyConnectorsDataModel import AlertInfo
 from soar_sdk.SiemplifyUtils import output_handler, unix_now
-from TIPCommon import extract_connector_param
+from TIPCommon.extraction import extract_connector_param
+from TIPCommon.smp_io import read_ids, write_ids
 
 from ..core.constants import CONNECTOR_NAME, DEFAULT_LIMIT, DEFAULT_TIME_FRAME, SEVERITIES
 from ..core.CyberintManager import CyberintManager
@@ -31,9 +32,7 @@ from ..core.UtilsManager import (
     is_approaching_timeout,
     is_overflowed,
     pass_whitelist_filter,
-    read_ids,
     save_timestamp,
-    write_ids,
 )
 
 connector_starting_time = unix_now()
