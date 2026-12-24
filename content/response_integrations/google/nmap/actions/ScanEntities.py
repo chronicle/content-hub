@@ -101,7 +101,7 @@ class ScanEntities(Action):
             try:
                 valid_entities.append(utils.validate_nmap_target(original_id))
             except exceptions.NmapValidationError as err:
-                self.logger.warning(
+                self.logger.warn(
                     f"Skipping entity '{original_id}' due to validation error: {err}"
                 )
         return valid_entities
@@ -168,7 +168,7 @@ class ScanEntities(Action):
             try:
                 original_id = utils.validate_nmap_target(raw_id)
             except exceptions.NmapValidationError as err:
-                self.logger.warning(
+                self.logger.warn(
                     f"Skipping enrichment for invalid entity '{raw_id}': {err}"
                 )
                 continue
