@@ -75,7 +75,7 @@ class NmapManager:
         Returns:
             NmapScanResult: The result of the Nmap scan.
         """
-        command: list[str] = ["nmap"] + shlex.split(options) + ["-oX", "-"] + ["--", validate_nmap_target(target)]
+        command: list[str] = ["nmap"] + shlex.split(options or "") + ["-oX", "-"] + ["--", validate_nmap_target(target)]
         result: subprocess.CompletedProcess = subprocess.run(
             command,
             text=True,
