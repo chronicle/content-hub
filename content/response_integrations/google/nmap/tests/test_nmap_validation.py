@@ -33,6 +33,8 @@ class TestValidateNmapTarget:
             "2001:db8::1",
             "scanme.nmap.org",
             "sub-domain.example.co.uk.",
+            "192.168.1.*",
+            "192.168.1.1-50,100-150",
         ],
     )
     def test_valid_targets_allowed(self, target: str) -> None:
