@@ -109,7 +109,7 @@ class ScanEntities(Action):
         return valid_entities
 
     def _gather_targets(self) -> list[str]:
-        return self.params.ip_address + self.params.hostname + self.in_scope_entities
+        return (self.params.ip_address or []) + (self.params.hostname or []) + self.in_scope_entities
 
     def _run_scans(self, targets: list[str]) -> None:
         for target in targets:
