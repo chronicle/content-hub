@@ -31,10 +31,12 @@ from core.mapping import (
     related_incident_ref,
     set_soar_meta,
     soar_meta,
+    stale_vega_verdict_tags,
     stub_to_alert,
     tags_from_events,
+    vega_verdict_tag,
 )
-from core.Remediator import extract_sync_targets
+from core.sync_targets import extract_sync_targets
 
 
 def test_case_display_name_uses_entity_display_id_and_name() -> None:
@@ -46,11 +48,8 @@ def test_case_display_name_uses_entity_display_id_and_name() -> None:
         ENTITY_TYPE_INCIDENT,
     ).startswith("Vega Incident - VINC-1 - Campaign")
     incident = {"vegaUniqueIncidentId": "VINC-1", "name": "Campaign"}
-    assert incident_case_title(incident).startswith("Vega Incident - VINC-1 - Campaign")
-    assert "(related alerts)" not in incident_case_title(incident)
-    related_title = incident_case_title(incident, related=True)
-    assert related_title.endswith("(related alerts)")
-    assert incident_case_title(incident, related=True) == related_title
+    assert incident_case_title(incident) == "VINC-1 - Campaign"
+    assert incident_case_title(incident, related=True) == "VINC-1 - Campaign"
     uuid = "019e1b27-5119-7822-bde3-344b13e481cf"
     assert case_display_name(
         {"id": uuid, "alertId": uuid, "vegaAlertId": "VALERT-9", "name": "Persist"},
@@ -107,6 +106,7 @@ def test_graphql_queries_request_label_name_and_color_only() -> None:
     assert "alerts { alertId name createdAt }" in GET_INCIDENTS_QUERY
     assert "alerts { alertId vegaAlertId" not in GET_INCIDENTS_QUERY
     assert "alerts { alertId name createdAt labels" not in GET_INCIDENTS_QUERY
+    assert "alerts { alertId name createdAt href" not in GET_INCIDENTS_QUERY
     for query in (UPDATE_INCIDENTS_MUTATION, UPDATE_INCIDENTS_STATUS_MUTATION):
         assert "userStatus" in query
         assert "investigationStatus" in query
@@ -309,6 +309,16 @@ def test_pending_case_tags_skips_existing_and_duplicates() -> None:
     ) == ["malware", "c2"]
 
 
+def test_vega_verdict_tag_replace() -> None:
+    assert vega_verdict_tag({"verdict": "MALICIOUS"}) == "Vega Verdict: MALICIOUS"
+    assert vega_verdict_tag({}) == ""
+    assert stale_vega_verdict_tags(
+        ["Vega", "Vega Verdict: SUSPICIOUS", "malware"],
+        "Vega Verdict: MALICIOUS",
+    ) == ["Vega Verdict: SUSPICIOUS"]
+    assert stale_vega_verdict_tags(["Vega Verdict: MALICIOUS"], "Vega Verdict: MALICIOUS") == []
+
+
 def test_related_incident_ref() -> None:
     assert related_incident_ref({"relatedIncidents": [{"incidentId": "inc-1", "name": "Campaign"}]}) == (
         "inc-1",
@@ -319,11 +329,9 @@ def test_related_incident_ref() -> None:
 
 def test_grouping_ids() -> None:
     assert incident_grouping_id("inc-1") == "Vega:incident:inc-1"
-    assert incident_grouping_id("inc-1", related=False) == "Vega:incident:inc-1"
-    assert incident_grouping_id("inc-1", related=True) == "Vega:incident:inc-1:related"
-    assert incident_grouping_id("inc-1", batch=1) == "Vega:incident:inc-1:related:cluster:1"
-    assert incident_grouping_id("inc-1", batch=2) == "Vega:incident:inc-1:related:cluster:2"
-    assert incident_case_title({"name": "Campaign"}, batch=2).endswith("(cluster 2)")
+    # Case never splits: related/batch args are ignored.
+    assert incident_grouping_id("inc-1", related=True) == "Vega:incident:inc-1"
+    assert incident_grouping_id("inc-1", batch=2) == "Vega:incident:inc-1"
     assert alert_grouping_id("a-1") == "Vega:alert:a-1"
     assert is_graphql_alert_id("019e1b27-5119-7822-bde3-344b13e481cf")
     assert not is_graphql_alert_id("VEGA-3219")
@@ -451,8 +459,8 @@ def test_incident_event_maps_get_incidents_fields() -> None:
             "severity": "HIGH",
             "recommendedActions": [{"name": "block"}],
             "investigationPlan": [{"stepName": "scope"}],
-            "observables": ["1.1.1.1"],
-            "assets": ["host-1"],
+            "typedObservables": [{"value": "1.1.1.1", "type": "ip"}],
+            "typedAssets": [{"value": "host-1", "type": "hostname"}],
             "alertsCount": 2,
             "createdBy": "analyst",
             "link": "https://vega.example/incidents/1",
@@ -608,9 +616,9 @@ def test_child_events_stay_scoped_to_parent_alert() -> None:
     assert event["vega_id"] == "alert-1"
     assert event["vega_incident_id"] == "inc-1"
     assert event["vega_entity_type"] == "Alert Event"
-    assert json.loads(event["labels"]) == [{"name": "phish", "color": "#ff0000"}]
-    assert event["vega_label_names"] == "phish"
-    assert event["vega_incident_label_names"] == "campaign"
+    assert "labels" not in event
+    assert "vega_label_names" not in event
+    assert "vega_incident_label_names" not in event
 
 
 def test_alert_event_payload_maps_dynamic_api_fields() -> None:
@@ -789,6 +797,45 @@ def test_extract_sync_targets_legacy_batch_title_does_not_close_incident() -> No
     assert targets["mode"] == "alerts"
     assert targets["incident_ids"] == []
     assert targets["alert_ids"] == [uuid]
+
+
+def test_extract_sync_targets_skips_child_events_on_related_batch() -> None:
+    targets = extract_sync_targets({
+        "events": [
+            {
+                "vega_entity_type": "Alert",
+                "vega_id": "alert-1",
+                "vega_incident_id": "inc-1",
+            },
+            {
+                "vega_entity_type": "Alert Event",
+                "vega_id": "alert-1:event:0",
+                "vega_incident_id": "inc-1",
+            },
+        ]
+    })
+    assert targets["mode"] == "alerts"
+    assert targets["alert_ids"] == ["alert-1"]
+    assert targets["incident_ids"] == []
+
+
+def test_extract_sync_targets_reads_json_additional_properties() -> None:
+    targets = extract_sync_targets({
+        "cyberAlerts": [
+            {
+                "securityEvents": [
+                    {
+                        "additionalProperties": json.dumps({
+                            "vega_id": "alert-9",
+                            "vega_entity_type": "Alert",
+                        })
+                    }
+                ]
+            }
+        ]
+    })
+    assert targets["mode"] == "alerts"
+    assert targets["alert_ids"] == ["alert-9"]
 
 
 def test_soar_meta_round_trip() -> None:
