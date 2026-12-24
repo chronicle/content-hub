@@ -7,19 +7,30 @@ from typing import TYPE_CHECKING, Any, Iterator
 if TYPE_CHECKING:
     from TIPCommon.types import SingleJson
 
-from .constants import DEVICE_PRODUCT, ENTITY_TYPE_ALERT, SOAR_ALERT_TYPE_ALERT_EVENT, VENDOR_NAME
+from .constants import (
+    DEVICE_PRODUCT,
+    ENTITY_TYPE_ALERT,
+    SOAR_ALERT_TYPE_ALERT,
+    SOAR_ALERT_TYPE_ALERT_EVENT,
+    VENDOR_NAME,
+)
 from .mapping import (
+    _ALERT_API_FIELDS,
     _MAX_DETAILS_CHARS,
     _MAX_EXTRA_FIELDS,
+    ENTITY_FIELDS,
     _apply_entity_aliases,
     _apply_event_times,
     _apply_label_fields,
+    _details_payload,
     _flatten_entities,
     _has_mapped_value,
     _is_skipped_payload_key,
+    _map_api_fields,
     _set_mapped,
     _soar_key,
     _soar_value,
+    apply_signal_entities,
     normalize_alert_event,
     record_id,
     record_severity,
@@ -27,7 +38,7 @@ from .mapping import (
 )
 
 
-def _is_flat_dict(value: dict) -> bool:
+def _is_flat_dict(value: SingleJson) -> bool:
     return all(not isinstance(item, (dict, list)) for item in value.values())
 
 
@@ -51,7 +62,7 @@ def _iter_dynamic_fields(payload: SingleJson) -> Iterator[tuple[str, Any]]:
 
 def build_vega_alert_event_dict(
     parent: SingleJson,
-    vega_event: Any,
+    vega_event: object,
     start_time: int,
     end_time: int,
     index: int,
@@ -65,15 +76,20 @@ def build_vega_alert_event_dict(
     identifier = record_id(parent, ENTITY_TYPE_ALERT)
     payload = normalize_alert_event(vega_event)
     event_key = f"{identifier}:event:{index}"
+    # What the event is, in the source's own words; else the signal it belongs to.
     name = str(
         payload.get("name")
         or payload.get("summary")
         or payload.get("message")
+        or payload.get("activity_name")
         or payload.get("eventName")
         or payload.get("event_name")
-        or payload.get("sourcetype")
-        or f"Vega Alert Event {index + 1}"
-    ).strip()
+        or payload.get("eventType")
+        or payload.get("type_name")
+        or payload.get("class_name")
+        or parent.get("name")
+        or f"Vega signal event {index + 1}"
+    ).strip()[:500]
     meta = soar_meta(parent)
     incident_id = str(meta.get("incident_id") or parent.get("vega_incident_id") or "").strip()
     event = {
@@ -98,7 +114,7 @@ def build_vega_alert_event_dict(
         if extra >= _MAX_EXTRA_FIELDS:
             break
         safe_key = _soar_key(key)
-        if not safe_key or safe_key in event or _is_skipped_payload_key(safe_key):
+        if not safe_key or safe_key in event or safe_key in ENTITY_FIELDS or _is_skipped_payload_key(safe_key):
             continue
         event[safe_key] = _soar_value(value)
         extra += 1
@@ -110,5 +126,36 @@ def build_vega_alert_event_dict(
         event["details"] = _soar_value(details_payload, limit=_MAX_DETAILS_CHARS)
     event.update(_flatten_entities(payload))
     _apply_entity_aliases(event, payload)
+    if index == 0:
+        apply_signal_entities(event, parent)
+    _apply_event_times(event, start_time, end_time)
+    return event
+
+
+def build_signal_summary_event_dict(signal: SingleJson, start_time: int, end_time: int) -> SingleJson:
+    """One SecOps event that describes the Vega signal itself, for a signal that has no raw events."""
+    identifier = record_id(signal, ENTITY_TYPE_ALERT)
+    meta = soar_meta(signal)
+    event = {
+        "StartTime": start_time,
+        "EndTime": end_time,
+        "name": str(signal.get("name") or "Vega signal").strip(),
+        "device_vendor": VENDOR_NAME,
+        "device_product": DEVICE_PRODUCT,
+        "product": DEVICE_PRODUCT,
+        "event_type": SOAR_ALERT_TYPE_ALERT,
+        "product_log_id": identifier,
+        "vega_id": identifier,
+        "event_class_id": identifier,
+        "DeviceEventClassID": identifier,
+        "Severity": record_severity(signal),
+        "vega_entity_type": "Alert",
+    }
+    _set_mapped(event, "vega_incident_id", str(meta.get("incident_id") or "").strip())
+    _map_api_fields(event, signal, _ALERT_API_FIELDS)
+    _apply_label_fields(event, signal, copy_incident_names=True)
+    event["details"] = _details_payload(signal)
+    event.update(_flatten_entities(signal))
+    apply_signal_entities(event, signal)
     _apply_event_times(event, start_time, end_time)
     return event

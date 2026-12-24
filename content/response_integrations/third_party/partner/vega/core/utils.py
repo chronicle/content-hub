@@ -9,19 +9,21 @@ import secrets
 import string
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
-from typing import Any, Iterable
+from datetime import datetime, timezone
+from typing import TYPE_CHECKING, Any, Iterable
 from urllib.parse import urlparse
 
 from .constants import (
-    ALERT_STATUS_OPTIONS,
+    BACKFILL_DEFAULT,
     BACKFILL_MAX,
     BACKFILL_MIN,
-    ENTITY_OPTIONS,
+    GRAPHQL_PAGE_SIZE,
     INCIDENT_INVESTIGATION_STATUS_OPTIONS,
     INCIDENT_USER_STATUS_OPTIONS,
+    LOOKBACK_DEFAULT,
     LOOKBACK_MAX,
     LOOKBACK_MIN,
+    MIN_PASSWORD_LENGTH,
     MSG_BAD_REQUEST,
     MSG_FORBIDDEN,
     MSG_INVALID_ACCESS_KEY,
@@ -31,21 +33,16 @@ from .constants import (
     MSG_TIMEOUT,
     MSG_UNAUTHORIZED,
     MSG_UNREACHABLE,
-    PARAM_ALERT_SEVERITIES,
-    PARAM_ALERT_STATUSES,
-    PARAM_ALERT_VERDICTS,
     PARAM_BACKFILL,
-    PARAM_ENTITIES,
-    PARAM_HAS_RELATED,
     PARAM_INCIDENT_INVESTIGATION_STATUSES,
     PARAM_INCIDENT_SEVERITIES,
     PARAM_INCIDENT_USER_STATUSES,
     PARAM_INCIDENT_VERDICTS,
     PARAM_LOOKBACK,
     PARAM_PYTHON_TIMEOUT,
+    PASSWORD_SYMBOLS,
     PYTHON_TIMEOUT_MAX,
     PYTHON_TIMEOUT_MIN,
-    RELATED_OPTIONS,
     SEVERITY_OPTIONS,
     VERDICT_OPTIONS,
 )
@@ -60,25 +57,18 @@ from .exceptions import (
     VegaValidationException,
 )
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from TIPCommon.types import SingleJson
+
 logger = logging.getLogger(__name__)
 
-_SECRET_KEYS = (
-    "access_key",
-    "access_key_id",
-    "session_jwt",
-    "jwtsessiontoken",
-    "x-vega-key-id",
-    "authorization",
-)
 _JSONISH_RE = re.compile(r"\{[^{}]{0,500}\}")
 
 
 def utc_now() -> datetime:
     return datetime.now(timezone.utc)
-
-
-def utc_now_iso() -> str:
-    return utc_now().strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def parse_iso_timestamp(value: str | None) -> datetime | None:
@@ -98,11 +88,18 @@ def parse_iso_timestamp(value: str | None) -> datetime | None:
     return parsed.astimezone(timezone.utc)
 
 
+def time_order(value: str | None) -> tuple[bool, datetime, str]:
+    """Sort key for ISO times. Vega drops trailing zeros of a second's fraction, so as text ``10:00:00Z`` comes
+    after ``10:00:00.5Z``. What is not a time comes before every time."""
+    parsed = parse_iso_timestamp(value)
+    return parsed is not None, parsed or datetime.min.replace(tzinfo=timezone.utc), str(value or "")
+
+
 def to_iso(value: datetime) -> str:
     return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def parse_csv_list(raw: Any) -> list[str]:
+def parse_csv_list(raw: object) -> list[str]:
     if raw is None:
         return []
     if isinstance(raw, (list, tuple, set)):
@@ -121,11 +118,21 @@ def parse_csv_list(raw: Any) -> list[str]:
     return [text]
 
 
-def truthy(value: Any) -> bool:
+def truthy(value: object) -> bool:
     return str(value or "").strip().lower() in ("true", "1", "yes")
 
 
-def normalize_api_root(value: Any) -> str:
+def web_link(value: object) -> str:
+    """The value when it is a web address, else "": what the integration shows as a link is one an analyst clicks."""
+    text = str(value or "").strip()
+    try:
+        parsed = urlparse(text)
+    except ValueError:
+        return ""
+    return text if parsed.scheme.lower() in ("http", "https") and parsed.netloc else ""
+
+
+def normalize_api_root(value: object) -> str:
     text = str(value or "").strip().rstrip("/")
     if not text:
         raise VegaValidationException(
@@ -137,15 +144,27 @@ def normalize_api_root(value: Any) -> str:
     return text
 
 
-def require_secret(value: Any, name: str) -> str:
+def is_given(value: object) -> bool:
+    """A value someone entered: not empty, and not the asterisks SecOps shows for a password field left as it was."""
+    text = str(value or "").strip()
+    return bool(text) and set(text) != {"*"}
+
+
+def require_secret(value: object, name: str) -> str:
     text = str(value or "").strip()
     if not text:
         raise VegaValidationException(f"{name} is required. Enter a valid {name}.")
+    if set(text) == {"*"}:
+        # SecOps shows a password field as asterisks, and saves those asterisks when nothing was typed over them.
+        raise VegaValidationException(
+            f"{name} holds only the asterisks SecOps shows for a password field, not a value. Type the {name} "
+            "into the field and save."
+        )
     return text
 
 
 def parse_int_in_range(
-    value: Any,
+    value: object,
     name: str,
     minimum: int,
     maximum: int,
@@ -169,21 +188,41 @@ def parse_int_in_range(
     return number
 
 
-def parse_lookback_minutes(value: Any) -> int:
+def coerce_int_in_range(
+    value: object,
+    name: str,
+    minimum: int,
+    maximum: int,
+    default: int,
+) -> tuple[int, str | None]:
+    """Return an int in range, or ``default`` with a warning when the value is empty, no integer or out of range."""
+    text = "" if value is None else str(value).strip()
+    display = text if text else "(empty)"
+    if text == "" or not re.fullmatch(r"-?\d+", text):
+        return default, (f"{name} value {display!r} is invalid; using default {default} (allowed {minimum}-{maximum}).")
+    number = int(text)
+    if number < minimum or number > maximum:
+        return default, (f"{name} value {number} is outside {minimum}-{maximum}; using default {default}.")
+    return number, None
+
+
+def parse_lookback_minutes(value: object) -> int:
     return parse_int_in_range(
         value,
         PARAM_LOOKBACK,
         LOOKBACK_MIN,
         LOOKBACK_MAX,
+        default=LOOKBACK_DEFAULT,
     )
 
 
-def parse_backfill_days(value: Any) -> int:
+def parse_backfill_days(value: object) -> int:
     return parse_int_in_range(
         value,
         PARAM_BACKFILL,
         BACKFILL_MIN,
         BACKFILL_MAX,
+        default=BACKFILL_DEFAULT,
     )
 
 
@@ -225,7 +264,7 @@ def _filter_known(selected: list[str], allowed: Iterable[str]) -> tuple[list[str
 
 
 def resolve_multi_filter(
-    raw: Any,
+    raw: object,
     allowed: Iterable[str],
     *,
     param_name: str,
@@ -246,80 +285,7 @@ def resolve_multi_filter(
     return resolved
 
 
-def resolve_entities(raw: Any) -> list[str]:
-    selected = parse_csv_list(raw)
-    if not selected:
-        raise VegaValidationException(f"{PARAM_ENTITIES} is required. Use one or both of: {', '.join(ENTITY_OPTIONS)}.")
-    known = {item.lower(): item for item in ENTITY_OPTIONS}
-    known["alert"] = "Alerts"
-    known["incident"] = "Incidents"
-    resolved = []
-    unknown = []
-    for item in selected:
-        match = known.get(item.lower())
-        if match:
-            if match not in resolved:
-                resolved.append(match)
-            continue
-        if item not in unknown:
-            unknown.append(item)
-    if unknown:
-        _raise_unsupported(PARAM_ENTITIES, unknown, ENTITY_OPTIONS)
-    if not resolved:
-        raise VegaValidationException(f"{PARAM_ENTITIES} is required. Use one or both of: {', '.join(ENTITY_OPTIONS)}.")
-    return resolved
-
-
-def resolve_has_related(raw: Any) -> bool | None:
-    selected = parse_csv_list(raw)
-    if not selected:
-        raise VegaValidationException(
-            f"{PARAM_HAS_RELATED} is required. Use one or both of: {', '.join(RELATED_OPTIONS)}."
-        )
-    known = {item.lower(): item for item in RELATED_OPTIONS}
-    resolved = []
-    unknown = []
-    for item in selected:
-        match = known.get(item.lower())
-        if match:
-            if match not in resolved:
-                resolved.append(match)
-            continue
-        if item not in unknown:
-            unknown.append(item)
-    if unknown:
-        _raise_unsupported(PARAM_HAS_RELATED, unknown, RELATED_OPTIONS)
-    if not resolved:
-        raise VegaValidationException(
-            f"{PARAM_HAS_RELATED} is required. Use one or both of: {', '.join(RELATED_OPTIONS)}."
-        )
-    if set(resolved) == set(RELATED_OPTIONS):
-        return None
-    return resolved[0] == "Yes"
-
-
-def resolve_alert_filters(config: dict) -> dict:
-    return {
-        "severities": resolve_multi_filter(
-            config.get("alert_severities"),
-            SEVERITY_OPTIONS,
-            param_name=PARAM_ALERT_SEVERITIES,
-        ),
-        "statuses": resolve_multi_filter(
-            config.get("alert_statuses"),
-            ALERT_STATUS_OPTIONS,
-            param_name=PARAM_ALERT_STATUSES,
-        ),
-        "verdicts": resolve_multi_filter(
-            config.get("alert_verdicts"),
-            VERDICT_OPTIONS,
-            param_name=PARAM_ALERT_VERDICTS,
-        ),
-        "has_related": resolve_has_related(config.get("has_related")),
-    }
-
-
-def resolve_incident_filters(config: dict) -> dict:
+def resolve_incident_filters(config: SingleJson) -> SingleJson:
     return {
         "severities": resolve_multi_filter(
             config.get("incident_severities"),
@@ -342,24 +308,6 @@ def resolve_incident_filters(config: dict) -> dict:
             param_name=PARAM_INCIDENT_VERDICTS,
         ),
     }
-
-
-def redact(value: Any) -> Any:
-    """Return a copy with secret-looking keys and JWT-like strings removed."""
-    if isinstance(value, dict):
-        redacted = {}
-        for key, item in value.items():
-            if str(key).strip().lower() in _SECRET_KEYS:
-                redacted[key] = "<redacted>"
-            else:
-                redacted[key] = redact(item)
-        return redacted
-    if isinstance(value, list):
-        return [redact(item) for item in value]
-    text = str(value) if value is not None else ""
-    if len(text) > 20 and text.count(".") == 2:
-        return "<redacted>"
-    return value
 
 
 _KEY_ID_HINTS = (
@@ -432,34 +380,30 @@ def format_connector_field_errors(errors: list[str]) -> str:
 
 def format_test_connection_summary(
     incident_count: int,
-    related_alert_count: int,
-    unrelated_alert_count: int,
-    total_alert_count: int,
     sample_count: int = 0,
-    include_incidents: bool = True,
-    include_related: bool = True,
-    include_unrelated: bool = True,
+    notes: list[str] | None = None,
 ) -> str:
-    """Clean test-connection output shown with sample alerts.
-
-    Count lines follow Vega Entities to Fetch and Has Related Incidents, so a
-    Yes-only connector does not report unrelated alerts.
-    """
-    lines = ["Successfully connected to Vega.", "", "What this connector currently sees:"]
-    if include_incidents:
-        lines.append(f"- Vega incidents: {incident_count}")
-    if include_related:
-        lines.append(f"- Vega related alerts: {related_alert_count}")
-    if include_unrelated:
-        lines.append(f"- Vega unrelated alerts: {unrelated_alert_count}")
-    if include_related or include_unrelated:
-        lines.append(f"- Total Vega alerts: {total_alert_count}")
-    sample_line = (
-        f"Showing {sample_count} sample alert(s) below. Nothing was ingested."
-        if sample_count
-        else ("No sample alerts were found for the current filters and time window. Nothing was ingested.")
-    )
-    lines.extend(["", sample_line])
+    """Clean test-connection output: success, incident count, sample hint."""
+    lines = [
+        "Successfully connected to Vega.",
+        "",
+        f"Of the first {GRAPHQL_PAGE_SIZE} incidents the first run would read, these pass the filters:",
+        f"- Vega incidents: {incident_count}",
+    ]
+    if sample_count:
+        lines.extend([
+            "",
+            f"Showing {sample_count} sample alert(s) below. Nothing was ingested.",
+        ])
+    elif incident_count:
+        lines.extend([
+            "",
+            "No sample alerts to show (related signals missing or filtered out).",
+        ])
+    cleaned = [str(item).strip() for item in (notes or []) if str(item).strip()]
+    if cleaned:
+        lines.extend(["", "Configuration notes:"])
+        lines.extend(f"- {item}" for item in cleaned)
     return "\n".join(lines)
 
 
@@ -470,13 +414,8 @@ class ConnectorConfig:
     api_root: Any
     access_key_id: Any
     access_key: Any
-    entities_raw: Any
     lookback_minutes: Any
     backfill_days: Any
-    alert_severities: Any = ""
-    alert_statuses: Any = ""
-    alert_verdicts: Any = ""
-    has_related: Any = "Yes,No"
     incident_severities: Any = ""
     incident_user_statuses: Any = ""
     incident_investigation_statuses: Any = ""
@@ -492,7 +431,7 @@ def validate_connector_fields(config: ConnectorConfig) -> None:
     """
     errors: list[str] = []
 
-    def _check(callback) -> None:
+    def _check(callback: Callable[[], object]) -> None:
         try:
             callback()
         except VegaValidationException as exc:
@@ -503,31 +442,8 @@ def validate_connector_fields(config: ConnectorConfig) -> None:
     _check(lambda: normalize_api_root(config.api_root))
     _check(lambda: require_secret(config.access_key_id, "Access Key ID"))
     _check(lambda: require_secret(config.access_key, "Access Key"))
-    _check(lambda: resolve_entities(config.entities_raw))
     _check(lambda: parse_lookback_minutes(config.lookback_minutes))
     _check(lambda: parse_backfill_days(config.backfill_days))
-    _check(
-        lambda: resolve_multi_filter(
-            config.alert_severities,
-            SEVERITY_OPTIONS,
-            param_name=PARAM_ALERT_SEVERITIES,
-        )
-    )
-    _check(
-        lambda: resolve_multi_filter(
-            config.alert_statuses,
-            ALERT_STATUS_OPTIONS,
-            param_name=PARAM_ALERT_STATUSES,
-        )
-    )
-    _check(
-        lambda: resolve_multi_filter(
-            config.alert_verdicts,
-            VERDICT_OPTIONS,
-            param_name=PARAM_ALERT_VERDICTS,
-        )
-    )
-    _check(lambda: resolve_has_related(config.has_related))
     _check(
         lambda: resolve_multi_filter(
             config.incident_severities,
@@ -569,7 +485,7 @@ def validate_connector_fields(config: ConnectorConfig) -> None:
         raise VegaValidationException(format_connector_field_errors(errors))
 
 
-def safe_log(logger_obj, level: str, msg: str, *args) -> None:
+def write_log(logger_obj: object, level: str, msg: str, *args: object) -> None:
     text = msg
     if args:
         try:
@@ -587,12 +503,12 @@ def safe_log(logger_obj, level: str, msg: str, *args) -> None:
         getattr(logger, "warning" if level == "warn" else level)(text)
 
 
-def iter_current_vega_ids(siemplify: Any) -> list[str]:
+def iter_current_vega_ids(siemplify: object) -> list[str]:
     """Collect Vega IDs from the current SOAR alert's events."""
     found: list[str] = []
     seen: set[str] = set()
 
-    def _add(value: Any) -> None:
+    def _add(value: object) -> None:
         text = str(value or "").strip()
         if not text or ":event:" in text:
             return
@@ -625,63 +541,12 @@ def iter_current_vega_ids(siemplify: Any) -> list[str]:
     return found
 
 
-def get_current_vega_id(siemplify: Any) -> str:
-    """Return the first Vega ID from the current alert, or '' when none."""
-    ids = iter_current_vega_ids(siemplify)
-    return ids[0] if ids else ""
-
-
-def compute_time_window(
-    checkpoint: dict,
-    backfill_days: int,
-    lookback_minutes: int,
-    now: datetime | None = None,
-) -> dict:
-    current = now or utc_now()
-    lookback = timedelta(minutes=lookback_minutes)
-    state = checkpoint or {}
-    origin = parse_iso_timestamp(state.get("origin_from"))
-    if origin is None:
-        origin = current - timedelta(days=backfill_days) - lookback
-    watermark = parse_iso_timestamp(state.get("watermark"))
-    incomplete = bool(state.get("incomplete"))
-    query_mode = str(state.get("query_mode") or "").strip().lower()
-    # Missing origin_from means an upgraded or poisoned checkpoint that already
-    # jumped watermark to "now". Rescan the original createdAt backfill and skip
-    # ingested IDs instead of polling a 5-minute updatedAt window.
-    catching_up = incomplete or query_mode == "created" or not str(state.get("origin_from") or "").strip()
-    if catching_up:
-        return {
-            "first_run": watermark is None,
-            "query_mode": "created",
-            "from": to_iso(origin),
-            "to": to_iso(current),
-            "updated_from": None,
-            "updated_to": None,
-            "end": to_iso(current),
-            "origin_from": to_iso(origin),
-        }
-    start = (watermark or origin) - lookback
-    return {
-        "first_run": False,
-        "query_mode": "updated",
-        "from": None,
-        "to": None,
-        "updated_from": to_iso(start),
-        "updated_to": to_iso(current),
-        "end": to_iso(current),
-        "origin_from": to_iso(origin),
-    }
-
-
 def generate_random_password(length: int = 16) -> str:
     """Return a random password that meets typical Okta complexity rules.
 
     The alphabet omits quotes, backslashes, and brackets so the value can be
     dropped into playbook JSON and email bodies without extra escaping.
     """
-    from .constants import MIN_PASSWORD_LENGTH, PASSWORD_SYMBOLS
-
     if length < MIN_PASSWORD_LENGTH:
         raise ValueError(f"Password length must be at least {MIN_PASSWORD_LENGTH} characters.")
     lower = string.ascii_lowercase

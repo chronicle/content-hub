@@ -4,26 +4,26 @@ from __future__ import annotations
 
 import json
 import re
+from enum import Enum
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from TIPCommon.types import SingleJson
 
 from .constants import (
-    DEVICE_PRODUCT,
-    ENTITY_TYPE_ALERT,
     ENTITY_TYPE_INCIDENT,
+    ESCALATION_RANK,
+    EVENT_FIELD_MAX_CHARS,
     SEVERITY_TO_ALERT_PRIORITY,
-    SOAR_ALERT_TYPE_ALERT,
-    SOAR_ALERT_TYPE_INCIDENT,
     SOAR_META_KEY,
     VENDOR_NAME,
 )
+from .utils import parse_iso_timestamp
 
 _SAFE_KEY_RE = re.compile(r"[^A-Za-z0-9_]")
 _GRAPHQL_ID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 _MAX_EVENT_FIELD_CHARS = 10000
-_MAX_DETAILS_CHARS = 100000
+_MAX_DETAILS_CHARS = EVENT_FIELD_MAX_CHARS
 _MAX_EXTRA_FIELDS = 80
 _SKIP_PAYLOAD_KEYS = {
     "fields",
@@ -109,11 +109,7 @@ _ENTITY_ALIASES = {
 }
 
 
-def _as_dict(value: Any) -> SingleJson:
-    return value if isinstance(value, dict) else {}
-
-
-def _safe_json(value: Any) -> str:
+def _safe_json(value: object) -> str:
     try:
         return json.dumps(value, default=str)
     except Exception:
@@ -126,7 +122,7 @@ def soar_meta(record: SingleJson) -> SingleJson:
     return dict(meta) if isinstance(meta, dict) else {}
 
 
-def set_soar_meta(record: SingleJson, **fields: Any) -> SingleJson:
+def set_soar_meta(record: SingleJson, **fields: object) -> SingleJson:
     """Return a copy of the record with updated private SOAR metadata fields."""
     updated = dict(record or {})
     meta = soar_meta(updated)
@@ -172,59 +168,78 @@ def record_name(record: SingleJson) -> str:
     return str(record.get("name") or record.get("incidentName") or "Vega record").strip()
 
 
-def case_display_name(record: SingleJson, entity_type: str) -> str:
-    """Human-readable SOAR alert/case title: Vega {entity} - {display_id} - {name}.
+def incident_grouping_id(incident_id: str) -> str:
+    """Source grouping identifier shared by every alert of one incident's case."""
+    return f"{VENDOR_NAME}:incident:{incident_id}"
 
-    Alert Type in SOAR search is rule_generator. For incident-case members the
-    packager sets Rule Generator to the incident case title and Name to this
-    per-record title (Vega Incident vs Vega Alert).
+
+def signal_ticket_id(incident_id: str, alert_id: str) -> str:
+    """display_id / ticket_id for a signal in an incident case.
+
+    The incident id is part of it because Vega shares one signal between
+    incidents, and SecOps accepts an alert id only once.
     """
-    display_id = record_display_id(record, entity_type)
-    name = record_name(record)
-    if display_id:
-        return f"Vega {entity_type} - {display_id} - {name}"
-    return f"Vega {entity_type} - {name}"
+    return f"{VENDOR_NAME}:incident:{incident_id}:signal:{alert_id}"
 
 
-# Marks the related-alert case so close-sync does not treat it as the incident.
-RELATED_ALERTS_TITLE_MARK = "(related alerts)"
+def signal_alert_name(record: SingleJson) -> str:
+    """The signal's name. Its id (``ALRT-GH78J``) is the alert field ``vega_signal_id``."""
+    return str((record or {}).get("name") or "").strip() or "Vega signal"
 
 
-def incident_case_title(record: SingleJson, related: bool = False, batch: int | None = None) -> str:
-    """SOAR case title for the incident case or one related-alert chunk.
+def user_status(incident: SingleJson) -> str:
+    """Vega incident userStatus as the API enum spells it (``IN_REVIEW``)."""
+    return "_".join(str((incident or {}).get("userStatus") or "").strip().upper().split())
 
-    Related alerts use ``(cluster N)`` in chunks of up to 90. ``N`` advances per
-    incident in the connector checkpoint so cluster numbers are not reused.
+
+def related_incidents(incident: SingleJson, relation: str) -> list[str]:
+    """Ids of the incidents this one was merged into (MERGED_INTO) or absorbed (MERGED_FROM)."""
+    ids: list[str] = []
+    for item in (incident or {}).get("relatedIncidents") or []:
+        if not isinstance(item, dict) or str(item.get("relation") or "").upper() != relation:
+            continue
+        identifier = str(item.get("id") or "").strip()
+        if identifier and identifier not in ids:
+            ids.append(identifier)
+    return ids
+
+
+def _escalation_status(record: SingleJson) -> str:
+    raw = record.get("escalation") if isinstance(record, dict) else None
+    if isinstance(raw, dict):
+        return str(raw.get("status") or "").strip().upper()
+    return ""
+
+
+def _created_at_sort_ts(record: SingleJson) -> float:
+    """Oldest-first createdAt as a unix timestamp; missing sorts last."""
+    parsed = parse_iso_timestamp(str((record or {}).get("createdAt") or ""))
+    return parsed.timestamp() if parsed is not None else float("inf")
+
+
+def signal_rank_key(record: SingleJson) -> tuple[int, int, float]:
+    """Sort key: escalated first, then severity, then oldest createdAt."""
+    esc = ESCALATION_RANK.get(_escalation_status(record), len(ESCALATION_RANK))
+    severity = str((record or {}).get("severity") or "").strip().upper()
+    # Higher priority value first → invert so CRITICAL sorts before LOW.
+    sev_rank = -int(SEVERITY_TO_ALERT_PRIORITY.get(severity, 0))
+    return (esc, sev_rank, _created_at_sort_ts(record))
+
+
+def rank_signals(signals: list[SingleJson], limit: int) -> list[SingleJson]:
+    """Return the top ``limit`` signals for one incident case.
+
+    Ranking: ESCALATED first, then severity (CRITICAL to LOW), then oldest createdAt.
     """
-    title = case_display_name(record, ENTITY_TYPE_INCIDENT)
-    if batch:
-        return f"{title} (cluster {int(batch)})"
-    if related:
-        return f"{title} {RELATED_ALERTS_TITLE_MARK}"
-    return title
+    ordered = sorted(
+        [item for item in signals if isinstance(item, dict)],
+        key=signal_rank_key,
+    )
+    cap = max(0, int(limit))
+    return ordered[:cap] if cap else []
 
 
-def incident_grouping_id(incident_id: str, related: bool = False, batch: int | None = None) -> str:
-    """SOAR source grouping key.
-
-    The incident case is ``Vega:incident:<id>``. Related alerts use one
-    grouping key per cluster chunk: ``Vega:incident:<id>:related:cluster:<N>``.
-    Legacy ``related=True`` without ``batch`` keeps ``...:related``.
-    """
-    base = f"{VENDOR_NAME}:incident:{incident_id}"
-    if batch:
-        return f"{base}:related:cluster:{int(batch)}"
-    if related:
-        return f"{base}:related"
-    return base
-
-
-def alert_grouping_id(alert_id: str) -> str:
-    """Return the SOAR source grouping id for a standalone Vega alert."""
-    return f"{VENDOR_NAME}:alert:{alert_id}"
-
-
-def _label_items(value: Any) -> list:
+def _label_items(value: object) -> list[Any]:
     labels = value
     if isinstance(labels, str) and labels.strip():
         parsed = _try_parse_json(labels)
@@ -236,7 +251,7 @@ def _label_items(value: Any) -> list:
     return labels
 
 
-def _display_labels(value: Any) -> list[SingleJson]:
+def _display_labels(value: object) -> list[SingleJson]:
     """Keep only Vega label name and color on SOAR events."""
     displayed: list[SingleJson] = []
     for item in _label_items(value):
@@ -312,7 +327,7 @@ _LABEL_TAG_KEYS = (
 )
 
 
-def flatten_event_for_tags(event: Any) -> SingleJson:
+def flatten_event_for_tags(event: object) -> SingleJson:
     """SOAR events store Vega fields on the object, in additional_properties, or in details JSON."""
     payload: SingleJson = {}
     if isinstance(event, dict):
@@ -354,10 +369,10 @@ def flatten_event_for_tags(event: Any) -> SingleJson:
     return merged
 
 
-def tags_from_event_fields(event: Any) -> list[str]:
+def tags_from_event_fields(event: object) -> list[str]:
     """Vega label names stored on a SOAR event (JSON labels or comma-separated names)."""
     event = flatten_event_for_tags(event)
-    blobs: list = []
+    blobs: list[Any] = []
     for key in _LABEL_TAG_KEYS:
         value = event.get(key)
         if value in (None, "", [], {}):
@@ -389,22 +404,6 @@ def tags_from_events(events: list[Any]) -> list[str]:
     return collect_label_tags(*[{"labels": tags_from_event_fields(event)} for event in (events or [])])
 
 
-def incident_alert_summary(stub: SingleJson) -> SingleJson:
-    """alertId, name, and createdAt from a getIncidents nested alert."""
-    stub = stub if isinstance(stub, dict) else {}
-    alert_id = str(stub.get("alertId") or stub.get("id") or "").strip()
-    if not alert_id:
-        return {}
-    summary = {"alertId": alert_id}
-    name = str(stub.get("name") or "").strip()
-    created_at = str(stub.get("createdAt") or "").strip()
-    if name:
-        summary["name"] = name
-    if created_at:
-        summary["createdAt"] = created_at
-    return summary
-
-
 def incident_alert_stubs(incident: SingleJson) -> list[SingleJson]:
     """Return nested alert stub dicts from a getIncidents record."""
     raw = incident.get("alerts") if isinstance(incident, dict) else None
@@ -419,18 +418,6 @@ def incident_alert_stubs(incident: SingleJson) -> list[SingleJson]:
         elif isinstance(item, dict):
             stubs.append(item)
     return stubs
-
-
-def incident_alert_ids(incident: SingleJson) -> list[str]:
-    """Unique alert IDs from getIncidents `alerts { alertId name createdAt }`."""
-    ids: list[str] = []
-    seen: set[str] = set()
-    for stub in incident_alert_stubs(incident):
-        for key in record_alert_ids(stub):
-            if key not in seen:
-                seen.add(key)
-                ids.append(key)
-    return ids
 
 
 def stub_to_alert(stub: SingleJson) -> SingleJson:
@@ -489,15 +476,6 @@ def related_incident_ids(alert: SingleJson) -> list[str]:
     return ids
 
 
-def related_incident_ref(alert: SingleJson) -> tuple[str, str]:
-    """Return the first related incident id and name for an alert."""
-    for item in _related_incident_items(alert):
-        identifier = str(item.get("incidentId") or item.get("id") or "").strip()
-        if identifier:
-            return identifier, str(item.get("name") or "").strip()
-    return "", ""
-
-
 def index_alert_records(alerts: list[SingleJson]) -> dict[str, SingleJson]:
     """Index alert records by every known alert id variant."""
     index: dict[str, SingleJson] = {}
@@ -515,11 +493,6 @@ def record_severity(record: SingleJson) -> str:
     if raw not in SEVERITY_TO_ALERT_PRIORITY:
         return "MEDIUM"
     return raw
-
-
-def record_timestamp(record: SingleJson) -> str:
-    """Return the best timestamp string for ordering a Vega record."""
-    return str(record.get("updatedAt") or record.get("lastUpdated") or record.get("createdAt") or "")
 
 
 def _flatten_entities(record: SingleJson) -> dict[str, str]:
@@ -549,8 +522,8 @@ def _flatten_entities(record: SingleJson) -> dict[str, str]:
         "host": "hostname",
         "fqdn": "hostname",
     }
-    blobs: list = []
-    for key in ("entities", "observables", "assets"):
+    blobs: list[Any] = []
+    for key in ("entities", "observables", "assets", "typedObservables", "typedAssets"):
         value = record.get(key)
         if value:
             blobs.append(value)
@@ -568,21 +541,97 @@ def _flatten_entities(record: SingleJson) -> dict[str, str]:
                 text = str(value).strip()
                 if text and text not in buckets[bucket]:
                     buckets[bucket].append(text)
-    return {key: ",".join(values) for key, values in buckets.items() if values}
+    flat: dict[str, str] = {}
+    for key, values in buckets.items():
+        for value in values:
+            _merge_entity_values(flat, key, [value])
+    return flat
 
 
-def _soar_key(key: Any) -> str:
+# The event fields the ontology turns into entities. SecOps splits each on commas, so they are filled only
+# with single values that were recognised, never with a raw event field that happens to have the name.
+ENTITY_FIELDS = ("ip", "domain", "user", "hash", "url", "hostname")
+_ENTITY_NAME_SPLIT = re.compile(r"[^a-z0-9]+")
+_ENTITY_WALK_DEPTH = 3
+
+
+def entity_bucket(field: object) -> str | None:
+    """The entity field (ip, hostname, user, domain, url, hash) a raw field name feeds, or None.
+
+    Covers the flat names of common log sources (``src_ip``, ``dest_user``)
+    and the dotted names of normalized data (``src_endpoint.ip``,
+    ``actor.user.email_addr``).
+    """
+    key = str(field or "").strip().lower()
+    if key in ENTITY_FIELDS:
+        return key
+    if key in _ENTITY_ALIASES:
+        return _ENTITY_ALIASES[key]
+    parts = [part for part in _ENTITY_NAME_SPLIT.split(key) if part]
+    if not parts:
+        return None
+    last = parts[-1]
+    if last in ("ip", "ipv4", "ipv6"):
+        return "ip"
+    if last in ("hostname", "fqdn"):
+        return "hostname"
+    if last == "domain":
+        return "domain"
+    if last in ("md5", "sha1", "sha256"):
+        return "hash"
+    if last == "url" or parts[-2:] == ["url", "string"]:
+        return "url"
+    if "agent" in parts:
+        return None
+    if last in ("username", "upn") or ("user" in parts[:-1] and last in ("name", "email", "addr")):
+        return "user"
+    return None
+
+
+def _merge_entity_values(event: SingleJson, bucket: str, values: object) -> None:
+    """Add values to a comma-separated entity field, without repeats and within the size SecOps keeps."""
+    current = [item for item in str(event.get(bucket) or "").split(",") if item]
+    seen = set(current)
+    size = len(",".join(current))
+    for value in values if isinstance(values, (list, tuple)) else [values]:
+        if isinstance(value, (dict, list)) or value is None or isinstance(value, bool):
+            continue
+        text = str(value).strip()
+        # The ontology splits these fields on commas, so a value with a comma cannot be carried.
+        if not text or "," in text or text in seen or len(text) > 500:
+            continue
+        if size + len(text) + 1 > EVENT_FIELD_MAX_CHARS:
+            break
+        current.append(text)
+        seen.add(text)
+        size += len(text) + 1
+    if current:
+        event[bucket] = ",".join(current)
+
+
+def apply_signal_entities(event: SingleJson, signal: SingleJson) -> None:
+    """The signal's actors and targets (who acted, and on what) as entity fields of an event."""
+    for group in ("actors", "targets"):
+        for item in signal.get(group) or []:
+            if not isinstance(item, dict):
+                continue
+            bucket = entity_bucket(item.get("field"))
+            if bucket:
+                _merge_entity_values(event, bucket, item.get("values") or [])
+
+
+def _soar_key(key: object) -> str:
     text = _SAFE_KEY_RE.sub("_", str(key or "").strip()).strip("_")
     if text and text[0].isdigit():
         text = f"f_{text}"
     return text[:80]
 
 
-def _normalized_field_name(key: Any) -> str:
+def _normalized_field_name(key: object) -> str:
     return re.sub(r"[^a-z0-9]", "", str(key or "").lower())
 
 
-def _is_skipped_payload_key(key: Any) -> bool:
+def _is_skipped_payload_key(key: object) -> bool:
     text = str(key or "").strip()
     if not text or text in _SKIP_PAYLOAD_KEYS:
         return True
@@ -621,7 +670,7 @@ def _apply_event_times(event: SingleJson, start_time: int, end_time: int) -> Non
         event.pop(key, None)
 
 
-def _soar_value(value: Any, *, limit: int = _MAX_EVENT_FIELD_CHARS) -> str:
+def _soar_value(value: object, *, limit: int = _MAX_EVENT_FIELD_CHARS) -> str:
     if value is None:
         return ""
     if isinstance(value, (dict, list)):
@@ -635,7 +684,7 @@ def _soar_value(value: Any, *, limit: int = _MAX_EVENT_FIELD_CHARS) -> str:
     return text
 
 
-def _has_mapped_value(value: Any) -> bool:
+def _has_mapped_value(value: object) -> bool:
     if value is None or value == "":
         return False
     if isinstance(value, (list, dict)) and not value:
@@ -643,7 +692,7 @@ def _has_mapped_value(value: Any) -> bool:
     return True
 
 
-def _set_mapped(event: SingleJson, key: str, value: Any) -> None:
+def _set_mapped(event: SingleJson, key: str, value: object) -> None:
     if not key or key in event or not _has_mapped_value(value):
         return
     event[key] = _soar_value(value)
@@ -661,14 +710,23 @@ def _map_api_fields(event: SingleJson, record: SingleJson, fields: tuple[tuple[s
         _set_mapped(event, event_key, value)
 
 
-def _apply_entity_aliases(event: SingleJson, payload: SingleJson) -> None:
+def _apply_entity_aliases(event: SingleJson, payload: SingleJson, prefix: str = "", depth: int = 0) -> None:
+    """Collect every address, host, user, domain, URL and hash of a raw event into the entity fields.
+
+    Source and destination both count: the victim of an event is as much an
+    entity of the case as the actor.
+    """
     for key, value in payload.items():
-        bucket = _ENTITY_ALIASES.get(str(key).strip().lower())
-        if not bucket or bucket in event or not _has_mapped_value(value):
+        name = f"{prefix}.{key}" if prefix else str(key)
+        if isinstance(value, dict):
+            if depth < _ENTITY_WALK_DEPTH and key not in ("fields", SOAR_META_KEY):
+                _apply_entity_aliases(event, value, name, depth + 1)
             continue
-        if isinstance(value, (dict, list)):
+        if not _has_mapped_value(value):
             continue
-        event[bucket] = _soar_value(value)
+        bucket = entity_bucket(name) or entity_bucket(key)
+        if bucket:
+            _merge_entity_values(event, bucket, value)
 
 
 def _details_payload(record: SingleJson) -> str:
@@ -725,37 +783,6 @@ _ALERT_API_FIELDS = (
     ("href", "source_url"),
 )
 
-# Selection set from GET_INCIDENTS_QUERY `incidents { ... }`, plus timeline
-# enrichment from getIncidentTimeline.
-_INCIDENT_API_FIELDS = (
-    ("vegaUniqueIncidentId", "vega_unique_incident_id"),
-    ("createdBy", "created_by"),
-    ("createdAt", "created_at"),
-    ("lastUpdated", "updated_at"),
-    ("investigationStatus", "investigation_status"),
-    ("userStatus", "user_status"),
-    ("dataSources", "data_sources"),
-    ("verdict", "verdict"),
-    ("verdictReasoning", "verdict_reasoning"),
-    ("assignee", "assignee"),
-    ("assignees", "assignees"),
-    ("comments", "comments"),
-    ("incidentSummary", "description"),
-    ("incidentFindings", "incident_findings"),
-    ("assets", "assets"),
-    ("observables", "observables"),
-    ("alertsCount", "alerts_count"),
-    # Do not map API `alerts` onto an event field named `alerts`. SecOps
-    # reserves that name for the case's alert list and drops it from Default.
-    ("recommendedActions", "recommended_actions"),
-    ("investigationPlan", "investigation_plan"),
-    ("labels", "labels"),
-    ("skills", "skills"),
-    ("href", "source_url"),
-    ("link", "source_url"),
-    ("timeline", "timeline"),
-)
-
 
 def _apply_label_fields(event: SingleJson, record: SingleJson, *, copy_incident_names: bool) -> None:
     """Put this Vega record's labels on a SOAR event.
@@ -775,95 +802,7 @@ def _apply_label_fields(event: SingleJson, record: SingleJson, *, copy_incident_
         event["vega_incident_label_names"] = ",".join(incident_label_names)
 
 
-def related_alert_rows(record: SingleJson) -> list[SingleJson]:
-    """Rows for the incident event: full vega_alerts, else getIncidents stubs."""
-    raw = record.get("vega_alerts") if isinstance(record, dict) else None
-    if isinstance(raw, list):
-        rows: list[SingleJson] = []
-        for item in raw:
-            if isinstance(item, dict):
-                rows.append(item)
-            elif str(item or "").strip():
-                rows.append({"alertId": str(item).strip()})
-        return rows
-    rows = []
-    for stub in incident_alert_stubs(record):
-        summary = incident_alert_summary(stub)
-        if summary:
-            rows.append(summary)
-    return rows
-
-
-def related_alert_ids(rows: list[SingleJson]) -> list[str]:
-    """Return unique alert ids from related-alert row dicts."""
-    ids: list[str] = []
-    seen: set[str] = set()
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        alert_id = str(row.get("alertId") or row.get("id") or row.get("vegaAlertId") or "").strip()
-        if not alert_id or alert_id in seen:
-            continue
-        seen.add(alert_id)
-        ids.append(alert_id)
-    return ids
-
-
-def build_event_dict(record: SingleJson, entity_type: str, start_time: int, end_time: int) -> SingleJson:
-    """Map a Vega alert or incident onto a SOAR event using API fields only.
-
-    Empty or missing Vega values are omitted so the Default event section does
-    not show null fields that were never returned by getAlerts/getIncidents.
-    `labels` is always present: Vega names/colors, or `[]` when there are none.
-    """
-    identifier = record_id(record, entity_type)
-    severity = record_severity(record)
-    meta = soar_meta(record)
-    incident_id = str(meta.get("incident_id") or record.get("vega_incident_id") or "").strip()
-    incident_display_id = str(meta.get("incident_display_id") or record.get("vegaUniqueIncidentId") or "").strip()
-    soar_alert_type = str(
-        meta.get("soar_alert_type")
-        or (SOAR_ALERT_TYPE_INCIDENT if entity_type == ENTITY_TYPE_INCIDENT else SOAR_ALERT_TYPE_ALERT)
-    )
-    event = {
-        "StartTime": start_time,
-        "EndTime": end_time,
-        "name": case_display_name(record, entity_type),
-        "device_vendor": VENDOR_NAME,
-        "device_product": DEVICE_PRODUCT,
-        "product": DEVICE_PRODUCT,
-        "event_type": soar_alert_type,
-        "product_log_id": identifier,
-        "vega_id": identifier,
-        "event_class_id": identifier,
-        "DeviceEventClassID": identifier,
-        "Severity": severity,
-        "vega_entity_type": entity_type,
-    }
-    if entity_type == ENTITY_TYPE_INCIDENT:
-        # Sit next to vega_entity_type so Default shows them without scrolling
-        # past the rest of the incident. Always present, including [].
-        rows = related_alert_rows(record)
-        alert_ids = related_alert_ids(rows)
-        event["vega_related_alert_ids"] = ",".join(alert_ids) if alert_ids else "[]"
-        event["vega_alerts"] = _soar_value(rows, limit=_MAX_DETAILS_CHARS)
-    _set_mapped(event, "vega_incident_id", incident_id)
-    if entity_type == ENTITY_TYPE_INCIDENT:
-        _map_api_fields(event, record, _INCIDENT_API_FIELDS)
-    else:
-        _map_api_fields(event, record, _ALERT_API_FIELDS)
-    _set_mapped(event, "vega_unique_incident_id", incident_display_id)
-    _apply_label_fields(event, record, copy_incident_names=entity_type == ENTITY_TYPE_ALERT)
-    details = _details_payload(record)
-    if details:
-        event["details"] = details
-    event.update(_flatten_entities(record))
-    _apply_recommended_action_fields(event, record)
-    _apply_event_times(event, start_time, end_time)
-    return event
-
-
-def _try_parse_json(value: Any) -> Any:
+def _try_parse_json(value: object) -> Any:
     if not isinstance(value, str):
         return value
     text = value.strip()
@@ -908,20 +847,11 @@ def _recommended_action_user(item: SingleJson) -> str:
     ).strip()
 
 
-def _merge_csv_values(event: SingleJson, key: str, values: list[str]) -> None:
-    existing = [item.strip() for item in str(event.get(key) or "").split(",") if item.strip()]
-    for value in values:
-        if value and value not in existing:
-            existing.append(value)
-    if existing:
-        event[key] = ",".join(existing)
-
-
 def reset_password_users_from_payload(payload: SingleJson) -> list[str]:
     """User emails/logins from mapped fields or reset_user_password actions."""
     users: list[str] = []
 
-    def _add(value: Any) -> None:
+    def _add(value: object) -> None:
         for part in str(value or "").split(","):
             text = part.strip()
             if text and text not in users:
@@ -943,27 +873,7 @@ def reset_password_users_from_payload(payload: SingleJson) -> list[str]:
     return users
 
 
-def _apply_recommended_action_fields(event: SingleJson, record: SingleJson) -> None:
-    """Expose recommended-action keys and Okta reset target on the SOAR event.
-
-    Playbooks can trigger on `vega_recommended_action_keys` / `recommended_actions`
-    and read `vega_reset_password_user` / `user` for Okta reset targets.
-    """
-    keys: list[str] = []
-    for item in _recommended_action_items(record):
-        key = _recommended_action_key(item)
-        if key and key not in keys:
-            keys.append(key)
-    if keys:
-        event["vega_recommended_action_keys"] = ",".join(keys)
-    reset_users = reset_password_users_from_payload(record)
-    if not reset_users:
-        return
-    event["vega_reset_password_user"] = reset_users[0]
-    _merge_csv_values(event, "user", reset_users)
-
-
-def normalize_alert_event(vega_event: Any) -> SingleJson:
+def normalize_alert_event(vega_event: object) -> SingleJson:
     """Parse getAlertsEvents rows, including JSON `fields` / `fields._raw` payloads."""
     payload = dict(vega_event) if isinstance(vega_event, dict) else {"value": vega_event}
     fields = _try_parse_json(payload.get("fields"))
@@ -987,3 +897,22 @@ def normalize_alert_event(vega_event: Any) -> SingleJson:
 def alert_priority(severity: str) -> int:
     """Map a Vega severity string to a SecOps alert priority integer."""
     return SEVERITY_TO_ALERT_PRIORITY.get(str(severity).upper(), 60)
+
+
+_PRIORITY_NUMBERS = {"INFO": -1, "INFORMATIVE": -1, "LOW": 40, "MEDIUM": 60, "HIGH": 80, "CRITICAL": 100}
+
+
+def priority_number(priority: object) -> int | None:
+    """A SecOps case priority as the number the SDK uses (-1, 40, 60, 80, 100), however the platform sent it."""
+    if isinstance(priority, Enum):
+        priority = priority.value
+    if isinstance(priority, str):
+        text = priority.strip().upper().removeprefix("PRIORITY_")
+        if text in _PRIORITY_NUMBERS:
+            return _PRIORITY_NUMBERS[text]
+        priority = text
+    try:
+        number = int(priority)
+    except (TypeError, ValueError):
+        return None
+    return number if number in _PRIORITY_NUMBERS.values() else None

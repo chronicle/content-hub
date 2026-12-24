@@ -3,8 +3,9 @@ from __future__ import annotations
 from TIPCommon.extraction import extract_action_param
 
 from ..core.base_action import VegaApiAction
+from ..core.case_context import current_incident_id
 from ..core.constants import GET_INCIDENT_TIMELINE_SCRIPT_NAME
-from ..core.utils import get_current_vega_id
+from ..core.mapping import is_graphql_alert_id
 
 
 class GetIncidentTimeline(VegaApiAction):
@@ -22,10 +23,16 @@ class GetIncidentTimeline(VegaApiAction):
             print_value=True,
         )
 
-    def _perform_action(self, _=None) -> None:
-        incident_id = str(self.incident_id or "").strip() or get_current_vega_id(self.soar_action)
+    def _perform_action(self, _: object = None) -> None:
+        incident_id = str(self.incident_id or "").strip() or current_incident_id(self.soar_action)
         if not incident_id:
-            raise ValueError("Incident ID is required.")
+            raise ValueError("Incident ID is required. Enter it, or run this action on a Vega case or alert.")
+        if not is_graphql_alert_id(incident_id):
+            # The timeline query takes the incident's UUID only; INC-… ids are looked up first.
+            incident = self.api_client.get_incident(incident_id)
+            if not incident:
+                raise ValueError(f"Vega has no incident {incident_id}.")
+            incident_id = str(incident.get("id") or incident_id)
         events = self.api_client.get_all_incident_timeline(incident_id)
         self.json_results = {
             "events": events,
