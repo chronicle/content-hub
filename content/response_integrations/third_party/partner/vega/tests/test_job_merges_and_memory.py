@@ -10,23 +10,24 @@ from vega.tests.sim.secops import CLOSED, MERGED
 
 if TYPE_CHECKING:
     import pytest
+    from TIPCommon.types import SingleJson
 
     from vega.tests.sim.world import World
 
 JOB_ID = "Vega - Sync Cases_job-1"
 
 
-def _index(world: World):
+def _index(world: World) -> SingleJson:
     return json.loads(world.secops.job_context[(JOB_ID, constants.JOB_INDEX_CONTEXT_KEY)])
 
 
-def _one_case(world: World, **fields):
+def _one_case(world: World, **fields: object) -> tuple[object, object]:
     incident = world.vega.add_incident("Account takeover", signals=2, **fields)
     world.settle()
     return incident, world.secops.case_of(incident.id)
 
 
-def _two_cases(world: World):
+def _two_cases(world: World) -> tuple[object, object, object, object]:
     first = world.vega.add_incident("Okta takeover", signals=3)
     world.wait(1)
     second = world.vega.add_incident("Mailbox rule", signals=2)
@@ -57,7 +58,7 @@ def test_a_run_that_stops_for_the_rate_limit_mid_case_does_not_post_the_insight_
     real = world.vega._updateIncidents
     from vega.tests.sim.vega import _error
 
-    def throttled(query, variables):
+    def throttled(query: str, variables: SingleJson) -> SingleJson:
         return _error(
             "Rate limit exceeded", code="TooManyRequests", error_code_name="REQUEST_RATE_LIMITED", retryAfter=600
         )

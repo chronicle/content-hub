@@ -9,6 +9,7 @@ from vega.tests.sim.modules import constants, job_step_modules
 
 if TYPE_CHECKING:
     import pytest
+    from TIPCommon.types import SingleJson
 
     from vega.tests.sim.world import World
 
@@ -30,15 +31,15 @@ SECOPS_WRITES = (
 )
 
 
-def _index(world: World):
+def _index(world: World) -> SingleJson:
     return json.loads(world.secops.job_context[(JOB_ID, constants.JOB_INDEX_CONTEXT_KEY)])
 
 
-def _signal_alerts(case):
+def _signal_alerts(case: object) -> object:
     return [alert for alert in case.alerts if ":signal:" in alert.ticket_id]
 
 
-def _one_case(world: World, **fields):
+def _one_case(world: World, **fields: object) -> tuple[object, object]:
     incident = world.vega.add_incident("Account takeover", signals=2, **fields)
     world.settle()
     return incident, world.secops.case_of(incident.id)

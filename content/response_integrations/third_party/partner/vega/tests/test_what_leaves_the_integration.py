@@ -16,13 +16,17 @@ from vega.core.utils import format_user_facing_error
 from vega.core.VegaManager import VegaClientConfig, VegaManager
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+
+    from TIPCommon.types import SingleJson
+
     from vega.tests.sim.world import World
 
 
 class _Server:
     """A local web server that answers every request the same way and remembers what it was sent."""
 
-    def __init__(self, status, headers=None) -> None:
+    def __init__(self, status: int, headers: SingleJson | None = None) -> None:
         self.requests = received = []
 
         class Handler(BaseHTTPRequestHandler):
@@ -37,7 +41,7 @@ class _Server:
 
             do_GET = do_POST = _answer
 
-            def log_message(self, *_args) -> None:
+            def log_message(self, *_args: object) -> None:
                 return
 
         self._server = HTTPServer(("127.0.0.1", 0), Handler)
@@ -50,10 +54,10 @@ class _Server:
 
 
 @pytest.fixture
-def server():
+def server() -> Iterator[object]:
     started = []
 
-    def start(status, headers=None):
+    def start(status: int, headers: SingleJson | None = None) -> _Server:
         started.append(_Server(status, headers))
         return started[-1]
 
@@ -62,7 +66,7 @@ def server():
         item.close()
 
 
-def _manager(url):
+def _manager(url: str) -> VegaManager:
     manager = VegaManager(VegaClientConfig("https://api.vega.io", "key-id", "the-secret", requests_per_minute=0))
     # The API Root must be HTTPS; the local servers of this test are not.
     manager.api_root = url
@@ -70,7 +74,9 @@ def _manager(url):
 
 
 @pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
-def test_a_redirect_takes_neither_the_access_key_nor_the_session_to_another_address(server, status) -> None:
+def test_a_redirect_takes_neither_the_access_key_nor_the_session_to_another_address(
+    server: Callable, status: int
+) -> None:
     elsewhere = server(200)
     api = server(status, {"Location": f"{elsewhere.url}/collect"})
     login = _manager(api.url)
@@ -91,11 +97,11 @@ def test_an_error_of_vega_that_repeats_an_email_address_is_shown_without_it() ->
 
 
 class _Soar:
-    def __init__(self, parameters) -> None:
+    def __init__(self, parameters: SingleJson) -> None:
         self.parameters = parameters
         self.LOGGER = logging.getLogger("vega-action-parameters")
 
-    def extract_action_param(self, param_name, **kwargs):
+    def extract_action_param(self, param_name: object, **kwargs: object) -> object:
         return SiemplifyUtils.extract_script_param(self, self.parameters, param_name, **kwargs)
 
 
@@ -118,7 +124,12 @@ class _Soar:
     ],
 )
 def test_an_action_logs_what_it_works_on_and_not_what_people_wrote(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, module, name, private, useful
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    module: str,
+    name: str,
+    private: SingleJson,
+    useful: SingleJson,
 ) -> None:
     action_class = getattr(importlib.import_module(f"vega.actions.{module}"), name)
     action = action_class.__new__(action_class)

@@ -9,7 +9,7 @@ from ..core.constants import EXTRACT_RESET_PASSWORD_USER_SCRIPT_NAME
 from ..core.mapping import reset_password_users_from_payload
 
 
-def _event_payload(event: Any) -> dict[str, Any]:
+def _event_payload(event: object) -> dict[str, Any]:
     if isinstance(event, dict):
         payload = dict(event)
     else:

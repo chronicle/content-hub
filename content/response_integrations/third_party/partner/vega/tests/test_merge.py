@@ -14,11 +14,11 @@ if TYPE_CHECKING:
 MERGE = "merge_vega_incidents"
 
 
-def _merge_calls(world: World):
+def _merge_calls(world: World) -> list[int]:
     return [1 for _at, operation in world.vega.calls if operation == "mergeIncidents"]
 
 
-def _two_cases(world: World):
+def _two_cases(world: World) -> tuple[object, object, object, object]:
     first = world.vega.add_incident("Okta takeover", signals=3)
     world.wait(1)
     second = world.vega.add_incident("Mailbox rule", signals=2)
@@ -26,7 +26,7 @@ def _two_cases(world: World):
     return first, second, world.secops.case_of(first.id), world.secops.case_of(second.id)
 
 
-def _signal_ids(case):
+def _signal_ids(case: object) -> list[str]:
     return sorted(alert.ticket_id.rsplit(":", 1)[1] for alert in case.alerts if ":signal:" in alert.ticket_id)
 
 

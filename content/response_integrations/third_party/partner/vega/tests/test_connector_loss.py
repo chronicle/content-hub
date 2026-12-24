@@ -16,7 +16,7 @@ MINUTE_MS = 60_000
 
 
 @pytest.mark.parametrize("outage_minutes", [0, 40], ids=["no_outage", "40_minute_outage"])
-def test_an_outage_of_the_signal_lookup_loses_no_incident(world: World, outage_minutes) -> None:
+def test_an_outage_of_the_signal_lookup_loses_no_incident(world: World, outage_minutes: int) -> None:
     """getAlerts fails while getIncidents works (they are different Vega services); incidents are 10 minutes apart."""
     now = world.vega.now_ms
     incidents = [
@@ -34,7 +34,7 @@ def test_an_outage_of_the_signal_lookup_loses_no_incident(world: World, outage_m
 
 @pytest.mark.parametrize("age_hours", [2, 48], ids=["two_hours_old", "two_days_old"])
 @pytest.mark.parametrize("severity", ["HIGH", "CRITICAL"])
-def test_a_stuck_investigation_never_hides_an_incident(world: World, age_hours, severity) -> None:
+def test_a_stuck_investigation_never_hides_an_incident(world: World, age_hours: int, severity: str) -> None:
     """'Critical incidents never wait, and no incident waits longer than 30 minutes' for one the backfill finds."""
     world.connector_params["backfill_days"] = "7"
     stuck = world.vega.add_incident(
@@ -49,7 +49,7 @@ def test_a_stuck_investigation_never_hides_an_incident(world: World, age_hours, 
 
 
 @pytest.mark.parametrize("waiting_count", [40, 60], ids=["40_waiting", "60_waiting"])
-def test_every_overdue_investigation_gets_a_case(world: World, waiting_count) -> None:
+def test_every_overdue_investigation_gets_a_case(world: World, waiting_count: int) -> None:
     """Vega's AI is down for a few hours and incidents wait in NEW; the overdue query reads one page of 50."""
     now = world.vega.now_ms
     waiting = [
@@ -65,7 +65,7 @@ def test_every_overdue_investigation_gets_a_case(world: World, waiting_count) ->
 
 @pytest.mark.parametrize("memory", [6000, 3], ids=["memory_not_full", "memory_full"])
 def test_an_old_incident_that_starts_to_match_the_filters_gets_a_case(
-    world: World, monkeypatch: pytest.MonkeyPatch, memory
+    world: World, monkeypatch: pytest.MonkeyPatch, memory: int
 ) -> None:
     """A benign incident is left out; 'one whose verdict later changes gets a case then' (connector YAML)."""
     monkeypatch.setattr(ConnectorState.prune, "__defaults__", (memory, constants.CHECKPOINT_MAX_CHARS))
@@ -81,7 +81,7 @@ def test_an_old_incident_that_starts_to_match_the_filters_gets_a_case(
 
 @pytest.mark.parametrize("memory", [6000, 10], ids=["memory_not_full", "memory_full"])
 def test_a_backfill_larger_than_the_memory_ingests_every_incident(
-    world: World, monkeypatch: pytest.MonkeyPatch, memory
+    world: World, monkeypatch: pytest.MonkeyPatch, memory: int
 ) -> None:
     """An incident created early in the backfill window and changed late is read after the eviction horizon."""
     monkeypatch.setattr(ConnectorState.prune, "__defaults__", (memory, constants.CHECKPOINT_MAX_CHARS))
@@ -96,7 +96,7 @@ def test_a_backfill_larger_than_the_memory_ingests_every_incident(
 
 
 @pytest.mark.parametrize("events_outage", [False, True], ids=["events_served", "events_query_fails_once"])
-def test_a_failed_events_query_does_not_cost_an_alert_its_events_for_good(world: World, events_outage) -> None:
+def test_a_failed_events_query_does_not_cost_an_alert_its_events_for_good(world: World, events_outage: bool) -> None:
     """One failed getAlertsEvents call (the log query behind it times out) and the alert goes out without events.
 
     SecOps builds entities from events only, and the alert is never sent again.
@@ -115,7 +115,7 @@ def test_a_failed_events_query_does_not_cost_an_alert_its_events_for_good(world:
 
 
 @pytest.mark.parametrize("verdict", ["SUSPICIOUS", "BENIGN"], ids=["still_matches", "no_longer_matches"])
-def test_a_late_signal_joins_the_case_of_an_open_incident_that_left_the_filter(world: World, verdict) -> None:
+def test_a_late_signal_joins_the_case_of_an_open_incident_that_left_the_filter(world: World, verdict: str) -> None:
     """The case exists and the incident is still open; an AI re-run changes its verdict to one the filter leaves out."""
     incident = world.vega.add_incident("Account takeover", signals=1)
     world.settle()

@@ -23,7 +23,7 @@ def _index(world: World) -> object:
     return json.loads(world.secops.job_context[(JOB_ID, constants.JOB_INDEX_CONTEXT_KEY)])
 
 
-def _one_case(world: World, **fields) -> tuple[object, object]:
+def _one_case(world: World, **fields: object) -> tuple[object, object]:
     incident = world.vega.add_incident("Account takeover", signals=2, **fields)
     world.settle()
     return incident, world.secops.case_of(incident.id)

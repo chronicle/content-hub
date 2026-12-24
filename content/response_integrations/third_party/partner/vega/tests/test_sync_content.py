@@ -12,11 +12,11 @@ if TYPE_CHECKING:
 COMMENTS = "sync_comments_both_ways"
 
 
-def _signal_alerts(case):
+def _signal_alerts(case: object) -> list[object]:
     return [alert for alert in case.alerts if ":signal:" in alert.ticket_id]
 
 
-def _one_case(world: World, **fields):
+def _one_case(world: World, **fields: object) -> tuple[object, object]:
     incident = world.vega.add_incident("Account takeover", signals=2, **fields)
     world.settle()
     return incident, world.secops.case_of(incident.id)
@@ -639,7 +639,7 @@ class TestLateSignalsBeyondTheLimit:
     """SecOps groups a limited number of alerts into one case. An important signal that arrives after that is named."""
 
     @staticmethod
-    def _full_case(world: World, limit=5):
+    def _full_case(world: World, limit: int = 5) -> tuple[object, object]:
         world.secops.max_alerts_per_case = limit
         incident = world.vega.add_incident("Noisy", signals=limit + 3)
         world.settle()

@@ -11,10 +11,12 @@ from vega.core import secops_cases
 from .test_native_platform import _platform, _Response, _soar_only
 
 if TYPE_CHECKING:
+    from TIPCommon.types import SingleJson
+
     from vega.tests.sim.world import World
 
 
-def _rule(grouping, **extra):
+def _rule(grouping: int | str | None, **extra: object) -> SingleJson:
     rule = {"category": "PRODUCT_NAME", "categoryDetails": [{"identifier": "Vega", "displayName": "Vega"}], **extra}
     if grouping is not None:
         rule["groupingType"] = grouping
@@ -43,7 +45,7 @@ def _rule(grouping, **extra):
     ],
 )
 def test_a_rule_is_fine_only_when_secops_says_it_groups_by_source_grouping_identifier(
-    monkeypatch: pytest.MonkeyPatch, grouping, problem
+    monkeypatch: pytest.MonkeyPatch, grouping: int | str | None, problem: str
 ) -> None:
     """Seen on a real instance: names from outside, 0, 1, 2 with integer enums, and inside the platform a word
     that is neither for the same rule."""

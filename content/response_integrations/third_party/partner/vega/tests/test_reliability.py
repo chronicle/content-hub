@@ -13,11 +13,12 @@ from vega.tests.sim.world import copies
 
 if TYPE_CHECKING:
     import pytest
+    from TIPCommon.types import SingleJson
 
     from vega.tests.sim.world import World
 
 
-def _signal_alerts(case):
+def _signal_alerts(case: object) -> object:
     return [alert for alert in case.alerts if ":signal:" in alert.ticket_id]
 
 
@@ -272,7 +273,7 @@ class TestChangeFeed:
             last_change = dict(rows)
             seen: dict[str, int] = {}
 
-            def fetch(updated_from: str, offset: int, limit: int):
+            def fetch(updated_from: str, offset: int, limit: int) -> list[SingleJson]:
                 page = _quiet(rows, updated_from, offset, limit)
                 # Between two page requests Vega commits a change: one incident, or a bulk change that
                 # gives many incidents the same new lastUpdated, as one statement does.
@@ -309,6 +310,6 @@ def _seconds(time: str) -> int:
     return int(datetime.fromisoformat(time).timestamp())
 
 
-def _quiet(rows, updated_from, offset, limit):
+def _quiet(rows: SingleJson, updated_from: str, offset: int, limit: int) -> list[SingleJson]:
     ordered = sorted((ts, key) for key, ts in rows.items() if ts >= _seconds(updated_from))
     return [{"id": key, "lastUpdated": _time(ts)} for ts, key in ordered[offset : offset + limit]]

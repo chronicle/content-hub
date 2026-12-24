@@ -18,7 +18,7 @@ class DummySession:
     verify = True
 
 
-def _manager():
+def _manager() -> tuple[VegaManager, list[object]]:
     waits: list[int] = []
     manager = VegaManager(
         VegaClientConfig(
@@ -90,7 +90,7 @@ def test_graphql_http_200_rate_limit_waits_retry_after_and_retries() -> None:
         {"data": {"getAlerts": {"alerts": [{"id": "a-1"}]}}},
     ]
 
-    def _request(*_args, **_kwargs):
+    def _request(*_args: object, **_kwargs: object) -> SimpleNamespace:
         return SimpleNamespace(json=lambda: payloads.pop(0), status_code=200)
 
     manager._request = _request
@@ -106,7 +106,7 @@ def test_graphql_http_200_rate_limit_falls_back_to_10_seconds() -> None:
         {"data": {"getAlerts": {"alerts": [{"id": "a-1"}]}}},
     ]
 
-    def _request(*_args, **_kwargs):
+    def _request(*_args: object, **_kwargs: object) -> SimpleNamespace:
         return SimpleNamespace(json=lambda: payloads.pop(0), status_code=200)
 
     manager._request = _request
@@ -118,7 +118,7 @@ def test_graphql_http_200_rate_limit_falls_back_to_10_seconds() -> None:
 def test_graphql_http_200_rate_limit_gives_up_after_max_hits() -> None:
     manager, waits = _manager()
 
-    def _request(*_args, **_kwargs):
+    def _request(*_args: object, **_kwargs: object) -> SimpleNamespace:
         return SimpleNamespace(
             json=lambda: {
                 "errors": [

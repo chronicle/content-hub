@@ -401,7 +401,7 @@ class SecOps:
         end_time: int,
         time_range_filter: int,
         environments: list[str],
-        case_ids=None,
+        case_ids: list[int] | None = None,
     ) -> list[SingleJson]:
         self._call("list_cases")
         rows = [
@@ -414,7 +414,14 @@ class SecOps:
         ]
         return sorted(rows, key=lambda row: row["updateTime"])
 
-    def read_case(self, chronicle_soar: Any, case_id: Any, *, case_expand=None, alert_expand=None) -> CaseDetails:
+    def read_case(
+        self,
+        chronicle_soar: Any,
+        case_id: Any,
+        *,
+        case_expand: list[str] | None = None,
+        alert_expand: list[str] | None = None,
+    ) -> CaseDetails:
         """A case with all its alerts, or with the first 50 on a platform where the list cannot be paged."""
         self._call("get_case")
         case = self._case(case_id)
@@ -498,7 +505,7 @@ class SecOps:
             self._touch(case)
         return {}
 
-    def remove_case_tag(self, chronicle_soar: Any, case_id: int, tag: str, alert_identifier=None) -> None:
+    def remove_case_tag(self, chronicle_soar: Any, case_id: int, tag: str, alert_identifier: object = None) -> None:
         self._call("remove_tag")
         case = self._open(case_id)
         case.tags = [item for item in case.tags if item.casefold() != tag.casefold()]
@@ -667,7 +674,9 @@ class SoarJob:
             if case.status != MERGED and any(ticket_id in alert.ticket_id for alert in case.alerts)
         ]
 
-    def fetch_case_comments(self, case_id: Any, time_filter_type=None, from_timestamp=None) -> list[SingleJson]:
+    def fetch_case_comments(
+        self, case_id: Any, time_filter_type: object = None, from_timestamp: object = None
+    ) -> list[SingleJson]:
         self._secops._call("fetch_comments")
         return [dict(row) for row in self._secops._case(case_id).comments]
 
@@ -677,16 +686,16 @@ class SoarJob:
 
     def create_case_insight_internal(
         self,
-        case_id,
-        alert_identifier,
-        triggered_by,
-        title,
-        content,
-        entity_identifier,
-        severity,
-        insight_type,
-        *args,
-        **kwargs,
+        case_id: str,
+        alert_identifier: str,
+        triggered_by: str,
+        title: str,
+        content: str,
+        entity_identifier: str,
+        severity: int,
+        insight_type: int,
+        *args: object,
+        **kwargs: object,
     ) -> bool:
         self._secops._call("create_insight")
         case = self._secops._open(case_id)
@@ -708,16 +717,16 @@ class SoarJob:
 
     def add_entity_to_case(
         self,
-        case_id,
-        alert_identifier,
-        entity_identifier,
-        entity_type,
-        is_internal,
-        is_suspicous,
-        is_enriched,
-        is_vulnerable,
-        properties,
-        environment,
+        case_id: str,
+        alert_identifier: str,
+        entity_identifier: str,
+        entity_type: str,
+        is_internal: bool,
+        is_suspicous: bool,
+        is_enriched: bool,
+        is_vulnerable: bool,
+        properties: SingleJson,
+        environment: str,
     ) -> None:
         self._secops._call("add_entity")
         case = self._secops._open(case_id)

@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from vega.tests.sim.world import World
 
 
-def _action(world: World, script: str, name: str, **params):
+def _action(world: World, script: str, name: str, **params: object) -> object:
     cls = getattr(importlib.import_module(f"vega.actions.{script}"), name)
     action = cls.__new__(cls)
     action._soar_action = SimpleNamespace(current_alert=None, case=SimpleNamespace(alerts=[]), LOGGER=world.logger)

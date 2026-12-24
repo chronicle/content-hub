@@ -15,12 +15,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     import pytest
 
 PACKAGE_DIR = os.environ.get("VEGA_PACKAGE_DIR", "")
 
 
-def _script(folder: str, name: str):
+def _script(folder: str, name: str) -> object:
     path = Path(PACKAGE_DIR) / folder / f"{name}.py"
     spec = importlib.util.spec_from_file_location(name.replace(" ", "_"), path)
     module = importlib.util.module_from_spec(spec)
@@ -61,12 +63,12 @@ run_module = job_step_modules["run"]
 job_modules = (job_module, *job_step_modules.values())
 
 
-def job_name(name: str):
+def job_name(name: str) -> object:
     """What the job's modules call by this name."""
     return next(getattr(module, name) for module in job_modules if hasattr(module, name))
 
 
-def patch_job(monkeypatch: pytest.MonkeyPatch, name: str, value) -> None:
+def patch_job(monkeypatch: pytest.MonkeyPatch, name: str, value: Callable) -> None:
     """Replace a name in every module of the job that uses it."""
     for module in job_modules:
         if hasattr(module, name):

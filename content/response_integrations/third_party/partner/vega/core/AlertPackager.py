@@ -191,7 +191,7 @@ def _attach_vega_alert_events(
     parent_start: int,
     parent_end: int,
     max_events: int,
-    logger_instance: Any = None,
+    logger_instance: object = None,
 ) -> None:
     """Attach the signal's raw Vega events as SecOps events.
 
@@ -237,7 +237,7 @@ def _joined(values: object) -> str:
 def create_alerts(
     records: list[tuple[str, SingleJson]],
     siemplify: object,
-    logger_instance: Any = None,
+    logger_instance: object = None,
     max_events_in_alert: int = MAX_EVENTS_PER_ALERT_DEFAULT,
 ) -> list[Any]:
     """Turn the pipeline's records into SOAR AlertInfo packages: one alert per signal.

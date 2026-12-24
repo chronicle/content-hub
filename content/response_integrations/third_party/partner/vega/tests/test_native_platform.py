@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
 import pytest
 import requests
@@ -16,34 +17,44 @@ from vega.core.constants import CASE_SYNC_STATE_CONTEXT_KEY
 from vega.core.status_sync import closure_verdict
 from vega.tests.sim.platform import OnePlatformSoarApi, use_client
 
+if TYPE_CHECKING:
+    from TIPCommon.types import SingleJson
+
 INSTANCE = "projects/p/locations/us/instances/i"
 
 
 class _Response:
-    def __init__(self, body, status=200) -> None:
+    def __init__(self, body: SingleJson, status: int = 200) -> None:
         self._body, self.status_code, self.text = body, status, json.dumps(body)
 
     def raise_for_status(self) -> None:
         if self.status_code >= 400:
             raise requests.HTTPError(f"{self.status_code} Error", response=self)
 
-    def json(self):
+    def json(self) -> SingleJson:
         return self._body
 
 
 class _Api(OnePlatformSoarApi):
     """The unified platform's client with canned answers per method and path."""
 
-    def __init__(self, answers) -> None:
+    def __init__(self, answers: dict[object, object]) -> None:
         self.requests, self._answers, self.params = [], answers, SimpleNamespace()
 
-    def _make_request(self, method, endpoint, params=None, json_payload=None, headers=None):
+    def _make_request(
+        self,
+        method: object,
+        endpoint: str,
+        params: SingleJson | None = None,
+        json_payload: SingleJson | None = None,
+        headers: object = None,
+    ) -> _Response:
         self.requests.append((method.value, endpoint, json_payload))
         answer = self._answers.get((method.value, endpoint), _Response({"error": {"code": 404}}, 404))
         return answer(json_payload) if callable(answer) else answer
 
 
-def _platform(monkeypatch: pytest.MonkeyPatch, answers):
+def _platform(monkeypatch: pytest.MonkeyPatch, answers: dict[object, object]) -> _Api:
     api = _Api(answers)
     use_client(monkeypatch, api)
     return api
@@ -53,7 +64,14 @@ def _soar_only(monkeypatch: pytest.MonkeyPatch) -> None:
     use_client(monkeypatch, object())
 
 
-def _record(kind, author, at, data=None, alert=None, name=None):
+def _record(
+    kind: int | str,
+    author: str,
+    at: int | str,
+    data: SingleJson = None,
+    alert: str | None = None,
+    name: str | None = None,
+) -> SingleJson:
     record = {
         "name": f"{INSTANCE}/cases/1023/caseWallRecords/{name or 'CaseUpdatedActions1'}",
         "caseId": "1023",
@@ -69,7 +87,9 @@ def _record(kind, author, at, data=None, alert=None, name=None):
     return record
 
 
-def _priority(author, at, text="Case priority changed from High to Critical", alert=None):
+def _priority(
+    author: str, at: int | str, text: str = "Case priority changed from High to Critical", alert: str | None = None
+) -> SingleJson:
     return _record("PRIORITY_CHANGED", author, at, {"kind": 11, "comment": text, "newValueJson": "100"}, alert)
 
 
@@ -92,7 +112,7 @@ _TWO_PARAGRAPHS = "The sign-in is the user's own travel.\n\nConfirmed with the m
     ],
 )
 def test_a_closing_comment_is_read_whole_and_without_what_secops_adds(
-    monkeypatch: pytest.MonkeyPatch, recorded, read
+    monkeypatch: pytest.MonkeyPatch, recorded: str, read: str
 ) -> None:
     closed = _record("CASE_CLOSED", "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", 1000, {"kind": 9, "comment": recorded})
     api = _platform(monkeypatch, {("GET", "/cases/1023/caseWallRecords"): _Response({"caseWallRecords": [closed]})})
@@ -297,10 +317,17 @@ def test_the_tag_rule_for_product_vega_is_created_only_when_there_is_none(monkey
 
 
 class _Session:
-    def __init__(self, answers) -> None:
+    def __init__(self, answers: dict[object, object]) -> None:
         self.requests, self._answers = [], answers
 
-    def request(self, method, url, params=None, json=None, timeout=None):
+    def request(
+        self,
+        method: str,
+        url: str,
+        params: SingleJson | None = None,
+        json: SingleJson | None = None,
+        timeout: tuple[int, int] | None = None,
+    ) -> _Response:
         assert timeout, "a request to SecOps without a time limit can hold the job"
         self.requests.append((method, url, json))
         return self._answers[(method, url.rsplit("/v1alpha", 1)[1])]
@@ -341,7 +368,7 @@ FIELDS = {
 }
 
 
-def _soar(monkeypatch: pytest.MonkeyPatch, answers):
+def _soar(monkeypatch: pytest.MonkeyPatch, answers: dict[object, object]) -> SimpleNamespace:
     monkeypatch.setattr(secops_cases, "get_sdk_api_uri", lambda soar: "https://chronicle.test/v1alpha")
     return SimpleNamespace(session=_Session(answers))
 
@@ -430,7 +457,9 @@ def test_the_values_of_one_case_are_written_in_one_request(monkeypatch: pytest.M
         ),
     ],
 )
-def test_the_title_starts_with_the_verdict_or_with_what_stands_in_its_place(incident, state, title) -> None:
+def test_the_title_starts_with_the_verdict_or_with_what_stands_in_its_place(
+    incident: SingleJson, state: str, title: str
+) -> None:
     assert verdict_state(incident) == state
     assert incident_case_title({**incident, "vegaUniqueIncidentId": "INC-AB12C"}) == title
 
@@ -453,7 +482,7 @@ def test_closing_a_case_as_maintenance_says_nothing_about_the_verdict() -> None:
 # ---------------------------------------------------------------------- an action on an alert, and on a whole case
 
 
-def _alert(incident_id, signal_id):
+def _alert(incident_id: str, signal_id: str) -> SimpleNamespace:
     return SimpleNamespace(
         ticket_id=f"Vega:incident:{incident_id}:signal:{signal_id}",
         external_id=None,
@@ -469,18 +498,24 @@ def _alert(incident_id, signal_id):
 class _Action:
     """What the SDK gives an action: the case, and the current alert unless the action runs on the whole case."""
 
-    def __init__(self, alerts, current=None, state=None, raises=False) -> None:
+    def __init__(
+        self,
+        alerts: list[SimpleNamespace],
+        current: SimpleNamespace | None = None,
+        state: str | None = None,
+        raises: bool = False,
+    ) -> None:
         self.case = SimpleNamespace(alerts=alerts)
         self._current, self._state, self._raises = current, state, raises
         self.LOGGER = SimpleNamespace(warn=lambda *args, **kwargs: None)
 
     @property
-    def current_alert(self):
+    def current_alert(self) -> SimpleNamespace | None:
         if self._raises:
             raise RuntimeError("no current alert in a case playbook")
         return self._current
 
-    def get_case_context_property(self, key):
+    def get_case_context_property(self, key: str) -> str | None:
         assert key == CASE_SYNC_STATE_CONTEXT_KEY
         return self._state
 
@@ -493,7 +528,7 @@ def test_on_an_alert_an_action_means_that_alerts_incident_and_signal() -> None:
 
 
 @pytest.mark.parametrize("raises", [False, True], ids=["current alert is None", "the SDK raises"])
-def test_on_a_whole_case_an_action_means_the_incident_the_job_follows_and_no_single_signal(raises) -> None:
+def test_on_a_whole_case_an_action_means_the_incident_the_job_follows_and_no_single_signal(raises: bool) -> None:
     alerts = [_alert("inc-b", "sig-1"), _alert("inc-b", "sig-2"), _alert("inc-a", "sig-3")]
     action = _Action(alerts, state=json.dumps({"incident": "inc-a"}), raises=raises)
     assert case_context.current_incident_id(action) == "inc-a"

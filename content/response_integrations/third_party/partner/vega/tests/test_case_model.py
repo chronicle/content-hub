@@ -10,7 +10,7 @@ if TYPE_CHECKING:
     from vega.tests.sim.world import World
 
 
-def _signal_alerts(case):
+def _signal_alerts(case: object) -> list[object]:
     return [alert for alert in case.alerts if ":signal:" in alert.ticket_id]
 
 
@@ -261,7 +261,7 @@ class TestInvestigationHold:
     """For a connector that fetches COMPLETED and FAILED incidents only, as version 1.0 did by default."""
 
     @staticmethod
-    def _hold(world: World):
+    def _hold(world: World) -> None:
         world.connector_params["incident_investigation_statuses"] = "COMPLETED,FAILED"
 
     def test_by_default_a_case_opens_at_once_and_gets_the_verdict_later(self, world: World) -> None:

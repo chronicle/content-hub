@@ -552,7 +552,7 @@ def test_an_author_name_with_the_separator_in_it_does_not_hide_the_comment(autho
 # ------------------------------------------------------------------ the Sync Cases job
 
 
-def _one_case(world: World, **fields) -> tuple[object, object]:
+def _one_case(world: World, **fields: object) -> tuple[object, object]:
     incident = world.vega.add_incident("Account takeover", signals=2, **fields)
     world.settle()
     return incident, world.secops.case_of(incident.id)

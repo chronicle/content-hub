@@ -14,6 +14,8 @@ from vega.tests.sim.secops import ConnectorExecution
 from vega.tests.sim.world import Logger
 
 if TYPE_CHECKING:
+    from TIPCommon.types import SingleJson
+
     from vega.tests.sim.world import World
 
 CONNECTOR_YAML = Path(__file__).resolve().parents[1] / "connectors" / "Vega Alerts and Incidents Connector.yaml"
@@ -56,7 +58,7 @@ INSTANCE = {
 }
 
 
-def _read(world: World, **values):
+def _read(world: World, **values: object) -> tuple[SingleJson, Execution] | None:
     execution = Execution(world.secops, Logger(), {**yaml_defaults(CONNECTOR_YAML), **values})
     return connector_module._read_params(execution), execution
 
@@ -75,7 +77,7 @@ def test_a_new_connector_needs_no_vega_settings_of_its_own(world: World) -> None
 
 
 @pytest.mark.parametrize("left_as_shown", ["", "*" * 15])
-def test_the_connectors_own_key_wins_and_travels_with_its_own_api_root(world: World, left_as_shown) -> None:
+def test_the_connectors_own_key_wins_and_travels_with_its_own_api_root(world: World, left_as_shown: str) -> None:
     world.secops.integration_instances[world.secops.environment] = "instance-7"
     world.secops.integration_configuration["instance-7"] = dict(INSTANCE)
     params, _ = _read(

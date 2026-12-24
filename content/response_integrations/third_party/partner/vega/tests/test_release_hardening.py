@@ -12,11 +12,11 @@ if TYPE_CHECKING:
     from vega.tests.sim.world import World
 
 
-def _notes(world: World, case, words="not in this case"):
+def _notes(world: World, case: object, words: str = "not in this case") -> list[str]:
     return [text for text in world.secops.comment_texts(case) if words in text]
 
 
-def _full_case(world: World, limit=5, extra=3):
+def _full_case(world: World, limit: int = 5, extra: int = 3) -> tuple[object, object]:
     world.secops.max_alerts_per_case = limit
     incident = world.vega.add_incident("Noisy", signals=limit + extra)
     world.settle()
@@ -102,7 +102,7 @@ def test_an_incident_with_more_signals_outside_the_case_than_a_case_remembers_sa
 # ---------------------------------------------------------------------- a merge above SecOps's limit
 
 
-def _two_cases_of_one_incident(world: World, limit=6):
+def _two_cases_of_one_incident(world: World, limit: int = 6) -> tuple[object, object, object]:
     world.secops.max_alerts_per_case = limit
     first = world.vega.add_incident("Phishing wave", signals=4)
     second = world.vega.add_incident("Mailbox rules", signals=4)
@@ -166,7 +166,9 @@ def test_entities_of_a_merged_case_are_not_added_a_second_time(world: World) -> 
 
 
 @pytest.mark.parametrize("reopens", [False, True], ids=["SecOps opens a new case", "SecOps reopens the closed case"])
-def test_a_signal_for_an_incident_whose_case_an_analyst_closed_ends_in_one_open_case(world: World, reopens) -> None:
+def test_a_signal_for_an_incident_whose_case_an_analyst_closed_ends_in_one_open_case(
+    world: World, reopens: bool
+) -> None:
     """With the status switch off a closed case leaves its incident open in Vega, so signals keep coming."""
     world.secops.reopen_closed_on_grouping = reopens
     world.job_params["sync_status_both_ways"] = False

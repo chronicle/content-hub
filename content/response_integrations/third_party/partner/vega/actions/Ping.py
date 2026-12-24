@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import sys
 from contextlib import contextmanager, suppress
-from typing import Any, Iterator
+from typing import Iterator
 
 from TIPCommon.base.action import Action
 
@@ -19,7 +19,7 @@ from ..core.VegaManager import VegaClientConfig, VegaManager
 
 
 @contextmanager
-def _mute_siemplify_logs(siemplify: Any) -> Iterator[None]:
+def _mute_siemplify_logs(siemplify: object) -> Iterator[None]:
     logger = getattr(siemplify, "LOGGER", None)
     if logger is None:
         yield
@@ -27,7 +27,7 @@ def _mute_siemplify_logs(siemplify: Any) -> Iterator[None]:
     names = ("info", "error", "warning", "warn", "debug", "exception")
     original = {name: getattr(logger, name, None) for name in names}
 
-    def _noop(*_args: Any, **_kwargs: Any) -> None:
+    def _noop(*_args: object, **_kwargs: object) -> None:
         return None
 
     for name, method in original.items():
@@ -41,7 +41,7 @@ def _mute_siemplify_logs(siemplify: Any) -> Iterator[None]:
                 setattr(logger, name, method)
 
 
-def _clear_captured_output(siemplify: Any) -> None:
+def _clear_captured_output(siemplify: object) -> None:
     """Test connectivity shows DebugOutput (printed logs), not only end()."""
     logger = getattr(siemplify, "LOGGER", None)
     rows = getattr(logger, "_log_rows", None) if logger is not None else None

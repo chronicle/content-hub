@@ -1,4 +1,6 @@
-from typing import Never
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Never
 
 import pytest
 
@@ -20,13 +22,16 @@ from vega.core.utils import (
 )
 from vega.core.VegaManager import VegaClientConfig, VegaManager
 
+if TYPE_CHECKING:
+    from TIPCommon.types import SingleJson
+
 
 class DummySession:
     trust_env = False
     verify = True
 
 
-def _valid_config(**overrides) -> ConnectorConfig:
+def _valid_config(**overrides: object) -> ConnectorConfig:
     values = {
         "api_root": "https://api.vega.io",
         "access_key_id": "kid",
@@ -131,7 +136,7 @@ def test_format_test_connection_summary_includes_config_notes() -> None:
 def test_test_connection_maps_graphql_400_to_invalid_access_key_id() -> None:
     manager = _manager()
 
-    def _get_alerts(_variables, max_records=None) -> Never:
+    def _get_alerts(_variables: SingleJson, max_records: int | None = None) -> Never:
         raise VegaBadRequestException(MSG_BAD_REQUEST)
 
     manager.get_alerts = _get_alerts  # type: ignore[method-assign]

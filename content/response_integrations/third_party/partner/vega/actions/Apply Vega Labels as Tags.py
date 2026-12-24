@@ -9,7 +9,7 @@ from ..core.constants import APPLY_VEGA_LABELS_SCRIPT_NAME
 from ..core.mapping import pending_case_tags, tags_from_events
 
 
-def _tag_name(item: Any) -> str:
+def _tag_name(item: object) -> str:
     if item is None:
         return ""
     if isinstance(item, dict):
@@ -17,7 +17,7 @@ def _tag_name(item: Any) -> str:
     return str(getattr(item, "name", None) or item).strip()
 
 
-def _existing_case_tags(siemplify: Any) -> list[str]:
+def _existing_case_tags(siemplify: object) -> list[str]:
     blobs: list[Any] = []
     case = getattr(siemplify, "case", None)
     if case is not None:

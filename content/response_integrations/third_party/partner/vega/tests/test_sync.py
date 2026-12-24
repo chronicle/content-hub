@@ -11,12 +11,14 @@ from vega.tests.sim.modules import patch_job
 from vega.tests.sim.secops import CLOSED, OPEN
 
 if TYPE_CHECKING:
+    from TIPCommon.types import SingleJson
+
     from vega.tests.sim.world import World
 
 STATUS = "sync_status_both_ways"
 
 
-def _one_case(world: World, **fields):
+def _one_case(world: World, **fields: object) -> tuple[object, object]:
     incident = world.vega.add_incident("Account takeover", signals=2, **fields)
     world.settle()
     return incident, world.secops.case_of(incident.id)
@@ -47,7 +49,7 @@ class TestPriority:
         ],
     )
     def test_a_new_case_has_vegas_priority_before_the_job_has_run(
-        self, world: World, verdict, severity, priority
+        self, world: World, verdict: str, severity: str, priority: int
     ) -> None:
         world.connector_params["incident_verdicts"] = ""
         incident = world.vega.add_incident(
@@ -216,7 +218,7 @@ class TestPriority:
         reads = []
         real = world.secops.priority_changes
 
-        def flaky(soar, case_id):
+        def flaky(soar: object, case_id: int) -> list[SingleJson] | None:
             reads.append(case_id)
             if len(reads) == 2:
                 raise RuntimeError("503 Service Unavailable")
@@ -369,7 +371,7 @@ class TestCustomFields:
         }
         real = world.secops.set_case_custom_fields
 
-        def strict(soar, case_id, values) -> None:
+        def strict(soar: object, case_id: int, values: dict[object, object]) -> None:
             try:
                 real(soar, case_id, values)
             except Exception as error:
@@ -505,7 +507,7 @@ class TestStatus:
         ],
     )
     def test_closing_the_case_resolves_the_incident_and_changes_its_verdict_only_where_the_close_disagrees(
-        self, world: World, reason, held, expected
+        self, world: World, reason: str, held: str, expected: str
     ) -> None:
         incident, case = _one_case(world, ai_verdict="SUSPICIOUS")
         world.vega.edit(incident, ai_verdict=held)

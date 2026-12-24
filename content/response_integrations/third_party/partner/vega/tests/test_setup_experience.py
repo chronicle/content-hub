@@ -12,6 +12,8 @@ from vega.tests.sim.vega import API_KEY, API_KEY_ID
 from vega.tests.sim.world import API_ROOT
 
 if TYPE_CHECKING:
+    from TIPCommon.types import SingleJson
+
     from vega.tests.sim.world import World
 
 MASK = "***************"
@@ -25,12 +27,12 @@ class _Answer:
         if self.status_code >= 400:
             raise RuntimeError(f"{self.status_code} Client Error")
 
-    def json(self):
+    def json(self) -> SingleJson:
         return self._body
 
 
 @pytest.mark.parametrize("left_as_shown", ["", MASK])
-def test_a_job_without_keys_of_its_own_connects_as_the_integration_instance(world: World, left_as_shown) -> None:
+def test_a_job_without_keys_of_its_own_connects_as_the_integration_instance(world: World, left_as_shown: str) -> None:
     world.job_params.update(access_key_id=left_as_shown, access_key=left_as_shown)
     world.secops.integration_instances["Default Environment"] = "instance-7"
     world.secops.integration_configuration["instance-7"] = {
@@ -78,7 +80,7 @@ def test_a_free_text_field_secops_refuses_by_its_documented_type_is_created_in_t
     """Inside the platform SecOps answered 400 to FREE_TEXT and accepted LIST for the same request."""
     sent: list[str] = []
 
-    def request(soar, method, path, *, params=None, json=None):
+    def request(soar: object, method: str, path: str, *, params: object = None, json: SingleJson = None) -> _Answer:
         sent.append(json["type"])
         return (
             _Answer(400, text='{"error": "invalid type"}') if json["type"] == "FREE_TEXT" else _Answer(200, {"id": "5"})
@@ -122,7 +124,7 @@ def test_an_alert_names_its_signal_and_carries_where_it_came_from(world: World) 
         (None, ""),
     ],
 )
-def test_an_alert_shows_the_detection_origin_in_words(from_vega, shown) -> None:
+def test_an_alert_shows_the_detection_origin_in_words(from_vega: str | None, shown: str) -> None:
     assert AlertPackager._detection_source_label(from_vega) == shown
 
 

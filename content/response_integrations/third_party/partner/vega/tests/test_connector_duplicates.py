@@ -29,7 +29,7 @@ def _tickets_in_secops(world: World, *, signals: bool) -> list[str]:
 # ---------------------------------------------------------------- upgrade from 1.0
 
 
-def _version_one_alerts(world: World, incident) -> None:
+def _version_one_alerts(world: World, incident: object) -> None:
     """The alerts 1.0 (the only version on Content Hub main) sent for one incident.
 
     An incident alert (ticket ``Vega:<incident id>``, grouping
@@ -66,7 +66,7 @@ def _version_one_alerts(world: World, incident) -> None:
     world.secops.ingest(infos)
 
 
-def _version_one_install(world: World, incident) -> None:
+def _version_one_install(world: World, incident: object) -> None:
     """What 1.0 left behind for one incident. Its checkpoint kept ``incident:<id>`` and the PLAIN alert id of
     each signal (upstream/main core/case_emission.py: _append_related_alert marks ``identifier``)."""
     _version_one_alerts(world, incident)
@@ -80,7 +80,7 @@ def _version_one_install(world: World, incident) -> None:
     world.secops.connector_context[CONTEXT_KEY] = json.dumps(legacy)
 
 
-def _version_one_run_after_a_rollback(world: World, incident) -> None:
+def _version_one_run_after_a_rollback(world: World, incident: object) -> None:
     """1.0 ingests one incident on top of the checkpoint this version saved.
 
     1.0 copies the saved checkpoint as it is (upstream/main
@@ -129,7 +129,7 @@ def test_upgrading_again_after_a_rollback_sends_nothing_version_one_ingested_mea
 
 
 @pytest.mark.parametrize("trimmed", [False, True], ids=["list_not_trimmed", "list_trimmed"])
-def test_upgrading_with_a_trimmed_legacy_id_list_sends_nothing_twice(world: World, trimmed) -> None:
+def test_upgrading_with_a_trimmed_legacy_id_list_sends_nothing_twice(world: World, trimmed: bool) -> None:
     """The earlier version kept only the newest 5000 ids, so an older incident is no longer in its list."""
     old = world.vega.add_incident("Open for weeks", signals=3)
     world.wait(60)
@@ -163,7 +163,7 @@ def test_upgrading_with_a_trimmed_legacy_id_list_sends_nothing_twice(world: Worl
     ["OPEN,IN REVIEW,ON HOLD", "OPEN,IN REVIEW,ON HOLD,RESOLVED", ""],
     ids=["new_default", "default_of_every_earlier_version", "empty_means_all"],
 )
-def test_incidents_merged_before_the_connector_saw_them_become_one_case(world: World, statuses) -> None:
+def test_incidents_merged_before_the_connector_saw_them_become_one_case(world: World, statuses: str) -> None:
     """Two fresh incidents are merged while the investigation hold still keeps them out of SecOps.
 
     ``OPEN,IN REVIEW,ON HOLD,RESOLVED`` is the default of version 1.0, which an
@@ -194,7 +194,7 @@ def test_incidents_merged_before_the_connector_saw_them_become_one_case(world: W
 
 
 @pytest.mark.parametrize("lookup_fails", [False, True], ids=["lookup_works", "lookup_fails_once"])
-def test_a_failed_full_signal_list_lookup_does_not_exceed_max_alerts_in_case(world: World, lookup_fails) -> None:
+def test_a_failed_full_signal_list_lookup_does_not_exceed_max_alerts_in_case(world: World, lookup_fails: bool) -> None:
     """The list query returns part of a long signal list; the by-id lookup that completes it swallows every error."""
     world.connector_params["max_alerts_in_case"] = "4"
     # Room for the four signals and the incident alert, and for nothing more.

@@ -20,16 +20,18 @@ from vega.tests.sim.modules import constants
 from vega.tests.sim.platform import OnePlatformSoarApi, use_client
 
 if TYPE_CHECKING:
+    from TIPCommon.types import SingleJson
+
     from vega.tests.sim.world import World
 
 JOB_ID = "Vega - Sync Cases_job-1"
 
 
-def _index(world: World):
+def _index(world: World) -> SingleJson:
     return json.loads(world.secops.job_context[(JOB_ID, constants.JOB_INDEX_CONTEXT_KEY)])
 
 
-def _two_cases(world: World):
+def _two_cases(world: World) -> tuple[object, object, object, object]:
     first = world.vega.add_incident("Okta takeover", signals=3)
     world.wait(1)
     second = world.vega.add_incident("Mailbox rule", signals=2)
@@ -37,11 +39,11 @@ def _two_cases(world: World):
     return first, second, world.secops.case_of(first.id), world.secops.case_of(second.id)
 
 
-def _signal_ids(case):
+def _signal_ids(case: object) -> list[str]:
     return sorted(alert.ticket_id.rsplit(":", 1)[1] for alert in case.alerts if ":signal:" in alert.ticket_id)
 
 
-def _incident_alert_tickets(case):
+def _incident_alert_tickets(case: object) -> object:
     return sorted(alert.ticket_id for alert in case.alerts if ":signal:" not in alert.ticket_id)
 
 
@@ -53,7 +55,9 @@ VARIANTS = pytest.mark.parametrize(
 
 
 @VARIANTS
-def test_a_merge_in_vega_ends_in_one_case_with_everything_once(world: World, new_case_id, merged_readable) -> None:
+def test_a_merge_in_vega_ends_in_one_case_with_everything_once(
+    world: World, new_case_id: bool, merged_readable: bool
+) -> None:
     world.secops.merge_creates_new_case = new_case_id
     world.secops.merged_cases_readable = merged_readable
     source, target, source_case, target_case = _two_cases(world)
@@ -80,7 +84,9 @@ def test_a_merge_in_vega_ends_in_one_case_with_everything_once(world: World, new
 
 
 @VARIANTS
-def test_a_merge_in_secops_merges_the_incidents_in_vega_once(world: World, new_case_id, merged_readable) -> None:
+def test_a_merge_in_secops_merges_the_incidents_in_vega_once(
+    world: World, new_case_id: bool, merged_readable: bool
+) -> None:
     world.secops.merge_creates_new_case = new_case_id
     world.secops.merged_cases_readable = merged_readable
     # A platform that keeps no record of the merge: the status of the merged case is the only evidence.
@@ -134,14 +140,14 @@ def test_two_incidents_sharing_a_case_without_a_case_merge_are_never_merged_in_v
 
 
 class _Response:
-    def __init__(self, body=None, fails=False, status=200) -> None:
+    def __init__(self, body: SingleJson | None = None, fails: bool = False, status: int = 200) -> None:
         self._body, self._fails, self.status_code = body or {}, fails, status
 
     def raise_for_status(self) -> None:
         if self._fails:
             raise RuntimeError("404 Not Found")
 
-    def json(self):
+    def json(self) -> SingleJson:
         return self._body
 
 
@@ -170,10 +176,10 @@ def test_with_the_switch_off_the_recorded_merge_leaves_both_incidents_and_tells_
 
 
 class _Session:
-    def __init__(self, responses) -> None:
+    def __init__(self, responses: tuple[_Response] | tuple[object, ...]) -> None:
         self.posts, self._responses = [], list(responses)
 
-    def post(self, url, json=None, timeout=None):
+    def post(self, url: str, json: SingleJson = None, timeout: tuple[int, int] | None = None) -> _Response:
         assert timeout, "a request to SecOps without a time limit can hold the job"
         self.posts.append((url, json))
         return self._responses.pop(0)
@@ -182,7 +188,7 @@ class _Session:
 class _Soar:
     API_ROOT = "https://soar.test/api"
 
-    def __init__(self, *responses) -> None:
+    def __init__(self, *responses: object) -> None:
         self.session = _Session(responses)
 
 
@@ -191,7 +197,7 @@ class _Soar:
     [({"newCaseId": 2044, "isRequestValid": True}, 2044), ({"isRequestValid": True}, 1001), ({}, 1001)],
     ids=["a new id", "no id", "an empty answer"],
 )
-def test_a_case_merge_reports_the_case_that_holds_the_alerts_afterwards(body, expected) -> None:
+def test_a_case_merge_reports_the_case_that_holds_the_alerts_afterwards(body: SingleJson, expected: int) -> None:
     soar = _Soar(_Response(body))
     assert secops_cases.merge_cases(soar, "https://chronicle.test/v1beta/cases:merge", 1001, 1002) == expected
     assert soar.session.posts == [
@@ -206,10 +212,17 @@ def test_a_case_merge_secops_refuses_is_an_error() -> None:
 
 
 class _UnifiedApi(OnePlatformSoarApi):
-    def __init__(self, response) -> None:
+    def __init__(self, response: _Response) -> None:
         self.requests, self._response = [], response
 
-    def _make_request(self, method, endpoint, params=None, json_payload=None, headers=None):
+    def _make_request(
+        self,
+        method: object,
+        endpoint: str,
+        params: object = None,
+        json_payload: SingleJson = None,
+        headers: object = None,
+    ) -> _Response:
         self.requests.append((method.value, endpoint, json_payload))
         return self._response
 
@@ -248,20 +261,27 @@ def test_reopen_reports_the_first_error_when_both_routes_fail(monkeypatch: pytes
 
 
 class _Paged(OnePlatformSoarApi):
-    def __init__(self, pages) -> None:
+    def __init__(self, pages: list[SingleJson] | list[_Response]) -> None:
         self.requests, self._pages = [], list(pages)
 
-    def _make_request(self, method, endpoint, params=None, json_payload=None, headers=None):
+    def _make_request(
+        self,
+        method: object,
+        endpoint: str,
+        params: SingleJson = None,
+        json_payload: object = None,
+        headers: object = None,
+    ) -> _Response:
         self.requests.append((method.value, endpoint, dict(params or {})))
         page = self._pages.pop(0)
         return page if isinstance(page, _Response) else _Response(page)
 
 
 class _SdkComments:
-    def __init__(self, rows=None, fails=False) -> None:
+    def __init__(self, rows: list[SingleJson] | None = None, fails: bool = False) -> None:
         self.calls, self._rows, self._fails = 0, rows or [], fails
 
-    def fetch_case_comments(self, case_id):
+    def fetch_case_comments(self, case_id: int) -> list[SingleJson] | None:
         self.calls += 1
         if self._fails:
             raise RuntimeError("410 Gone: /external/v1/cases/comments")
@@ -303,7 +323,7 @@ def test_a_case_without_comments_reads_as_empty_without_the_legacy_route(monkeyp
     "answer", [_Response(fails=True), {"caseComments": [{"text": "other shape"}]}, {"caseComments": "x"}]
 )
 def test_comments_fall_back_to_the_sdk_route_when_the_chronicle_api_cannot_be_used(
-    monkeypatch: pytest.MonkeyPatch, answer
+    monkeypatch: pytest.MonkeyPatch, answer: SingleJson | _Response
 ) -> None:
     use_client(monkeypatch, _Paged([answer]))
     sdk = _SdkComments(rows=[{"comment": "from the SDK"}])
@@ -329,11 +349,11 @@ _CASE = {"id": 1001, "displayName": "INC-1 - Case", "status": "OPENED", "alertCo
 class _CaseApi(_Paged):
     """The unified platform's client as ``read_case`` uses it: the case, then the pages of its alert list."""
 
-    def _build_expand_params(self, expand):
+    def _build_expand_params(self, expand: object) -> object:
         return {"expand": ",".join(expand)} if expand else {}
 
 
-def _alert_rows(start, count):
+def _alert_rows(start: int, count: int) -> list[SingleJson]:
     return [
         {"identifier": f"A{index}", "displayName": f"Alert {index}", "ticketId": f"T{index}"}
         for index in range(start, start + count)
@@ -367,7 +387,7 @@ def test_a_case_that_was_merged_away_is_reported_as_not_found(monkeypatch: pytes
         secops_cases.read_case(object(), 1027, case_expand=["tags"], alert_expand=[])
 
 
-def _tipcommon_answers(monkeypatch: pytest.MonkeyPatch, body) -> None:
+def _tipcommon_answers(monkeypatch: pytest.MonkeyPatch, body: SingleJson) -> None:
     """The Chronicle read fails, and TIPCommon parses this body, whatever it is, as the case."""
     use_client(monkeypatch, _CaseApi([_Response(fails=True)]))
     monkeypatch.setattr(
@@ -413,7 +433,7 @@ def test_a_comment_that_quotes_a_merge_record_is_not_evidence_of_a_merge(monkeyp
     ids=["another case", "no alerts although the case counts 91", "an error body"],
 )
 def test_what_tipcommon_reads_is_a_failed_read_when_it_is_not_the_case_with_its_alerts(
-    monkeypatch: pytest.MonkeyPatch, body
+    monkeypatch: pytest.MonkeyPatch, body: SingleJson
 ) -> None:
     _tipcommon_answers(monkeypatch, body)
     with pytest.raises(ValueError, match="case 1001"):
@@ -451,7 +471,9 @@ def test_the_merge_record_is_found_whatever_the_api_calls_its_kind(monkeypatch: 
 
 
 @pytest.mark.parametrize("kind", ["MERGE_CASES", "MergeCases", "Merge Cases", 19, "19"])
-def test_the_merge_record_is_found_however_secops_spells_its_kind(monkeypatch: pytest.MonkeyPatch, kind) -> None:
+def test_the_merge_record_is_found_however_secops_spells_its_kind(
+    monkeypatch: pytest.MonkeyPatch, kind: int | str
+) -> None:
     record = {
         "activityKind": kind,
         "activityData": {"newValue": {"sourcesCasesIds": [1027], "destinationCaseId": 1026}},
