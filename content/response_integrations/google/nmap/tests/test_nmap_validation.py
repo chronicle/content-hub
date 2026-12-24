@@ -35,6 +35,7 @@ class TestValidateNmapTarget:
             "sub-domain.example.co.uk.",
             "192.168.1.*",
             "192.168.1.1-50,100-150",
+            "fe80::1%eth0",
         ],
     )
     def test_valid_targets_allowed(self, target: str) -> None:

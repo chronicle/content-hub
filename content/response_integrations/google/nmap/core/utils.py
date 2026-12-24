@@ -14,7 +14,6 @@
 
 from __future__ import annotations
 
-import ipaddress
 import re
 import shlex
 
@@ -108,13 +107,11 @@ def validate_nmap_root_required_options(options_string: str) -> None:
             "requires root privileges and are not permitted for this scan."
         )
 
-_HOSTNAME_RE = re.compile(
-    r"^(?=.{1,253}$)(?!-)[A-Za-z0-9_-]{1,63}(?<!-)(\.(?!-)[A-Za-z0-9_-]{1,63}(?<!-))*\.?$"
-)
+_TARGET_RE = re.compile(r"^[A-Za-z0-9._/:*,%-]+$")
 
 
 def validate_nmap_target(target: str) -> str:
-    """Validate that an Nmap target is a valid IP/CIDR or hostname and never a CLI flag."""
+    """Validate that an Nmap target is a valid IP/CIDR, hostname, or range and never a CLI flag."""
     if not target or not isinstance(target, str):
         raise exceptions.NmapValidationError("Nmap target must be a non-empty string.")
     cleaned = target.strip()
@@ -122,13 +119,8 @@ def validate_nmap_target(target: str) -> str:
         raise exceptions.NmapValidationError(
             f"Invalid Nmap target {target!r}: cannot be empty or start with '-'."
         )
-    try:
-        ipaddress.ip_network(cleaned, strict=False)
-        return cleaned
-    except ValueError:
-        pass
-    if not _HOSTNAME_RE.match(cleaned):
+    if not _TARGET_RE.match(cleaned):
         raise exceptions.NmapValidationError(
-            f"Invalid Nmap hostname/domain target: {target!r}"
+            f"Invalid Nmap target: {target!r}"
         )
     return cleaned
