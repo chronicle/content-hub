@@ -1,0 +1,80 @@
+from __future__ import annotations
+
+import dataclasses
+import time
+from typing import TYPE_CHECKING
+
+import requests
+from TIPCommon.base.utils import CreateSession
+
+from .constants import (
+    MAX_ATTEMPTS,
+    MAX_RETRY_DELAY,
+    PAGE_SIZE,
+    REQUEST_TIMEOUT,
+    RETRY_STATUS_CODES,
+)
+from .exceptions import LaunchDarklyError
+
+if TYPE_CHECKING:
+    import datetime as dt
+
+    from TIPCommon.types import SingleJson
+
+
+@dataclasses.dataclass(slots=True)
+class IntegrationParameters:
+    api_root: str
+    access_token: str
+    verify_ssl: bool
+
+
+def validate_response(response: requests.Response) -> None:
+    """Raise a readable error when the server refuses the request."""
+    try:
+        response.raise_for_status()
+    except requests.HTTPError as error:
+        raise LaunchDarklyError(f"{error} {response.text[:300]}") from error
+
+
+def create_session(params: IntegrationParameters) -> requests.Session:
+    session = CreateSession.create_session()
+    session.verify = params.verify_ssl
+    session.headers["Authorization"] = params.access_token
+    return session
+
+
+def _ms(moment: dt.datetime) -> int:
+    return int(moment.timestamp() * 1000)
+
+
+class LaunchDarklyApiClient:
+    def __init__(self, params: IntegrationParameters) -> None:
+        self.api_root: str = params.api_root.rstrip("/")
+        self.session: requests.Session = create_session(params)
+
+    def _get(self, path: str, params: SingleJson | None = None) -> SingleJson:
+        """GET with retries on rate limits and server errors."""
+        for attempt in range(1, MAX_ATTEMPTS + 1):
+            response = self.session.get(f"{self.api_root}{path}", params=params, timeout=REQUEST_TIMEOUT)
+            if response.status_code not in RETRY_STATUS_CODES or attempt == MAX_ATTEMPTS:
+                break
+            delay = str(response.headers.get("Retry-After", ""))
+            time.sleep(min(int(delay) if delay.isdigit() else 2**attempt, MAX_RETRY_DELAY))
+        validate_response(response)
+        return response.json()
+
+    def search_audit_log(self, start: dt.datetime, end: dt.datetime, limit: int) -> list[SingleJson]:
+        """Return the audit log entries between two dates."""
+        params = {"after": _ms(start), "before": _ms(end), "limit": PAGE_SIZE}
+        path = "/api/v2/auditlog"
+        results: list[SingleJson] = []
+        while path and len(results) < limit:
+            body = self._get(path, params)
+            items = body.get("items") or []
+            results.extend(items)
+            next_link = ((body.get("_links") or {}).get("next") or {}).get("href")
+            # The link is relative: an absolute one could send the token to another host.
+            path = next_link if items and next_link and next_link.startswith("/api/") else None
+            params = None
+        return results[:limit]
