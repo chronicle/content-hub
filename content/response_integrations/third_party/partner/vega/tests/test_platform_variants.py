@@ -179,7 +179,7 @@ class _Session:
     def __init__(self, responses: tuple[_Response] | tuple[object, ...]) -> None:
         self.posts, self._responses = [], list(responses)
 
-    def post(self, url: str, json: SingleJson = None, timeout: tuple[int, int] | None = None) -> _Response:
+    def post(self, url: str, json: SingleJson | None = None, timeout: tuple[int, int] | None = None) -> _Response:
         assert timeout, "a request to SecOps without a time limit can hold the job"
         self.posts.append((url, json))
         return self._responses.pop(0)
@@ -220,7 +220,7 @@ class _UnifiedApi(OnePlatformSoarApi):
         method: object,
         endpoint: str,
         params: object = None,
-        json_payload: SingleJson = None,
+        json_payload: SingleJson | None = None,
         headers: object = None,
     ) -> _Response:
         self.requests.append((method.value, endpoint, json_payload))
@@ -268,7 +268,7 @@ class _Paged(OnePlatformSoarApi):
         self,
         method: object,
         endpoint: str,
-        params: SingleJson = None,
+        params: SingleJson | None = None,
         json_payload: object = None,
         headers: object = None,
     ) -> _Response:

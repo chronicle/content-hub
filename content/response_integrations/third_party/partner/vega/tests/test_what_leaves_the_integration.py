@@ -54,7 +54,7 @@ class _Server:
 
 
 @pytest.fixture
-def server() -> Iterator[object]:
+def server() -> Iterator[Callable[..., _Server]]:
     started = []
 
     def start(status: int, headers: SingleJson | None = None) -> _Server:
@@ -75,7 +75,7 @@ def _manager(url: str) -> VegaManager:
 
 @pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
 def test_a_redirect_takes_neither_the_access_key_nor_the_session_to_another_address(
-    server: Callable, status: int
+    server: Callable[..., _Server], status: int
 ) -> None:
     elsewhere = server(200)
     api = server(status, {"Location": f"{elsewhere.url}/collect"})

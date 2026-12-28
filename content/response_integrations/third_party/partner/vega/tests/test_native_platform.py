@@ -68,7 +68,7 @@ def _record(
     kind: int | str,
     author: str,
     at: int | str,
-    data: SingleJson = None,
+    data: SingleJson | None = None,
     alert: str | None = None,
     name: str | None = None,
 ) -> SingleJson:

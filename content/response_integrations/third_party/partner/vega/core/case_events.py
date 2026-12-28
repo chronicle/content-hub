@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Any
 
-
-def _alert_events(alert: object) -> list[Any]:
+def _alert_events(alert: object) -> list[object]:
     if alert is None:
         return []
     return list(getattr(alert, "security_events", None) or getattr(alert, "events", None) or [])
@@ -20,8 +18,8 @@ def _alert_key(alert: object) -> object:
     )
 
 
-def _case_alerts(siemplify: object) -> list[Any]:
-    alerts: list[Any] = []
+def _case_alerts(siemplify: object) -> list[object]:
+    alerts: list[object] = []
     seen: set[object] = set()
 
     def _add(alert: object) -> None:
@@ -59,9 +57,9 @@ def _case_alerts(siemplify: object) -> list[Any]:
     return alerts
 
 
-def case_events(siemplify: object) -> list[Any]:
+def case_events(siemplify: object) -> list[object]:
     """Return security events from the alerts on this SOAR case."""
-    events: list[Any] = []
+    events: list[object] = []
     for alert in _case_alerts(siemplify):
         events.extend(_alert_events(alert))
     return events

@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from typing import Any
-
 from TIPCommon.base.action import Action
 
 from ..core.case_events import case_events
@@ -18,7 +16,7 @@ def _tag_name(item: object) -> str:
 
 
 def _existing_case_tags(siemplify: object) -> list[str]:
-    blobs: list[Any] = []
+    blobs: list[object] = []
     case = getattr(siemplify, "case", None)
     if case is not None:
         blobs.append(getattr(case, "tags", None))
@@ -31,7 +29,7 @@ def _existing_case_tags(siemplify: object) -> list[str]:
         if not blob:
             continue
         if isinstance(blob, str):
-            items: list[Any] = [part.strip() for part in blob.split(",") if part.strip()]
+            items: list[object] = [part.strip() for part in blob.split(",") if part.strip()]
         elif isinstance(blob, list):
             items = blob
         else:

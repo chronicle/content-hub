@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Callable, Iterator
+from typing import TYPE_CHECKING
 
 from .exceptions import VegaFeedException
 from .utils import parse_iso_timestamp, time_order
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from TIPCommon.types import SingleJson
 
 FetchPage = Callable[[str, int, int], "list[SingleJson]"]

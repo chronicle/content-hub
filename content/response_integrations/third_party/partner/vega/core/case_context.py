@@ -10,7 +10,6 @@ step with.
 from __future__ import annotations
 
 import json
-from typing import Any
 
 from .case_content import extract_signal_id_from_ticket, incident_ids_from_soar_alert
 from .case_events import _case_alerts
@@ -18,7 +17,7 @@ from .constants import CASE_SYNC_STATE_CONTEXT_KEY
 from .utils import iter_current_vega_ids
 
 
-def _current_alert(siemplify: object) -> Any:
+def _current_alert(siemplify: object) -> object:
     """The alert the action runs on, or None on a case. Some SDK versions raise there instead."""
     try:
         return getattr(siemplify, "current_alert", None)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 from enum import Enum
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from TIPCommon.types import SingleJson
@@ -239,7 +239,7 @@ def rank_signals(signals: list[SingleJson], limit: int) -> list[SingleJson]:
     return ordered[:cap] if cap else []
 
 
-def _label_items(value: object) -> list[Any]:
+def _label_items(value: object) -> list[object]:
     labels = value
     if isinstance(labels, str) and labels.strip():
         parsed = _try_parse_json(labels)
@@ -372,7 +372,7 @@ def flatten_event_for_tags(event: object) -> SingleJson:
 def tags_from_event_fields(event: object) -> list[str]:
     """Vega label names stored on a SOAR event (JSON labels or comma-separated names)."""
     event = flatten_event_for_tags(event)
-    blobs: list[Any] = []
+    blobs: list[object] = []
     for key in _LABEL_TAG_KEYS:
         value = event.get(key)
         if value in (None, "", [], {}):
@@ -399,7 +399,7 @@ def pending_case_tags(names: list[str], existing: list[str] | set[str] | None = 
     return pending
 
 
-def tags_from_events(events: list[Any]) -> list[str]:
+def tags_from_events(events: list[object]) -> list[str]:
     """Extract unique Vega label tag names from a list of SOAR events."""
     return collect_label_tags(*[{"labels": tags_from_event_fields(event)} for event in (events or [])])
 
@@ -522,7 +522,7 @@ def _flatten_entities(record: SingleJson) -> dict[str, str]:
         "host": "hostname",
         "fqdn": "hostname",
     }
-    blobs: list[Any] = []
+    blobs: list[object] = []
     for key in ("entities", "observables", "assets", "typedObservables", "typedAssets"):
         value = record.get(key)
         if value:
@@ -802,7 +802,7 @@ def _apply_label_fields(event: SingleJson, record: SingleJson, *, copy_incident_
         event["vega_incident_label_names"] = ",".join(incident_label_names)
 
 
-def _try_parse_json(value: object) -> Any:
+def _try_parse_json(value: object) -> object:
     if not isinstance(value, str):
         return value
     text = value.strip()

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 from urllib.parse import quote
 
 import requests
@@ -82,7 +82,7 @@ def _request(
     return soar.session.request(method, f"{get_sdk_api_uri(soar)}{path}", params=params, json=json, timeout=_TIMEOUT)
 
 
-def _json(response: Response) -> Any:
+def _json(response: Response) -> object:
     """The answer as JSON. An answer without a body is an empty object: inside the platform SecOps sends
     nothing at all for a list that has no items, where the same request from outside gets ``{}``."""
     validate_response(response, validate_json=False)
@@ -222,7 +222,9 @@ def _wall_records(soar: ChronicleSOAR, case_id: int | str) -> list[SingleJson]:
         params = {"pageSize": _COMMENT_PAGE_SIZE, **({"pageToken": token} if token else {})}
         response = _request(soar, "GET", f"/cases/{int(case_id)}/caseWallRecords", params=params)
         page = _json(response)
-        rows = page.get("caseWallRecords", []) if isinstance(page, dict) else None
+        if not isinstance(page, dict):
+            raise ValueError(f"unexpected answer to the wall of case {case_id}")
+        rows = page.get("caseWallRecords", [])
         if not isinstance(rows, list):
             raise ValueError(f"unexpected answer to the wall of case {case_id}")
         records.extend(row for row in rows if isinstance(row, dict))
@@ -317,7 +319,7 @@ def _merged_case_ids(record: object) -> set[str]:
     return found
 
 
-def _system_data(value: object, key: str = "", depth: int = 0) -> Any:
+def _system_data(value: object, key: str = "", depth: int = 0) -> object:
     """A wall record with the JSON text of its data fields decoded. Free text is left as text."""
     if depth > 6:
         return value
@@ -423,7 +425,9 @@ def _chronicle_case_comments(soar: ChronicleSOAR, case_id: int) -> list[SingleJs
         params = {"pageSize": _COMMENT_PAGE_SIZE, **({"pageToken": token} if token else {})}
         response = _request(soar, "GET", f"/cases/{case_id}/caseComments", params=params)
         page = _json(response)
-        rows = page.get("caseComments", []) if isinstance(page, dict) else None
+        if not isinstance(page, dict):
+            raise ValueError(f"unexpected answer to the comments of case {case_id}")
+        rows = page.get("caseComments", [])
         if not isinstance(rows, list) or any(not isinstance(row, dict) or "comment" not in row for row in rows):
             raise ValueError(f"unexpected answer to the comments of case {case_id}")
         for row in rows:
@@ -488,7 +492,9 @@ def reopen_case(soar: ChronicleSOAR, case_id: int, comment: str) -> None:
 
     def legacy_route() -> None:
         response = soar.session.post(
-            f"{soar.API_ROOT}/external/v1/cases/ExecuteBulkReopenCase", json=payload, timeout=_TIMEOUT
+            f"{soar.API_ROOT}/external/v1/cases/ExecuteBulkReopenCase",
+            json=payload,
+            timeout=_TIMEOUT,
         )
         response.raise_for_status()
 
@@ -544,7 +550,9 @@ def _list(soar: ChronicleSOAR, path: str, key: str) -> list[SingleJson]:
         params = {"pageSize": _SETTINGS_PAGE_SIZE, **({"pageToken": token} if token else {})}
         response = _request(soar, "GET", path, params=params)
         page = _json(response)
-        found = page.get(key, []) if isinstance(page, dict) else None
+        if not isinstance(page, dict):
+            raise ValueError(f"unexpected answer to {path}")
+        found = page.get(key, [])
         if not isinstance(found, list):
             raise ValueError(f"unexpected answer to {path}")
         rows.extend(row for row in found if isinstance(row, dict))
@@ -587,7 +595,8 @@ def integration_instance_settings(soar: ChronicleSOAR, integration: str, environ
     if callable(reader):
         return dict(reader(instance, integration) or {})
     response = soar.session.get(
-        soar.address_provider.provide_get_integration_configuration_address(instance), timeout=_TIMEOUT
+        soar.address_provider.provide_get_integration_configuration_address(instance),
+        timeout=_TIMEOUT,
     )
     soar.validate_siemplify_error(response)
     settings = response.json()

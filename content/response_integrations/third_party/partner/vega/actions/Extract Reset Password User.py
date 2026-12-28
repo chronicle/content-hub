@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING
 
 from ..core.base_action import VegaApiAction
 from ..core.case_context import current_incident_id
@@ -8,8 +8,11 @@ from ..core.case_events import case_events
 from ..core.constants import EXTRACT_RESET_PASSWORD_USER_SCRIPT_NAME
 from ..core.mapping import reset_password_users_from_payload
 
+if TYPE_CHECKING:
+    from TIPCommon.types import SingleJson
 
-def _event_payload(event: object) -> dict[str, Any]:
+
+def _event_payload(event: object) -> SingleJson:
     if isinstance(event, dict):
         payload = dict(event)
     else:

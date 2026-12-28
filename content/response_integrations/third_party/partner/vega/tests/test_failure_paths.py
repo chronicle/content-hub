@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING
 
 import pytest
 import requests
 
-from vega.core import connection, constants, secops_cases
+from vega.core import case_content, connection, constants, secops_cases
 from vega.core.AlertPackager import _signal_link
 from vega.core.case_content import INSIGHT_MAX_CHARS, build_incident_insight, incident_link
 from vega.core.checkpoint import ConnectorState
@@ -32,8 +32,11 @@ from vega.tests.sim.secops import OPEN
 from vega.tests.sim.vega import _error
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from TIPCommon.types import SingleJson
 
+    from vega.core.feed import FetchPage
     from vega.tests.sim.world import World
 
 KEY_ID, KEY = "key-id-3f2a", "key-value-9c1b"
@@ -80,7 +83,9 @@ def _client(answer: int | Exception) -> tuple[VegaManager, _Session]:
         lambda client: client.update_alerts({"alertIds": ["a"], "comment": "Confirmed"}),
     ],
 )
-def test_a_write_that_would_count_twice_is_sent_once_when_vega_answers_with_a_server_error(write: Callable) -> None:
+def test_a_write_that_would_count_twice_is_sent_once_when_vega_answers_with_a_server_error(
+    write: Callable[[VegaManager], object],
+) -> None:
     client, session = _client(502)
     with pytest.raises(VegaUnavailableException):
         write(client)
@@ -95,7 +100,9 @@ def test_a_write_that_would_count_twice_is_sent_once_when_vega_answers_with_a_se
         lambda client: client.modify_incident_labels("a", ["b"], attach=True),
     ],
 )
-def test_a_request_with_the_same_result_every_time_is_repeated_after_a_server_error(call: Callable) -> None:
+def test_a_request_with_the_same_result_every_time_is_repeated_after_a_server_error(
+    call: Callable[[VegaManager], object],
+) -> None:
     client, session = _client(502)
     with pytest.raises(VegaUnavailableException):
         call(client)
@@ -167,7 +174,7 @@ def test_vega_throttling_inside_a_good_answer_ends_a_script_without_a_time_limit
 def test_a_timeline_vega_stopped_answering_is_not_returned_as_the_whole_timeline() -> None:
     client, _session = _client(200)
 
-    def page(_incident_id: str, limit: int, offset: int) -> dict:
+    def page(_incident_id: str, limit: int, offset: int) -> SingleJson:
         if offset:
             raise VegaUnavailableException("down")
         return {"events": [{"title": "Sign-in"}] * limit, "total": limit * 3}
@@ -189,7 +196,7 @@ class _Events:
     def log(self, level: str, message: str, *args: object) -> None:
         self.lines.append(message % args)
 
-    def graphql(self, _query: str, variables: dict) -> dict:
+    def graphql(self, _query: str, variables: SingleJson) -> SingleJson:
         self.asked += 1
         if self.asked > 1:
             raise self.error
@@ -214,7 +221,7 @@ def test_part_of_a_signals_events_is_never_returned_as_all_of_them(inside_the_an
     if inside_the_answer:
         first_page = client.graphql
 
-        def graphql(query: str, variables: dict) -> dict:
+        def graphql(query: str, variables: SingleJson) -> SingleJson:
             try:
                 return first_page(query, variables)
             except VegaException as error:
@@ -240,10 +247,10 @@ def test_an_address_in_vegas_error_is_masked_in_the_log() -> None:
 # ------------------------------------------------------------------ the change feed
 
 
-def _pages(*pages: list[dict]) -> tuple[list[tuple[str, int, int]], object]:
+def _pages(*pages: list[SingleJson]) -> tuple[list[tuple[str, int, int]], FetchPage]:
     asked: list[tuple[str, int, int]] = []
 
-    def fetch(updated_from: str, offset: int, limit: int) -> list[dict]:
+    def fetch(updated_from: str, offset: int, limit: int) -> list[SingleJson]:
         asked.append((updated_from, offset, limit))
         assert len(asked) < 20, "the feed does not end"
         return pages[min(len(asked), len(pages)) - 1]
@@ -251,11 +258,11 @@ def _pages(*pages: list[dict]) -> tuple[list[tuple[str, int, int]], object]:
     return asked, fetch
 
 
-def _changes(*rows: tuple[str, str]) -> list[dict]:
+def _changes(*rows: tuple[str, str]) -> list[SingleJson]:
     return [{"id": key, "lastUpdated": time if time == "soon" else f"2026-12-10T{time}:00Z"} for key, time in rows]
 
 
-def _read(fetch: Callable, start: str, page_size: int) -> tuple[list[tuple[str, str]], str]:
+def _read(fetch: FetchPage, start: str, page_size: int) -> tuple[list[tuple[str, str]], str]:
     """What was read, each with the time saved after it, and the error that ended the reading."""
     read: list[tuple[str, str]] = []
     try:
@@ -279,7 +286,7 @@ def test_the_same_page_again_and_again_ends_with_an_error() -> None:
     burst = _changes(*((f"i{index}", "10:00") for index in range(9)))
     asked: list[int] = []
 
-    def fetch(_updated_from: str, offset: int, limit: int) -> list[dict]:
+    def fetch(_updated_from: str, offset: int, limit: int) -> list[SingleJson]:
         asked.append(offset)
         assert len(asked) < 20, "the feed does not end"
         return burst[:limit]
@@ -320,6 +327,38 @@ def test_a_feed_that_cannot_be_followed_is_reported_and_costs_no_incident(world:
     assert summary["incomplete"]
     assert summary["checkpoint"]["position"]["updated_from"] == "2026-12-10T10:00:00Z"
     assert any("when asked for changes from" in line for line in world.logger.messages("error"))
+
+
+def _run_from(position: str, changes: list[SingleJson], failing: str, world: World) -> str:
+    """The position a run with a lookback of five minutes saves when one incident fails."""
+    pipeline = IngestionPipeline(manager=SimpleNamespace(), lookback_minutes="5", backfill_days="1")
+    pipeline.logger = world.logger
+
+    def page(updated_from: str, offset: int, limit: int) -> list[SingleJson]:
+        return [item for item in changes if item["lastUpdated"] >= updated_from][offset : offset + limit]
+
+    def handle(incident: SingleJson, **_options: object) -> bool:
+        if incident["id"] == failing:
+            raise RuntimeError("503")
+        return False
+
+    pipeline._fetch_feed_page = page
+    pipeline._handle_incident = handle
+    state = ConnectorState()
+    state.position = FeedPosition(position)
+    return pipeline.run(checkpoint=state.dump())["checkpoint"]["position"]["updated_from"]
+
+
+def test_a_run_that_stops_within_the_lookback_does_not_move_the_position_back(world: World) -> None:
+    changes = _changes(("a", "10:06"), ("b", "10:08"), ("c", "10:12"))
+    assert _run_from("2026-12-10T10:10:00Z", changes, "b", world) == "2026-12-10T10:10:00Z"
+    assert _run_from("2026-12-10T10:10:00Z", changes, "c", world) == "2026-12-10T10:10:00Z"
+    assert _run_from("2026-12-10T10:10:00Z", changes, "", world) == "2026-12-10T10:12:00Z"
+
+
+def test_the_same_moment_written_in_another_way_does_not_replace_the_position(world: World) -> None:
+    changes = [{"id": "a", "lastUpdated": "2026-12-10T10:10:00.000Z"}]
+    assert _run_from("2026-12-10T10:10:00.000000Z", changes, "", world) == "2026-12-10T10:10:00.000000Z"
 
 
 def test_a_time_that_cannot_be_read_is_never_the_position_to_continue_from() -> None:
@@ -417,7 +456,7 @@ def test_the_user_list_is_asked_for_once_where_every_answer_is_the_whole_list(
 ) -> None:
     asked: list[int] = []
 
-    def cards(chronicle_soar: object, requested_page: int, page_size: int) -> dict:
+    def cards(chronicle_soar: object, requested_page: int, page_size: int) -> SingleJson:
         asked.append(requested_page)
         return {"objectsList": [{"userName": f"u-{index}"} for index in range(page_size)]}
 
@@ -490,7 +529,7 @@ def test_every_line_the_analyst_wrote_on_the_close_is_kept(
 
 
 def test_a_user_list_that_is_cut_short_is_not_taken_for_every_user(monkeypatch: pytest.MonkeyPatch) -> None:
-    def cards(chronicle_soar: object, requested_page: int, page_size: int) -> dict:
+    def cards(chronicle_soar: object, requested_page: int, page_size: int) -> SingleJson:
         return {"objectsList": [{"userName": f"u-{requested_page}-{index}"} for index in range(page_size)]}
 
     monkeypatch.setattr(secops_cases, "is_unified_platform", lambda: False)
@@ -519,19 +558,48 @@ def test_a_signal_path_is_opened_on_the_incidents_host() -> None:
     assert _signal_link({"link": "/s/1"}, "javascript:alert(1)") == ""
 
 
-def test_an_insight_never_exceeds_the_size_secops_takes() -> None:
-    long = "<&>" * 4000
+_SECTIONS = (
+    "Open INC-1 in Vega",
+    "Key findings",
+    "Recommended response",
+    "Suggested next steps",
+    "Attack timeline",
+)
+
+
+def _long_investigation() -> tuple[SingleJson, list[SingleJson]]:
+    long = "<&> " * 3000
     incident = {
-        "aiVerdict": "MALICIOUS",
-        "aiVerdictReasoning": long,
-        "keyFindings": [{"title": long, "description": long} for _ in range(40)],
-        "recommendedActions": [{"title": long, "description": long} for _ in range(40)],
+        "vegaUniqueIncidentId": "INC-1",
         "link": "https://app.vega.io/incidents/1",
+        "verdictReasoning": long,
+        "incidentFindings": [f"{index} {long}" for index in range(40)],
+        "recommendedActions": [
+            {"name": f"{index} {long}", "description": long, "actionKey": "isolate" if index % 2 else ""}
+            for index in range(40)
+        ],
     }
-    timeline = [{"timestamp": "2026-12-10T10:00:00Z", "title": long, "description": long} for _ in range(40)]
-    insight = build_incident_insight(incident, timeline)
+    timeline = [{"timestamp": "2026-12-10T10:00:00Z", "summary": f"{index} {long}"} for index in range(40)]
+    return incident, timeline
+
+
+def test_a_long_investigation_is_shortened_in_every_section_of_the_insight() -> None:
+    insight = build_incident_insight(*_long_investigation())
     assert len(insight) <= INSIGHT_MAX_CHARS
+    assert insight.startswith("<div>") and insight.endswith(" more events in Vega.</i></div>")
+    for section in _SECTIONS:
+        assert section in insight
+
+
+def test_an_insight_that_is_still_too_long_loses_its_last_section_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    incident, timeline = _long_investigation()
+    monkeypatch.setattr(case_content, "_INSIGHT_SIZES", ((100, 3),))
+    limit = len(build_incident_insight(incident, timeline)) - 1
+    monkeypatch.setattr(case_content, "INSIGHT_MAX_CHARS", limit)
+    insight = build_incident_insight(incident, timeline)
+    assert len(insight) <= limit
     assert insight.startswith("<div>") and insight.endswith("</div>")
+    assert [section in insight for section in _SECTIONS] == [True, True, True, True, False]
 
 
 # ------------------------------------------------------------------ comments
@@ -575,12 +643,16 @@ def test_one_label_vega_refuses_does_not_hold_back_the_others(world: World, monk
     assert "Refused" in case.tags
 
 
-@pytest.mark.parametrize("call", ["set_case_title", "set_case_description"])
+@pytest.mark.parametrize("call", ["set_title", "set_description"])
 def test_a_title_or_description_secops_did_not_take_is_written_on_the_next_run(world: World, call: str) -> None:
     incident, case = _one_case(world)
     world.secops.failing.add(call)
     world.vega.edit(incident, name="Payroll fraud", summary="A new summary of what happened.")
     world.cycle(1)
+    if call == "set_title":
+        assert "Payroll fraud" not in case.name
+    else:
+        assert "A new summary of what happened." not in case.description
     world.secops.failing.clear()
     world.cycle(3)
     assert "Payroll fraud" in case.name
@@ -605,7 +677,7 @@ def test_a_run_that_could_not_read_its_memory_leaves_the_saved_case_list_and_wat
 
 
 def test_a_refused_lease_release_does_not_fail_the_run(world: World) -> None:
-    incident, case = _one_case(world)
+    _incident, case = _one_case(world)
     write = world._soar_job.set_job_context_property
 
     def refuse_release(identifier: str, property_key: str, property_value: str) -> None:

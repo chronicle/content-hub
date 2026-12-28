@@ -80,7 +80,9 @@ def test_a_free_text_field_secops_refuses_by_its_documented_type_is_created_in_t
     """Inside the platform SecOps answered 400 to FREE_TEXT and accepted LIST for the same request."""
     sent: list[str] = []
 
-    def request(soar: object, method: str, path: str, *, params: object = None, json: SingleJson = None) -> _Answer:
+    def request(
+        soar: object, method: str, path: str, *, params: object = None, json: SingleJson | None = None
+    ) -> _Answer:
         sent.append(json["type"])
         return (
             _Answer(400, text='{"error": "invalid type"}') if json["type"] == "FREE_TEXT" else _Answer(200, {"id": "5"})

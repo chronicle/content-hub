@@ -68,7 +68,7 @@ def job_name(name: str) -> object:
     return next(getattr(module, name) for module in job_modules if hasattr(module, name))
 
 
-def patch_job(monkeypatch: pytest.MonkeyPatch, name: str, value: Callable) -> None:
+def patch_job(monkeypatch: pytest.MonkeyPatch, name: str, value: Callable[..., object]) -> None:
     """Replace a name in every module of the job that uses it."""
     for module in job_modules:
         if hasattr(module, name):

@@ -708,9 +708,14 @@ class IngestionPipeline:
             weight = _OWN_FAILURE if self._sent else 1
             self._state.failures[incident_id] = self._state.failures.get(incident_id, 0) + weight
         reached = self._reached
-        if reached and not reached.offset and time_order(reached.updated_from) <= time_order(start.updated_from):
-            # Nothing was passed. The run started before the saved position by the lookback, and saving that start
-            # would move the position back by another lookback on every such run.
+        floor = self._state.position or start
+        if (
+            reached
+            and not reached.offset
+            and not floor.offset
+            and time_order(reached.updated_from)[:2] <= time_order(floor.updated_from)[:2]
+        ):
+            # The run stopped within the lookback. Saving that place would start the next run earlier still.
             reached = None
         position: FeedPosition = reached or self._state.position or start
         self._state.position = position

@@ -31,7 +31,12 @@ def _answer_everything_with(monkeypatch: pytest.MonkeyPatch, response: _Empty | 
     asked: list[tuple[str, str]] = []
 
     def request(
-        soar: object, method: str, path: str, *, params: SingleJson = None, json: object = None
+        soar: object,
+        method: str,
+        path: str,
+        *,
+        params: SingleJson | None = None,
+        json: object = None,
     ) -> _Empty | _Json:
         asked.append((method, path))
         return response

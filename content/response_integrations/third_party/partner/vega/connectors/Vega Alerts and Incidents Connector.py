@@ -13,7 +13,7 @@ import json
 import sys
 import time
 from contextlib import contextmanager, suppress
-from typing import TYPE_CHECKING, Any, Iterator
+from typing import TYPE_CHECKING
 
 from soar_sdk.SiemplifyConnectors import SiemplifyConnectorExecution
 from soar_sdk.SiemplifyUtils import output_handler
@@ -75,6 +75,9 @@ from ..core.utils import (
 from ..core.VegaManager import VegaClientConfig, VegaManager
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from soar_sdk.SiemplifyConnectorsDataModel import AlertInfo
     from TIPCommon.types import SingleJson
 
 
@@ -477,7 +480,7 @@ def _compute_deadline(python_timeout: object) -> float:
     return time.monotonic() + (timeout_seconds - buffer)
 
 
-def _run_test_connection(siemplify: SiemplifyConnectorExecution, params: SingleJson) -> tuple[list[Any], str]:
+def _run_test_connection(siemplify: SiemplifyConnectorExecution, params: SingleJson) -> tuple[list[AlertInfo], str]:
     """Ping Vega, preview matching records, and return sample AlertInfo packages."""
     _validate_params(params)
     _manager, pipeline, _max_events, notes = _build_manager_and_pipeline(siemplify, params)
@@ -496,7 +499,7 @@ def _run_test_connection(siemplify: SiemplifyConnectorExecution, params: SingleJ
     return alerts, summary
 
 
-def _run_ingest(siemplify: SiemplifyConnectorExecution, params: SingleJson) -> list[Any]:
+def _run_ingest(siemplify: SiemplifyConnectorExecution, params: SingleJson) -> list[AlertInfo]:
     """Run one ingest cycle and update the checkpoint."""
     _validate_params(params)
     blocked = _grouping_block(siemplify, params)
@@ -529,7 +532,7 @@ def main(is_test_run: bool) -> None:
     """Run a test preview or a full ingest cycle and return the alert package."""
     siemplify = SiemplifyConnectorExecution()
     siemplify.script_name = CONNECTOR_NAME
-    alerts: list[Any] = []
+    alerts: list[AlertInfo] = []
     try:
         if is_test_run:
             with _mute_siemplify_logs(siemplify):

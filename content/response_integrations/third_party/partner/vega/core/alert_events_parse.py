@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from .mapping import is_graphql_alert_id
 
@@ -13,7 +13,7 @@ if TYPE_CHECKING:
     from TIPCommon.types import SingleJson
 
 
-def _unwrap_json(value: object, *, depth: int = 3) -> Any:
+def _unwrap_json(value: object, *, depth: int = 3) -> object:
     """Decode JSON strings, including double-encoded payloads."""
     current = value
     for _ in range(depth):
@@ -31,7 +31,7 @@ def _unwrap_json(value: object, *, depth: int = 3) -> Any:
     return current
 
 
-def _rows_to_event_dicts(fields: list[Any], rows: list[Any]) -> list[SingleJson]:
+def _rows_to_event_dicts(fields: list[object], rows: list[object]) -> list[SingleJson]:
     """Convert Splunk-style `{fields, rows}` tables into event dicts."""
     colnames: list[str] = []
     for field in fields:

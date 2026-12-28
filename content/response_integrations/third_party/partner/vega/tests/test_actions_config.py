@@ -30,7 +30,7 @@ class _Soar:
         provider_name: str,
         param_name: str,
         default_value: bool | None = None,
-        input_type: type = str,
+        input_type: type[object] = str,
         is_mandatory: bool = False,
         print_value: bool = False,
     ) -> bool | str:

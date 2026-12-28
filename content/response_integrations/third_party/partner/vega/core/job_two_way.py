@@ -363,8 +363,34 @@ def secops_closure(run: SyncRun, job_case: JobCase) -> tuple[str, str, str | Non
     return reason, root_cause, comment
 
 
+def _read_owed_closure(run: SyncRun, case_id: int, owed: SingleJson) -> tuple[str, str, str]:
+    """How SecOps says the case was closed: reason, root cause, comment. Raises while an owed part is missing."""
+    reason = root_cause = comment = ""
+    row = _closure_row(run, case_id)
+    try:
+        reason, root_cause = _close_reason(row)
+    except NoCloseReason:
+        if "v" in owed:
+            raise
+    try:
+        comment = _closing_comment(run, case_id, row)
+    except Exception as exc:
+        owed["t"] = int(owed.get("t") or 0) + 1
+        if owed["t"] < _CLOSURE_EMPTY_ANSWERS:
+            raise
+        run.log.warn(
+            f"The closing comment of case {case_id} cannot be read and does not go to Vega; it is on the wall of "
+            f"the case: {exc}"
+        )
+    return reason, root_cause, comment
+
+
 def _send_owed_closure(
-    run: SyncRun, case_id: int, state: CaseSyncState, incident: SingleJson, owed: SingleJson
+    run: SyncRun,
+    case_id: int,
+    state: CaseSyncState,
+    incident: SingleJson,
+    owed: SingleJson,
 ) -> None:
     """Give a resolved incident what SecOps could not tell when its case was closed: the verdict (``v``, the one the
     incident had then), the closing comment (``c``), or both."""
@@ -374,24 +400,8 @@ def _send_owed_closure(
     if "v" not in owed and not owed.get("c"):
         return
     state.fields[_OWED_CLOSURE] = owed
-    reason = root_cause = comment = ""
     try:
-        row = _closure_row(run, case_id)
-        try:
-            reason, root_cause = _close_reason(row)
-        except NoCloseReason:
-            if "v" in owed:
-                raise
-        try:
-            comment = _closing_comment(run, case_id, row)
-        except Exception as exc:
-            owed["t"] = int(owed.get("t") or 0) + 1
-            if owed["t"] < _CLOSURE_EMPTY_ANSWERS:
-                raise
-            run.log.warn(
-                f"The closing comment of case {case_id} cannot be read and does not go to Vega; it is on the wall of "
-                f"the case: {exc}"
-            )
+        reason, root_cause, comment = _read_owed_closure(run, case_id, owed)
     except Exception as exc:
         if isinstance(exc, NoCloseReason):
             owed["e"] = int(owed.get("e") or 0) + 1
@@ -406,10 +416,13 @@ def _send_owed_closure(
         run.failed_writes.append(what)
         return
     payload: SingleJson = {}
-    verdict = None
+    verdict: ClosureVerdict | None = None
     if "v" in owed:
         verdict = closure_verdict(
-            reason=reason, root_cause=root_cause, comment=comment, current=str(incident.get("verdict") or "")
+            reason=reason,
+            root_cause=root_cause,
+            comment=comment,
+            current=str(incident.get("verdict") or ""),
         )
         # The incident is resolved already, so a verdict it keeps has no resolution left to give a reason to.
         if verdict and verdict.changes:
@@ -418,7 +431,8 @@ def _send_owed_closure(
         text = closure_comment_for_vega(reason=reason, root_cause=root_cause, comment=comment)
         # It is there already when Vega took it and its answer got lost.
         if comment_fingerprint(text) not in map(
-            comment_fingerprint, vega_comment_texts(incident.get("comments") or [])
+            comment_fingerprint,
+            vega_comment_texts(incident.get("comments") or []),
         ):
             payload["comment"] = text
     if payload:

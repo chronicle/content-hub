@@ -285,7 +285,6 @@ STATUS_BIDIRECTIONAL_PARAM_ATTR = ("sync_status_both_ways", "status(_bidirection
 TAGS_BIDIRECTIONAL_PARAM_ATTR = ("sync_tags_both_ways",)
 MERGE_VEGA_INCIDENTS_PARAM_ATTR = "merge_vega_incidents"
 CREATE_VEGA_SETTINGS_PARAM_ATTR = "create_vega_settings"
-# Job UI "Vega Close Reason Mapping" → camel_to_snake_case.
 COMMENT_PREFIX_VEGA = "[Vega]"
 COMMENT_PREFIX_SECOPS = "[SecOps]"
 STATUS_CLOSE_ROOT_CAUSE = "Other"

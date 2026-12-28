@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import sys
 from contextlib import contextmanager, suppress
-from typing import Iterator
+from typing import TYPE_CHECKING
 
 from TIPCommon.base.action import Action
 
@@ -16,6 +16,9 @@ from ..core.constants import (
 )
 from ..core.utils import truthy
 from ..core.VegaManager import VegaClientConfig, VegaManager
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 
 @contextmanager

@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 if TYPE_CHECKING:
+    from soar_sdk.SiemplifyConnectorsDataModel import AlertInfo
     from TIPCommon.types import SingleJson
 
 from .alert_event_mapping import (
@@ -239,7 +240,7 @@ def create_alerts(
     siemplify: object,
     logger_instance: object = None,
     max_events_in_alert: int = MAX_EVENTS_PER_ALERT_DEFAULT,
-) -> list[Any]:
+) -> list[AlertInfo]:
     """Turn the pipeline's records into SOAR AlertInfo packages: one alert per signal.
 
     All alerts of an incident share the grouping identifier ``Vega:incident:<id>``,

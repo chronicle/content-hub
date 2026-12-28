@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Iterator
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from TIPCommon.types import SingleJson
 
 from .constants import (
@@ -42,7 +44,7 @@ def _is_flat_dict(value: SingleJson) -> bool:
     return all(not isinstance(item, (dict, list)) for item in value.values())
 
 
-def _iter_dynamic_fields(payload: SingleJson) -> Iterator[tuple[str, Any]]:
+def _iter_dynamic_fields(payload: SingleJson) -> Iterator[tuple[str, object]]:
     """Yield API keys/values from getAlertsEvents, flattening one-level dicts."""
     for key, value in payload.items():
         if _is_skipped_payload_key(key):
