@@ -4,7 +4,7 @@ import json
 import urllib.parse
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from TIPCommon.types import SingleJson
@@ -14,7 +14,7 @@ class DTBaseModel:
     IRIS_LINK = "https://iris.domaintools.com/investigate/search/"
     GUIDED_PIVOT_THRESHOLD = 500
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self) -> SingleJson:
         return asdict(self)
 
     def to_json(self) -> str:
@@ -117,7 +117,7 @@ class IrisInvestigateModel(DTBaseModel):
     def _extract_value(d: SingleJson | None) -> str | None:
         return d.get("value") if isinstance(d, dict) else d
 
-    def to_table_data(self) -> dict[str, Any]:
+    def to_table_data(self) -> SingleJson:
         """Returns a simplified summary dict for UI tables (csv)."""
         return {
             "Name": self.domain,
@@ -356,26 +356,26 @@ class EnrichedDomainSummary(DTBaseModel):
     redirect: str | None = None
     redirect_domain: str | None = None
     spf_info: str | None = None
-    ssl_info: list[dict] = field(default_factory=list)
+    ssl_info: list[SingleJson] = field(default_factory=list)
     tld: str | None = None
     adsense: str | None = None
     google_analytics: str | None = None
-    ga4: list[dict] = field(default_factory=list)
-    gtm_codes: list[dict] = field(default_factory=list)
-    fb_codes: list[dict] = field(default_factory=list)
-    hotjar_codes: list[dict] = field(default_factory=list)
-    baidu_codes: list[dict] = field(default_factory=list)
-    yandex_codes: list[dict] = field(default_factory=list)
-    matomo_codes: list[dict] = field(default_factory=list)
-    statcounter_project_codes: list[dict] = field(default_factory=list)
-    statcounter_security_codes: list[dict] = field(default_factory=list)
+    ga4: list[SingleJson] = field(default_factory=list)
+    gtm_codes: list[SingleJson] = field(default_factory=list)
+    fb_codes: list[SingleJson] = field(default_factory=list)
+    hotjar_codes: list[SingleJson] = field(default_factory=list)
+    baidu_codes: list[SingleJson] = field(default_factory=list)
+    yandex_codes: list[SingleJson] = field(default_factory=list)
+    matomo_codes: list[SingleJson] = field(default_factory=list)
+    statcounter_project_codes: list[SingleJson] = field(default_factory=list)
+    statcounter_security_codes: list[SingleJson] = field(default_factory=list)
     registrant_contact: Contact | None = None
     admin_contact: Contact | None = None
     technical_contact: Contact | None = None
     billing_contact: Contact | None = None
-    tags: list[dict] = field(default_factory=list)
+    tags: list[SingleJson] = field(default_factory=list)
 
-    def to_table_data(self) -> dict[str, Any]:
+    def to_table_data(self) -> SingleJson:
         return {
             "Domain": self.domain,
             "TLD": self.tld or "N/A",

@@ -33,7 +33,7 @@ class MockEntity:
     def _update_internal_properties(self) -> None:
         pass
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self) -> SingleJson:
         return {
             "identifier": self.identifier,
             "entity_type": self.entity_type,
@@ -144,19 +144,19 @@ def convert_entities(monkeypatch: pytest.MonkeyPatch) -> None:
     original_get_entities = set_meta_module._get_entities_path_and_fn
     original_get_entities_2 = set_meta_module._get_entities_path_and_fn_2
 
-    def _to_entity(entity_dict: dict[str, Any]) -> MockEntity:
+    def _to_entity(entity_dict: SingleJson) -> MockEntity:
         return MockEntity(
             identifier=entity_dict.get("identifier", ""),
             entity_type=entity_dict.get("entity_type", ""),
             additional_properties=dict(entity_dict.get("additional_properties", {})),
         )
 
-    def patched(entities: list) -> Any:
+    def patched(entities: list[MockEntity | SingleJson]) -> object:
         if entities and isinstance(entities, list) and isinstance(entities[0], dict):
             entities = [_to_entity(e) for e in entities]
         return original_get_entities(entities)
 
-    def patched_2(entities: list) -> Any:
+    def patched_2(entities: list[MockEntity | SingleJson]) -> object:
         if entities and isinstance(entities, list) and isinstance(entities[0], dict):
             entities = [_to_entity(e) for e in entities]
         return original_get_entities_2(entities)
