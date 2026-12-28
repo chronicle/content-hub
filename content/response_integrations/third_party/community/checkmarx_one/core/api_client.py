@@ -1,0 +1,95 @@
+from __future__ import annotations
+
+import dataclasses
+import datetime as dt
+import time
+from typing import TYPE_CHECKING
+from urllib.parse import quote
+
+import requests
+from TIPCommon.base.utils import CreateSession
+
+from .constants import (
+    MAX_ATTEMPTS,
+    MAX_RETRY_DELAY,
+    PAGE_SIZE,
+    REQUEST_TIMEOUT,
+    RETRY_STATUS_CODES,
+)
+from .exceptions import CheckmarxOneError
+
+if TYPE_CHECKING:
+    from TIPCommon.types import SingleJson
+
+
+@dataclasses.dataclass(slots=True)
+class IntegrationParameters:
+    api_root: str
+    iam_root: str
+    tenant: str
+    client_id: str
+    client_secret: str
+    verify_ssl: bool
+
+
+def validate_response(response: requests.Response) -> None:
+    """Raise a readable error when the server refuses the request."""
+    try:
+        response.raise_for_status()
+    except requests.HTTPError as error:
+        raise CheckmarxOneError(f"{error} {response.text[:300]}") from error
+
+
+def create_session(params: IntegrationParameters) -> requests.Session:
+    session = CreateSession.create_session()
+    session.verify = params.verify_ssl
+    response = session.post(
+        f"{params.iam_root.rstrip('/')}/auth/realms/{quote(params.tenant, safe='')}/protocol/openid-connect/token",
+        data={
+            "grant_type": "client_credentials",
+            "client_id": params.client_id,
+            "client_secret": params.client_secret,
+        },
+        timeout=REQUEST_TIMEOUT,
+    )
+    validate_response(response)
+    session.headers["Authorization"] = f"Bearer {response.json()['access_token']}"
+    session.headers["Accept"] = "application/json; version=1.0"
+    return session
+
+
+def _iso(moment: dt.datetime) -> str:
+    return moment.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class CheckmarxOneApiClient:
+    def __init__(self, params: IntegrationParameters) -> None:
+        self.api_root: str = params.api_root.rstrip("/")
+        self.session: requests.Session = create_session(params)
+
+    def _get(self, path: str, params: SingleJson | None = None) -> SingleJson:
+        """GET with retries on rate limits and server errors."""
+        for attempt in range(1, MAX_ATTEMPTS + 1):
+            response = self.session.get(f"{self.api_root}{path}", params=params, timeout=REQUEST_TIMEOUT)
+            if response.status_code not in RETRY_STATUS_CODES or attempt == MAX_ATTEMPTS:
+                break
+            delay = str(response.headers.get("Retry-After", ""))
+            time.sleep(min(int(delay) if delay.isdigit() else 2**attempt, MAX_RETRY_DELAY))
+        validate_response(response)
+        return response.json()
+
+    def search_audit_events(self, start: dt.datetime, end: dt.datetime, limit: int) -> list[SingleJson]:
+        """Return the audit events between two dates."""
+        results: list[SingleJson] = []
+        while len(results) < limit:
+            params = {
+                "startDate": _iso(start),
+                "endDate": _iso(end),
+                "offset": len(results),
+                "limit": PAGE_SIZE,
+            }
+            events = self._get("/api/audit-events/", params).get("events") or []
+            results.extend(events)
+            if len(events) < PAGE_SIZE:
+                break
+        return results[:limit]
