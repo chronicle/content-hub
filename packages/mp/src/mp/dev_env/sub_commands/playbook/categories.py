@@ -30,20 +30,26 @@ if TYPE_CHECKING:
 
 logger: logging.Logger = logging.getLogger(__name__)
 
-_IMPORT_PREFIX_RE: re.Pattern[str] = re.compile(r"^IMPORT\s+\d+\s+-\s+", re.IGNORECASE)
+_IMPORT_PREFIX_RE: re.Pattern[str] = re.compile(r"^(?:IMPORT\s+\d+\s+-\s+)+", re.IGNORECASE)
+_COPY_PREFIX_RE: re.Pattern[str] = re.compile(r"^Copy\s+of\s+", re.IGNORECASE)
+_COPY_INDEX_SUFFIX_RE: re.Pattern[str] = re.compile(r"\s+-\s+\d+$")
 
 
 def is_block_card(card: SingleJson) -> bool:
-    """Determine whether a workflow menu card represents a nested block.
+    """Determine whether a workflow menu card or built definition represents a nested block.
 
     Args:
-        card: Workflow menu card dictionary.
+        card: Workflow menu card or built definition dictionary.
 
     Returns:
         bool: True if the card represents a nested block, False otherwise.
 
     """
-    raw_type: Any = card.get("playbookType", card.get("type"))
+    raw_type: Any = card.get("playbookType")
+    if raw_type is None:
+        raw_type = card.get("PlaybookType")
+    if raw_type is None:
+        raw_type = card.get("type")
     if isinstance(raw_type, bool):
         return False
     if isinstance(raw_type, str):
@@ -61,7 +67,46 @@ def strip_import_prefix(name: str) -> str:
         str: Canonical workflow display name without import prefix.
 
     """
-    return _IMPORT_PREFIX_RE.sub("", name).strip()
+    return _IMPORT_PREFIX_RE.sub("", name.strip()).strip()
+
+
+def resolve_imported_canonical_name(raw_name: str, expected_names: set[str] | None = None) -> str:
+    """Resolve an imported workflow card's name back to its canonical archive name.
+
+    Handles both SOAR's standard ``IMPORT <N> - <Name>`` collision prefix and the
+    ``Copy of <Name>`` / ``Copy of <Name> - <N>`` names produced by SOAR when an
+    imported block UUID matches an archived or cross-tenant row. When ``expected_names``
+    contains the raw name directly (e.g., ``mp duplicate`` intentionally creating
+    ``Copy of <Name>``), the name is preserved without stripping ``Copy of``.
+
+    Args:
+        raw_name: Workflow card display name returned by SOAR after import.
+        expected_names: Optional set of case-folded workflow names present in the uploaded archive.
+
+    Returns:
+        Resolved canonical display name.
+
+    """
+    cleaned: str = raw_name.strip()
+    if expected_names is not None and cleaned.casefold() in expected_names:
+        return cleaned
+
+    unprefixed: str = strip_import_prefix(cleaned)
+    if expected_names is None or unprefixed.casefold() in expected_names:
+        return unprefixed
+
+    if _COPY_PREFIX_RE.match(unprefixed):
+        unindexed_copy: str = strip_import_prefix(_COPY_INDEX_SUFFIX_RE.sub("", unprefixed))
+        if unindexed_copy and unindexed_copy.casefold() in expected_names:
+            return unindexed_copy
+        without_copy: str = strip_import_prefix(_COPY_PREFIX_RE.sub("", unprefixed, count=1))
+        if without_copy and without_copy.casefold() in expected_names:
+            return without_copy
+        without_index: str = strip_import_prefix(_COPY_INDEX_SUFFIX_RE.sub("", without_copy))
+        if without_index and without_index.casefold() in expected_names:
+            return without_index
+
+    return unprefixed
 
 
 def filter_cards_by_folder(cards: list[SingleJson], folder: str, *, include_blocks: bool = False) -> list[SingleJson]:
