@@ -795,6 +795,120 @@ class TestIncidentTrackingConnector(unittest.TestCase):
 
         asyncio.run(run_test())
 
+    @set_metadata(connector_def_file_path=DEF_PATH, parameters=DEFAULT_PARAMETERS)
+    def test_backlog_reason_uses_incomplete_alerts_and_use_same_approach(self) -> None:
+        """Verify backlog reason inspects incomplete_alerts and respects use_same_approach."""
+        with patch.object(
+            IncidentTrackingConnector, "siemplify", new_callable=PropertyMock
+        ) as mock_siemplify, patch.object(
+            IncidentTrackingConnector, "logger", new_callable=PropertyMock
+        ) as mock_logger, patch.object(
+            IncidentTrackingConnector, "context", new_callable=PropertyMock
+        ) as mock_context, patch.object(
+            IncidentTrackingConnector,
+            "connector_start_time",
+            new_callable=PropertyMock,
+        ) as mock_start_time, patch.object(
+            IncidentTrackingConnector, "params", new_callable=PropertyMock
+        ) as mock_params:
+            mock_siemplify.return_value = Mock()
+            mock_logger_instance = Mock()
+            mock_logger.return_value = mock_logger_instance
+            mock_start_time.return_value = 1000
+
+            mock_context_instance = Mock()
+            mock_context_instance.backlog_ids = {}
+            mock_context_instance.backlog_changed = False
+            mock_context.return_value = mock_context_instance
+
+            mock_params_instance = Mock()
+            mock_params_instance.backlog_expiration_timer = 60
+            mock_params_instance.use_same_approach = True
+            mock_params_instance.alerts_for_no_entities = False
+            mock_params.return_value = mock_params_instance
+
+            connector = IncidentTrackingConnector()
+
+            incomplete_alert = Mock()
+            incomplete_alert.fully_fetched = False
+            incomplete_alert.properties = Mock()
+            incomplete_alert.properties.system_alert_id = "sys-alert-123"
+            incomplete_alert.is_scheduled_or_nrt.return_value = True
+            incomplete_alert.scheduled_alert = None
+            incomplete_alert.entities = []
+
+            incident = Mock(spec=Incident)
+            incident.name = "incident-123"
+            incident.properties = Mock()
+            incident.properties.incident_number = 123
+            # Simulates _already_seen_items replacing properties.alerts with [].
+            incident.properties.alerts = []
+
+            passed = connector._pass_backlog_filter_and_adjust_backlog(
+                incident, "123", [incomplete_alert]
+            )
+
+            self.assertFalse(passed)
+            self.assertIn("123", mock_context_instance.backlog_ids)
+            logged_messages = [
+                call.args[0] for call in mock_logger_instance.info.call_args_list
+            ]
+            self.assertTrue(
+                any(
+                    "No entities found and Alerts For No Entities is disabled" in msg
+                    for msg in logged_messages
+                ),
+                f"Expected accurate backlog reason in logs, got: {logged_messages}",
+            )
+            self.assertFalse(
+                any(
+                    "No alerts found or fetched for this incident" in msg
+                    for msg in logged_messages
+                ),
+                f"Unexpected misleading reason in logs: {logged_messages}",
+            )
+
+            # Entity fetch failure (entities is None) reports accurate failure reason.
+            incomplete_alert.entities = None
+            failed_reason = connector._get_backlog_reason(incident, [incomplete_alert])
+            self.assertIn("Failed to fetch entities", failed_reason)
+
+    @set_metadata(connector_def_file_path=DEF_PATH, parameters=DEFAULT_PARAMETERS)
+    def test_get_backlog_reason_default_approach_and_fallback(self) -> None:
+        """Verify _get_backlog_reason reports Scheduled/NRT wait when use_same_approach=False."""
+        with patch.object(
+            IncidentTrackingConnector, "siemplify", new_callable=PropertyMock
+        ) as mock_siemplify, patch.object(
+            IncidentTrackingConnector, "logger", new_callable=PropertyMock
+        ) as mock_logger, patch.object(
+            IncidentTrackingConnector, "params", new_callable=PropertyMock
+        ) as mock_params:
+            mock_siemplify.return_value = Mock()
+            mock_logger.return_value = Mock()
+
+            mock_params_instance = Mock()
+            mock_params_instance.use_same_approach = False
+            mock_params_instance.alerts_for_no_entities = True
+            mock_params.return_value = mock_params_instance
+
+            connector = IncidentTrackingConnector()
+
+            incomplete_alert = Mock()
+            incomplete_alert.fully_fetched = False
+            incomplete_alert.properties = Mock()
+            incomplete_alert.properties.system_alert_id = "sys-alert-456"
+            incomplete_alert.is_scheduled_or_nrt.return_value = True
+            incomplete_alert.scheduled_alert = None
+            incomplete_alert.entities = []
+
+            incident = Mock(spec=Incident)
+            incident.properties = Mock()
+            incident.properties.alerts = [incomplete_alert]
+
+            # Direct call without incomplete_alerts falls back to alert.properties.alerts.
+            reason = connector._get_backlog_reason(incident)
+            self.assertIn("Waiting for Scheduled Alert data", reason)
+
 
 if __name__ == "__main__":
     unittest.main()
