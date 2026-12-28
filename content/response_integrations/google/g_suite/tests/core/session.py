@@ -90,6 +90,8 @@ class ApiSession(MockSession[MockRequest, MockResponse, Product]):
         username = re.search(r"\w+@[a-zA-Z]+\.com", request.url.path).group()
         if self._product.is_server_error_user(username):
             return MockResponse(status_code=500, content={"error": {"message": f"Internal Server Error: {username}"}})
+        if self._product.is_non_json_bad_request_user(username):
+            return MockResponse(status_code=400, content="<html>400 Bad Request</html>")
         if self._product.is_bad_request_user(username):
             return MockResponse(status_code=400, content={"error": {"message": f"Invalid Input: {username}"}})
         try:

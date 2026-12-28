@@ -17,7 +17,9 @@ from __future__ import annotations
 import pathlib
 from typing import TYPE_CHECKING
 
+import pytest
 from integration_testing.common import get_def_file_content
+from integration_testing.requests.response import MockResponse
 from integration_testing.set_meta import set_metadata
 from soar_sdk.SiemplifyDataModel import DomainEntityInfo, EntityTypes
 from TIPCommon.base.action import ExecutionState
@@ -32,6 +34,13 @@ from g_suite.actions.RevokeUserSessions import (
     RevokeUserSessions,
 )
 from g_suite.core import consts
+from g_suite.core.exceptions import (
+    GSuiteEntityExistsException,
+    GSuiteManagerError,
+    GSuiteNotFoundException,
+    GSuiteValidationException,
+)
+from g_suite.core.GSuiteManager import GSuiteManager
 from g_suite.tests.common import CONFIG
 
 if TYPE_CHECKING:
@@ -67,6 +76,7 @@ ADMIN_EMAIL = "admin@domain.com"
 USER1_EMAIL = "user1@domain.com"
 USER1_UPPER_EMAIL = "USER1@DOMAIN.COM"
 BAD_REQUEST_EMAIL = "badreq@domain.com"
+NON_JSON_BAD_REQUEST_EMAIL = "badhtml@domain.com"
 SERVER_ERROR_EMAIL = "servererr@domain.com"
 BARE_USERNAME = "ADMIN"
 BARE_USERNAME_LOWER = "admin"
@@ -82,8 +92,16 @@ ACTION_CONFIG_WITH_USER1["User Email Addresses"] = USER1_EMAIL
 ACTION_CONFIG_WITH_MALFORMED_PARAM = ACTION_CONFIG.copy()
 ACTION_CONFIG_WITH_MALFORMED_PARAM["User Email Addresses"] = MALFORMED_EMAIL_PARAM
 
+ACTION_CONFIG_WITH_EMPTY_CSV_SEGMENTS = ACTION_CONFIG.copy()
+ACTION_CONFIG_WITH_EMPTY_CSV_SEGMENTS["User Email Addresses"] = f"  {USER1_EMAIL} , , {USER1_UPPER_EMAIL}  "
+
 ACTION_CONFIG_WITH_VALID_AND_BAD_REQUEST = ACTION_CONFIG.copy()
 ACTION_CONFIG_WITH_VALID_AND_BAD_REQUEST["User Email Addresses"] = f"{BAD_REQUEST_EMAIL},{USER1_EMAIL}"
+
+ACTION_CONFIG_WITH_VALID_AND_NON_JSON_BAD_REQUEST = ACTION_CONFIG.copy()
+ACTION_CONFIG_WITH_VALID_AND_NON_JSON_BAD_REQUEST["User Email Addresses"] = (
+    f"{NON_JSON_BAD_REQUEST_EMAIL},{USER1_EMAIL}"
+)
 
 ACTION_CONFIG_WITH_BAD_REQUEST_ONLY = ACTION_CONFIG.copy()
 ACTION_CONFIG_WITH_BAD_REQUEST_ONLY["User Email Addresses"] = BAD_REQUEST_EMAIL
@@ -438,3 +456,63 @@ class TestValid:
         assert action_output.results.result_value is False
         assert action_output.results.execution_state == ExecutionState.FAILED
         assert f"Unable to sign out user {SERVER_ERROR_EMAIL}" in action_output.results.output_message
+
+    @set_metadata(integration_config=CONFIG, parameters=ACTION_CONFIG_WITH_EMPTY_CSV_SEGMENTS)
+    def test_empty_csv_segments_in_email_param_ignored(
+        self,
+        script_session: ApiSession,
+        product: Product,
+        action_output: MockActionOutput,
+    ) -> None:
+        product.add_user(USER1_EMAIL)
+        RevokeUserSessions().run()
+
+        sign_out_calls = [record for record in script_session.request_history if "signOut" in str(record.request.url)]
+        assert len(sign_out_calls) == 1
+        assert action_output.results.result_value is True
+        assert action_output.results.execution_state == ExecutionState.COMPLETED
+        assert action_output.results.output_message == SUCCESS_MESSAGE.format(USER1_EMAIL)
+        assert product.get_user(USER1_EMAIL).is_logged_in is False
+
+    @set_metadata(integration_config=CONFIG, parameters=ACTION_CONFIG_WITH_VALID_AND_NON_JSON_BAD_REQUEST)
+    def test_non_json_400_handled_without_aborting_remaining_users(
+        self,
+        product: Product,
+        action_output: MockActionOutput,
+    ) -> None:
+        product.add_user(USER1_EMAIL)
+        product.add_non_json_bad_request_user(NON_JSON_BAD_REQUEST_EMAIL)
+        RevokeUserSessions().run()
+
+        assert action_output.results.result_value is True
+        assert action_output.results.execution_state == ExecutionState.COMPLETED
+        assert action_output.results.output_message == (
+            SUCCESS_MESSAGE.format(USER1_EMAIL) + NOT_FOUND_MESSAGE.format(NON_JSON_BAD_REQUEST_EMAIL)
+        )
+        assert product.get_user(USER1_EMAIL).is_logged_in is False
+        assert action_output.results.json_output is not None
+        results_by_entity = {
+            item["Entity"]: item["EntityResult"]
+            for item in action_output.results.json_output.json_result
+        }
+        assert results_by_entity[USER1_EMAIL] == {"Status": "done"}
+        assert results_by_entity[NON_JSON_BAD_REQUEST_EMAIL]["Status"] == "failed"
+        assert "<html>400 Bad Request</html>" in results_by_entity[NON_JSON_BAD_REQUEST_EMAIL]["ErrorMessage"]
+
+    @pytest.mark.parametrize(
+        ("status_code", "expected_exception"),
+        [
+            (400, GSuiteValidationException),
+            (404, GSuiteNotFoundException),
+            (409, GSuiteEntityExistsException),
+            (500, GSuiteManagerError),
+        ],
+    )
+    def test_validate_response_handles_non_json_error_bodies(
+        self,
+        status_code: int,
+        expected_exception: type[Exception],
+    ) -> None:
+        response = MockResponse(status_code=status_code, content="<html>Gateway Error</html>")
+        with pytest.raises(expected_exception, match="Gateway Error"):
+            GSuiteManager.validate_response(response, error_msg="Request failed")

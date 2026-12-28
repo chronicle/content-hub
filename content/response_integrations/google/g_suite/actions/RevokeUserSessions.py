@@ -79,6 +79,7 @@ class RevokeUserSessions(Action):
         param_emails: set[str] = {
             validator.validate_email(USER_EMAIL_ADDRESSES_PARAM, email).lower()
             for email in validator.validate_csv(USER_EMAIL_ADDRESSES_PARAM, csv_string=self.params.user_email_addresses)
+            if email
         }
 
         entity_emails: set[str] = set()
