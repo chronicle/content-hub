@@ -214,25 +214,18 @@ class ChronicleClient(DevEnvClient):
                     raise_internal_integration_error(integration, operation="pull")
                 return item.name
 
-        if not is_staging:
-            for item in items:
-                if item.name and _matches_integration(item, target):
-                    if _is_chronicle_item_internal(item, internal_ids):
-                        raise_internal_integration_error(integration, operation="pull")
-                    logger.warning(
-                        "Production integration '%s' not found; falling back to staged '%s'.",
-                        integration,
-                        item.name,
-                    )
-                    return item.name
-        else:
-            for item in items:
-                if (
-                    item.name
-                    and _matches_integration(item, target)
-                    and _is_chronicle_item_internal(item, internal_ids)
-                ):
-                    raise_internal_integration_error(integration, operation="pull")
+        for item in items:
+            if not item.name or not _matches_integration(item, target):
+                continue
+            if _is_chronicle_item_internal(item, internal_ids):
+                raise_internal_integration_error(integration, operation="pull")
+            if not is_staging:
+                logger.warning(
+                    "Production integration '%s' not found; falling back to staged '%s'.",
+                    integration,
+                    item.name,
+                )
+                return item.name
 
         logger.error(
             "Integration '%s' not found in instance %s.",
@@ -606,9 +599,7 @@ def _is_chronicle_item_internal(item: Integration, internal_ids: frozenset[str])
         item.name.rsplit("/", 1)[-1] if item.name else None,
     )
     return any(
-        candidate.strip().casefold() in internal_ids
-        for candidate in candidates
-        if candidate and candidate.strip()
+        candidate.strip().casefold() in internal_ids for candidate in candidates if candidate and candidate.strip()
     )
 
 

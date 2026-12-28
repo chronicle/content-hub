@@ -117,6 +117,36 @@ def _remove_safe_to_ignore_packages_from_requirements(requirements_path: Path) -
         f.writelines(filtered_lines)
 
 
+def _filter_requirements_for_target_linux_env(requirements_path: Path, python_version: str) -> None:
+    """Evaluate PEP 508 markers against SOAR's Linux x86_64 CPython target environment.
+
+    Drops requirements targeting other operating systems (such as Windows-only packages)
+    and strips markers from satisfied Linux requirements so ``pip download`` on non-Linux
+    hosts does not re-evaluate them against the host OS.
+    """
+    if not requirements_path.is_file():
+        return
+
+    target_env: dict[str, str] = _get_target_linux_marker_environment(python_version)
+    lines: list[str] = requirements_path.read_text(encoding="utf-8").splitlines(keepends=True)
+    filtered: list[str] = []
+    skip_continuation_comments: bool = False
+
+    for line in lines:
+        if skip_continuation_comments:
+            if line.startswith((" ", "\t")) and line.lstrip().startswith("#"):
+                continue
+            skip_continuation_comments = False
+
+        evaluated: str | None = _evaluate_requirement_line_for_linux(line, target_env)
+        if evaluated is None:
+            skip_continuation_comments = True
+            continue
+        filtered.append(evaluated)
+
+    requirements_path.write_text("".join(filtered), encoding="utf-8")
+
+
 def _get_target_linux_marker_environment(python_version: str) -> dict[str, str]:
     parts: list[str] = python_version.split(".")
     short_version: str = ".".join(parts[:_MAJOR_MINOR_PARTS]) if len(parts) >= _MAJOR_MINOR_PARTS else python_version
@@ -158,7 +188,7 @@ def _evaluate_requirement_line_for_linux(line: str, target_env: dict[str, str]) 
 
 
 def _evaluate_path_requirement_marker(line: str, req_text: str, target_env: dict[str, str]) -> str | None:
-    spec_part, marker_part = req_text.split(";", 1)
+    spec_part, marker_part = req_text.rsplit(";", 1)
     try:
         marker: Marker = Marker(marker_part.strip())
     except InvalidMarker:
@@ -166,36 +196,6 @@ def _evaluate_path_requirement_marker(line: str, req_text: str, target_env: dict
     if not marker.evaluate(target_env):
         return None
     return f"{spec_part.strip()}\n"
-
-
-def _filter_requirements_for_target_linux_env(requirements_path: Path, python_version: str) -> None:
-    """Evaluate PEP 508 markers against SOAR's Linux x86_64 CPython target environment.
-
-    Drops requirements targeting other operating systems (such as Windows-only packages)
-    and strips markers from satisfied Linux requirements so ``pip download`` on non-Linux
-    hosts does not re-evaluate them against the host OS.
-    """
-    if not requirements_path.is_file():
-        return
-
-    target_env: dict[str, str] = _get_target_linux_marker_environment(python_version)
-    lines: list[str] = requirements_path.read_text(encoding="utf-8").splitlines(keepends=True)
-    filtered: list[str] = []
-    skip_continuation_comments: bool = False
-
-    for line in lines:
-        if skip_continuation_comments:
-            if line.startswith((" ", "\t")) and line.lstrip().startswith("#"):
-                continue
-            skip_continuation_comments = False
-
-        evaluated: str | None = _evaluate_requirement_line_for_linux(line, target_env)
-        if evaluated is None:
-            skip_continuation_comments = True
-            continue
-        filtered.append(evaluated)
-
-    requirements_path.write_text("".join(filtered), encoding="utf-8")
 
 
 def run_pip_command(command: list[str], cwd: Path) -> None:

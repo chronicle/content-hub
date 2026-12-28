@@ -592,3 +592,86 @@ def test_push_custom_integrations_blocks_internal_and_uploads_normal(
     fake_client.upload_integration.assert_called_once_with(normal_zip, "CustomTool")
     assert not internal_zip.exists()
     assert not normal_zip.exists()
+
+
+def test_chronicle_client_detects_internal_via_feature_tags_without_internal_flag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session: mock.MagicMock = mock.MagicMock()
+    session.get.return_value = _fake_response(
+        json_body={
+            "integrations": [
+                {
+                    "name": "projects/my-proj/locations/us/instances/iid-123/integrations/HiddenAgent",
+                    "identifier": "HiddenAgent",
+                    "displayName": "Hidden Agent",
+                    "internal": False,
+                    "featureTags": {
+                        "integrationVisibilityProperties": [
+                            {"kind": "Internal", "value": "alwaysInvisible"},
+                        ]
+                    },
+                }
+            ]
+        }
+    )
+    client: chronicle_api.ChronicleClient = _make_chronicle_client(monkeypatch, session)
+
+    assert "hiddenagent" in client.get_internal_integration_identifiers()
+
+    with pytest.raises(typer.Exit) as exc_info:
+        client.download_integration("HiddenAgent")
+
+    assert exc_info.value.exit_code == 1
+
+
+def test_push_blocks_when_details_response_marks_internal_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    stripped_zip: Path = _write_integration_zip(
+        tmp_path / "HiddenAgent.zip",
+        "HiddenAgent",
+        {"Identifier": "HiddenAgent", "IsCustom": True},
+    )
+    fake_client: mock.MagicMock = mock.MagicMock()
+    fake_client.get_internal_integration_identifiers.return_value = frozenset()
+    fake_client.get_integration_details.return_value = {
+        "identifier": "HiddenAgent",
+        "Internal": True,
+    }
+    monkeypatch.setattr(integration_push, "load_dev_env_config", dict)
+    monkeypatch.setattr(integration_push, "get_backend_api", lambda _cfg: fake_client)
+
+    with pytest.raises(typer.Exit) as exc_info:
+        integration_push._push_zip_to_soar(stripped_zip, is_staging=False)  # ruff:ignore[private-member-access]
+
+    assert exc_info.value.exit_code == 1
+    fake_client.upload_integration.assert_not_called()
+
+    err: str | None = integration_push._upload_custom_integration_zip(  # ruff:ignore[private-member-access]
+        fake_client,
+        stripped_zip,
+        frozenset(),
+    )
+    assert err is not None
+    assert "HiddenAgent" in err
+    fake_client.upload_integration.assert_not_called()
+
+
+def test_utf8_bom_files_detected_in_source_and_zip(tmp_path: Path) -> None:
+    bom_dir: Path = tmp_path / "bom_internal"
+    bom_dir.mkdir()
+    (bom_dir / "Integration-BomAgent.def").write_bytes(
+        json.dumps({"Identifier": "BomAgent", "Internal": True}).encode("utf-8-sig")
+    )
+    assert is_internal_integration_source(bom_dir) is True
+
+    bom_zip: Path = tmp_path / "BomAgent.zip"
+    with zipfile.ZipFile(bom_zip, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(
+            "Integration-BomAgent.def",
+            json.dumps({"Identifier": "BomAgent", "Internal": True}).encode("utf-8-sig"),
+        )
+    assert is_internal_integration_zip(bom_zip) is True
+    assert extract_integration_identifier_from_zip(bom_zip) == "BomAgent"

@@ -257,7 +257,9 @@ def test_download_wheels_always_targets_linux_manylinux_even_on_windows(
 
 def test_filter_requirements_for_target_linux_env_filters_and_strips_markers(tmp_path: Path) -> None:
     req_file: Path = tmp_path / "requirements.txt"
-    sdist_url: str = "antlr4-python3-runtime @ https://files.pythonhosted.org/packages/antlr4-python3-runtime-4.9.3.tar.gz"
+    sdist_url: str = (
+        "antlr4-python3-runtime @ https://files.pythonhosted.org/packages/antlr4-python3-runtime-4.9.3.tar.gz"
+    )
     uvloop_line: str = (
         "uvloop==0.22.1 ; platform_python_implementation != 'PyPy' "
         "and sys_platform != 'cygwin' and sys_platform != 'win32'"
@@ -285,6 +287,8 @@ def test_filter_requirements_for_target_linux_env_filters_and_strips_markers(tmp
         f"{sdist_url}\n"
         "../../../../packages/local-win.whl ; sys_platform == 'win32'\n"
         "../../../../packages/local-linux.whl ; sys_platform == 'linux'\n"
+        "../../../../packages/dir;v1/semi-linux.whl ; sys_platform == 'linux'\n"
+        "../../../../packages/dir;v1/semi-win.whl ; sys_platform == 'win32'\n"
         "requests==2.32.4\n"
     )
     req_file.write_text(req_content, encoding="utf-8")
@@ -299,6 +303,7 @@ def test_filter_requirements_for_target_linux_env_filters_and_strips_markers(tmp
     assert "cffi==2.0.0" in lines
     assert sdist_url in lines
     assert "../../../../packages/local-linux.whl" in lines
+    assert "../../../../packages/dir;v1/semi-linux.whl" in lines
     assert "requests==2.32.4" in lines
 
     text: str = "\n".join(lines)
@@ -307,5 +312,6 @@ def test_filter_requirements_for_target_linux_env_filters_and_strips_markers(tmp
     assert "python-magic-bin" not in text
     assert "brotlicffi" not in text
     assert "local-win.whl" not in text
+    assert "semi-win.whl" not in text
     assert "pyspnego" not in text
     assert "sys_platform" not in text

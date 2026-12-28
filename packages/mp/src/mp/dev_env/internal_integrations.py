@@ -91,7 +91,7 @@ def is_internal_integration_source(source_path: Path) -> bool:
     definition_yaml: Path = source_path / "definition.yaml"
     if definition_yaml.is_file():
         try:
-            raw_yaml: Any = yaml.safe_load(definition_yaml.read_text(encoding="utf-8"))
+            raw_yaml: Any = yaml.safe_load(definition_yaml.read_text(encoding="utf-8-sig"))
         except (OSError, yaml.YAMLError):
             logger.debug("Could not parse %s while checking internal flag.", definition_yaml)
         else:
@@ -106,7 +106,7 @@ def is_internal_integration_source(source_path: Path) -> bool:
                 and def_file.suffix.lower() in _INTEGRATION_DEF_SUFFIXES
             ):
                 try:
-                    raw_json: Any = json.loads(def_file.read_text(encoding="utf-8"))
+                    raw_json: Any = json.loads(def_file.read_text(encoding="utf-8-sig"))
                 except (OSError, json.JSONDecodeError):
                     logger.debug("Could not parse %s while checking internal flag.", def_file)
                     continue
@@ -239,11 +239,7 @@ def raise_internal_integration_error(
         typer.Exit: Always exits with code 1.
 
     """
-    logger.error(
-        "Integration '%s' is an internally managed integration and cannot be %sed.",
-        integration,
-        operation,
-    )
+    logger.error("%s", format_internal_integration_error(integration, operation=operation))
     raise typer.Exit(1)
 
 
@@ -274,16 +270,16 @@ def _iter_zip_integration_defs(zf: zipfile.ZipFile) -> Iterable[tuple[str, Mappi
         if info.is_dir():
             continue
         file_path: Path = Path(info.filename)
-        if (
-            file_path.name.startswith(_INTEGRATION_DEF_PREFIX)
-            and file_path.suffix.lower() in _INTEGRATION_DEF_SUFFIXES
+        if not (
+            file_path.name.startswith(_INTEGRATION_DEF_PREFIX) and file_path.suffix.lower() in _INTEGRATION_DEF_SUFFIXES
         ):
-            try:
-                raw_json: Any = json.loads(zf.read(info.filename).decode("utf-8"))
-            except (KeyError, UnicodeDecodeError, json.JSONDecodeError):
-                continue
-            if isinstance(raw_json, Mapping):
-                yield info.filename, raw_json
+            continue
+        try:
+            raw_json: Any = json.loads(zf.read(info.filename).decode("utf-8-sig"))
+        except (KeyError, UnicodeDecodeError, json.JSONDecodeError):
+            continue
+        if isinstance(raw_json, Mapping):
+            yield info.filename, raw_json
 
 
 def _record_keys(record: Mapping[str, Any], *, include_display_name: bool) -> set[str]:
