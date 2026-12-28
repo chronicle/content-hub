@@ -11,6 +11,7 @@ from ..core.utils import (
     parse_optional_iso_date,
     require_non_empty,
     resolve_action_tenant,
+    safe_log,
 )
 from .core.product import FakeResponse
 
@@ -88,3 +89,16 @@ class TestFlareApiErrorSurfacing:
             "(AiAssistanceError.UNSUPPORTED_ACTIVITY_TYPE)"
         )
         assert "UNSUPPORTED_ACTIVITY_TYPE" in format_user_facing_error(exc)
+
+
+def test_safe_log_maps_warning_to_tipcommon_warn() -> None:
+    class TipCommonLikeLogger:
+        def __init__(self) -> None:
+            self.messages: list[str] = []
+
+        def warn(self, msg: str) -> None:
+            self.messages.append(msg)
+
+    logger_obj = TipCommonLikeLogger()
+    safe_log(logger_obj, "warning", "case %s skipped", "42")
+    assert logger_obj.messages == ["case 42 skipped"]

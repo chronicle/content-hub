@@ -329,11 +329,13 @@ def safe_log(logger_obj, level: str, msg: str, *args) -> None:
         except Exception:
             text = " ".join([msg] + [str(arg) for arg in args])
 
-    log_fn = getattr(logger_obj, level, None) if logger_obj else None
+    normalized_level = "warn" if level == "warning" else level
+    log_fn = getattr(logger_obj, normalized_level, None) if logger_obj else None
     if callable(log_fn):
         log_fn(text)
     else:
-        getattr(logger, level)(text)
+        fallback_level = "warning" if normalized_level == "warn" else normalized_level
+        getattr(logger, fallback_level)(text)
 
 
 def flare_url_for_uid(uid: Any) -> str:

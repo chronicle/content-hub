@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import fcntl
 import hashlib
 import logging
 import os
@@ -24,11 +25,6 @@ import requests
 from flareio import FlareApiClient
 from requests.adapters import HTTPAdapter
 from urllib3.util import Retry
-
-try:
-    import fcntl
-except ImportError:  # pragma: no cover - non-Unix hosts
-    fcntl = None  # type: ignore[assignment]
 
 from .constants import (
     BAD_REQUEST,
@@ -119,7 +115,6 @@ class _RequestPace:
     def __init__(self, requests_per_second: float, pace_name: str, api_key: str) -> None:
         self._interval = 1.0 / max(float(requests_per_second), 0.01)
         self._lock = threading.Lock()
-        self._next = 0.0
         digest = hashlib.sha256(f"{api_key}:{pace_name}".encode("utf-8")).hexdigest()[:16]
         self._path = os.path.join(
             tempfile.gettempdir(),
@@ -128,18 +123,7 @@ class _RequestPace:
 
     def wait(self) -> None:
         with self._lock:
-            if fcntl is None:
-                self._wait_in_process()
-                return
             self._wait_cross_process()
-
-    def _wait_in_process(self) -> None:
-        now = time.monotonic()
-        delay = self._next - now
-        if delay > 0:
-            time.sleep(delay)
-            now = time.monotonic()
-        self._next = now + self._interval
 
     def _wait_cross_process(self) -> None:
         with open(self._path, "a+", encoding="utf-8") as fh:
@@ -247,9 +231,9 @@ class _TimeoutHTTPAdapter(HTTPAdapter):
         return super().send(request, **kwargs)
 
 
-def _build_session(api_key: str, ssl_verify: bool = True) -> requests.Session:
+def _build_session(api_key: str, verify_ssl: bool = True) -> requests.Session:
     session = requests.Session()
-    session.verify = ssl_verify
+    session.verify = verify_ssl
     # Apply to every Flare call on this session (including token generation).
     session.headers["User-Agent"] = USER_AGENT
     basic_pace, search_pace = _limiters_for(api_key)
@@ -287,7 +271,8 @@ class FlareManager:
         tenant_id: int,
         api_url: str = DEFAULT_FLARE_API_URL,
         logger_instance=None,
-        ssl_verify: bool = True,
+        verify_ssl: bool = True,
+        ssl_verify: bool | None = None,
     ) -> None:
         if not api_key:
             raise FlareException("Flare API Key is required.")
@@ -295,7 +280,11 @@ class FlareManager:
         self.tenant_id = int(tenant_id or 0)
         self.api_url = (api_url or DEFAULT_FLARE_API_URL).rstrip("/")
         self.logger = logger_instance or logger
-        self._session = _build_session(self.api_key, ssl_verify=ssl_verify)
+        # Accept the older ssl_verify name so mixed package uploads still start.
+        if ssl_verify is not None:
+            verify_ssl = ssl_verify
+        self.verify_ssl = bool(verify_ssl)
+        self._session = _build_session(self.api_key, verify_ssl=self.verify_ssl)
         # tenant_id scopes Firework API calls to the selected Flare tenant.
         self.client = FlareApiClient(
             api_key=self.api_key,

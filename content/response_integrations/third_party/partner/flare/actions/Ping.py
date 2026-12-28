@@ -20,6 +20,13 @@ def main():
     )
     flare_tenant_id = extract_configuration_param(siemplify, provider_name=INTEGRATION_NAME, param_name="Flare Tenant ID"
     )
+    verify_ssl = extract_configuration_param(
+        siemplify,
+        provider_name=INTEGRATION_NAME,
+        param_name="Verify SSL",
+        default_value=True,
+        input_type=bool,
+    )
 
     if not flare_api_key:
         siemplify.end(
@@ -40,6 +47,7 @@ def main():
                 tenant_id=tenant_id,
                 api_url=DEFAULT_FLARE_API_URL,
                 logger_instance=siemplify.LOGGER,
+                verify_ssl=verify_ssl,
             )
             flare.test_connection()
         tenants_label = ", ".join(str(t) for t in tenant_ids)

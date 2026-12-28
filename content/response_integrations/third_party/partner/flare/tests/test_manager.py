@@ -23,6 +23,15 @@ def test_session_sets_user_agent() -> None:
     assert manager._session.headers.get("User-Agent") == USER_AGENT
 
 
+def test_session_honors_verify_ssl_flag() -> None:
+    enabled = FlareManager(api_key="key", tenant_id=42, verify_ssl=True)
+    disabled = FlareManager(api_key="key", tenant_id=42, verify_ssl=False)
+    legacy = FlareManager(api_key="key", tenant_id=42, ssl_verify=False)
+    assert enabled._session.verify is True
+    assert disabled._session.verify is False
+    assert legacy._session.verify is False
+
+
 def test_request_pace_is_cross_process(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(flare_manager_mod.tempfile, "gettempdir", lambda: str(tmp_path))
     pace = flare_manager_mod._RequestPace(10, "basic", "test-key")

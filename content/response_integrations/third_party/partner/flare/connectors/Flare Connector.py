@@ -192,6 +192,12 @@ def main(is_test_run: bool):
     auto_remediate = extract_connector_param(
         siemplify, param_name="Auto Remediate", default_value="true"
     )
+    verify_ssl = extract_connector_param(
+        siemplify,
+        param_name="Verify SSL",
+        default_value=True,
+        input_type=bool,
+    )
 
     try:
         if not flare_api_key:
@@ -220,6 +226,7 @@ def main(is_test_run: bool):
                 tenant_id=tenant_id,
                 api_url=DEFAULT_FLARE_API_URL,
                 logger_instance=siemplify.LOGGER,
+                verify_ssl=verify_ssl,
             ).test_connection()
 
         total_fetched = 0
@@ -230,6 +237,7 @@ def main(is_test_run: bool):
                 tenant_id=tenant_id,
                 api_url=DEFAULT_FLARE_API_URL,
                 logger_instance=siemplify.LOGGER,
+                verify_ssl=verify_ssl,
             )
 
             checkpoint = (
