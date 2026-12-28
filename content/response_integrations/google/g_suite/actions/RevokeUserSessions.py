@@ -24,25 +24,25 @@ from TIPCommon.validation import ParameterValidator
 
 from ..core.action_init import create_api_client
 from ..core.consts import REVOKE_USER_SESSIONS_SCRIPT_NAME
-from ..core.exceptions import (
-    GSuiteNotFoundException,
-    GSuiteValidationException,
-)
-from ..core.GSuiteManager import GSuiteManager
+from ..core.exceptions import GSuiteNotFoundException, GSuiteValidationException
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from TIPCommon.types import SingleJson
+
+    from ..core.GSuiteManager import GSuiteManager
 
 
 SUPPORTED_ENTITIES = [EntityTypes.USER.casefold()]
 
-USER_EMAIL_ADDRESSES_PARAM = "User Email Addresses"
-ENTITIES_PARAM = "Entities"
-STATUS_KEY = "Status"
-ERROR_MESSAGE_KEY = "ErrorMessage"
-STATUS_DONE = "done"
-STATUS_NOT_FOUND = "not found"
-STATUS_FAILED = "failed"
+USER_EMAIL_ADDRESSES_PARAM: str = "User Email Addresses"
+ENTITIES_PARAM: str = "Entities"
+STATUS_KEY: str = "Status"
+ERROR_MESSAGE_KEY: str = "ErrorMessage"
+STATUS_DONE: str = "done"
+STATUS_NOT_FOUND: str = "not found"
+STATUS_FAILED: str = "failed"
 
 SUCCESS_MESSAGE = (
     "Successfully signed out the following users using Google Workspace: {}\n"
@@ -53,10 +53,7 @@ NOT_FOUND_MESSAGE = (
 NO_USERS_FOUND_MESSAGE = (
     "None of the provided users were found in Google Workspace."
 )
-SKIPPED_ENTITIES_MESSAGE = (
-    "The following entities were skipped because they are not valid email"
-    " addresses: {}"
-)
+SKIPPED_ENTITIES_MESSAGE: str = "The following entities were skipped because they are not valid email addresses: {}"
 
 
 class RevokeUserSessions(Action):
@@ -81,10 +78,7 @@ class RevokeUserSessions(Action):
         validator = ParameterValidator(self.soar_action)
         param_emails: set[str] = {
             validator.validate_email(USER_EMAIL_ADDRESSES_PARAM, email).lower()
-            for email in validator.validate_csv(
-                USER_EMAIL_ADDRESSES_PARAM,
-                csv_string=self.params.user_email_addresses,
-            )
+            for email in validator.validate_csv(USER_EMAIL_ADDRESSES_PARAM, csv_string=self.params.user_email_addresses)
         }
 
         entity_emails: set[str] = set()
@@ -93,11 +87,7 @@ class RevokeUserSessions(Action):
         for entity in self.soar_action.target_entities:
             if entity.entity_type.casefold() not in SUPPORTED_ENTITIES:
                 continue
-            valid_email = validator.validate_email(
-                ENTITIES_PARAM,
-                entity.identifier,
-                default_value=None,
-            )
+            valid_email = validator.validate_email(ENTITIES_PARAM, entity.identifier, default_value=None)
             if valid_email:
                 entity_emails.add(valid_email.lower())
             elif entity.identifier.casefold() not in seen_invalid:
@@ -109,9 +99,7 @@ class RevokeUserSessions(Action):
         if not self.params.user_emails and self.invalid_entities:
             validator.validate_email(ENTITIES_PARAM, self.invalid_entities[0])
         if self.invalid_entities:
-            self.logger.info(
-                SKIPPED_ENTITIES_MESSAGE.format(", ".join(self.invalid_entities))
-            )
+            self.logger.warn(SKIPPED_ENTITIES_MESSAGE.format(", ".join(self.invalid_entities)))
 
     def _init_api_clients(self) -> GSuiteManager:
         return create_api_client(self.soar_action)
@@ -133,9 +121,6 @@ class RevokeUserSessions(Action):
                     ERROR_MESSAGE_KEY: str(e),
                 }
             except GSuiteValidationException as e:
-                self.logger.error(
-                    f"Validation error while signing out user {primary_email}: {e}."
-                )
                 self.logger.exception(e)
                 validation_error_users.append(primary_email)
                 json_results[primary_email] = {
@@ -155,11 +140,15 @@ class RevokeUserSessions(Action):
 
     def _build_output_message(
         self,
-        successful_users: list[str],
-        failed_users: list[str],
-        validation_error_users: list[str],
+        successful_users: Sequence[str],
+        failed_users: Sequence[str],
+        validation_error_users: Sequence[str],
     ) -> str:
-        """Build the summary output message for signed-out, failed, and skipped users."""
+        """Build the summary output message for signed-out, failed, and skipped users.
+
+        Returns:
+            The formatted action output message.
+        """
         skipped_message = (
             SKIPPED_ENTITIES_MESSAGE.format(", ".join(self.invalid_entities))
             if self.invalid_entities

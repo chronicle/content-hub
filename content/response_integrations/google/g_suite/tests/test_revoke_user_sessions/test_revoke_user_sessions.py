@@ -15,15 +15,14 @@
 from __future__ import annotations
 
 import pathlib
+from typing import TYPE_CHECKING
 
 from integration_testing.common import get_def_file_content
-from integration_testing.platform.script_output import MockActionOutput
 from integration_testing.set_meta import set_metadata
 from soar_sdk.SiemplifyDataModel import DomainEntityInfo, EntityTypes
 from TIPCommon.base.action import ExecutionState
 from TIPCommon.base.data_models import ActionOutput
 from TIPCommon.smp_time import unix_now
-from TIPCommon.types import SingleJson
 
 from g_suite.actions.RevokeUserSessions import (
     NO_USERS_FOUND_MESSAGE,
@@ -34,8 +33,13 @@ from g_suite.actions.RevokeUserSessions import (
 )
 from g_suite.core import consts
 from g_suite.tests.common import CONFIG
-from g_suite.tests.core.product import Product
-from g_suite.tests.core.session import ApiSession
+
+if TYPE_CHECKING:
+    from integration_testing.platform.script_output import MockActionOutput
+    from TIPCommon.types import SingleJson
+
+    from g_suite.tests.core.product import Product
+    from g_suite.tests.core.session import ApiSession
 
 ERROR_MESSAGE = (
     f"Error executing action \"{consts.REVOKE_USER_SESSIONS_SCRIPT_NAME}\"\nReason: "
@@ -63,6 +67,7 @@ ADMIN_EMAIL = "admin@domain.com"
 USER1_EMAIL = "user1@domain.com"
 USER1_UPPER_EMAIL = "USER1@DOMAIN.COM"
 BAD_REQUEST_EMAIL = "badreq@domain.com"
+SERVER_ERROR_EMAIL = "servererr@domain.com"
 BARE_USERNAME = "ADMIN"
 BARE_USERNAME_LOWER = "admin"
 NON_USER_IP = "1.2.3.4"
@@ -78,19 +83,16 @@ ACTION_CONFIG_WITH_MALFORMED_PARAM = ACTION_CONFIG.copy()
 ACTION_CONFIG_WITH_MALFORMED_PARAM["User Email Addresses"] = MALFORMED_EMAIL_PARAM
 
 ACTION_CONFIG_WITH_VALID_AND_BAD_REQUEST = ACTION_CONFIG.copy()
-ACTION_CONFIG_WITH_VALID_AND_BAD_REQUEST["User Email Addresses"] = (
-    f"{BAD_REQUEST_EMAIL},{USER1_EMAIL}"
-)
+ACTION_CONFIG_WITH_VALID_AND_BAD_REQUEST["User Email Addresses"] = f"{BAD_REQUEST_EMAIL},{USER1_EMAIL}"
 
 ACTION_CONFIG_WITH_BAD_REQUEST_ONLY = ACTION_CONFIG.copy()
 ACTION_CONFIG_WITH_BAD_REQUEST_ONLY["User Email Addresses"] = BAD_REQUEST_EMAIL
 
+ACTION_CONFIG_WITH_SERVER_ERROR_ONLY = ACTION_CONFIG.copy()
+ACTION_CONFIG_WITH_SERVER_ERROR_ONLY["User Email Addresses"] = SERVER_ERROR_EMAIL
 
-def _make_entity(
-    identifier: str,
-    entity_type: str = EntityTypes.USER,
-) -> DomainEntityInfo:
-    """Create a test entity with the specified identifier and type."""
+
+def _make_entity(identifier: str, entity_type: str = EntityTypes.USER) -> DomainEntityInfo:
     return DomainEntityInfo(
         identifier=identifier,
         additional_properties={"Environment": "Default Environment"},
@@ -300,15 +302,9 @@ class TestValid:
         product.add_user(USER1_EMAIL)
         RevokeUserSessions().run()
 
-        sign_out_calls = [
-            record
-            for record in script_session.request_history
-            if "signOut" in str(record.request.url)
-        ]
+        sign_out_calls = [record for record in script_session.request_history if "signOut" in str(record.request.url)]
         assert len(sign_out_calls) == 1
-        assert action_output.results.output_message == SUCCESS_MESSAGE.format(
-            USER1_EMAIL
-        )
+        assert action_output.results.output_message == SUCCESS_MESSAGE.format(USER1_EMAIL)
         assert action_output.results.result_value is True
         assert action_output.results.execution_state == ExecutionState.COMPLETED
         assert action_output.results.json_output is not None
@@ -317,11 +313,7 @@ class TestValid:
         ]
         assert product.get_user(USER1_EMAIL).is_logged_in is False
 
-    @set_metadata(
-        integration_config=CONFIG,
-        parameters=ACTION_CONFIG,
-        entities=[_make_entity(BARE_USERNAME)],
-    )
+    @set_metadata(integration_config=CONFIG, parameters=ACTION_CONFIG, entities=[_make_entity(BARE_USERNAME)])
     def test_invalid_entity_without_email_param_fails(
         self,
         action_output: MockActionOutput,
@@ -392,10 +384,7 @@ class TestValid:
         )
         assert product.get_user(USER1_EMAIL).is_logged_in is False
 
-    @set_metadata(
-        integration_config=CONFIG,
-        parameters=ACTION_CONFIG_WITH_VALID_AND_BAD_REQUEST,
-    )
+    @set_metadata(integration_config=CONFIG, parameters=ACTION_CONFIG_WITH_VALID_AND_BAD_REQUEST)
     def test_validation_exception_400_does_not_abort_remaining_users(
         self,
         product: Product,
@@ -421,10 +410,7 @@ class TestValid:
         assert results_by_entity[BAD_REQUEST_EMAIL]["Status"] == "failed"
         assert "Invalid Input" in results_by_entity[BAD_REQUEST_EMAIL]["ErrorMessage"]
 
-    @set_metadata(
-        integration_config=CONFIG,
-        parameters=ACTION_CONFIG_WITH_BAD_REQUEST_ONLY,
-    )
+    @set_metadata(integration_config=CONFIG, parameters=ACTION_CONFIG_WITH_BAD_REQUEST_ONLY)
     def test_validation_exception_400_only_user(
         self,
         product: Product,
@@ -435,12 +421,20 @@ class TestValid:
 
         assert action_output.results.result_value is False
         assert action_output.results.execution_state == ExecutionState.COMPLETED
-        assert action_output.results.output_message == NOT_FOUND_MESSAGE.format(
-            BAD_REQUEST_EMAIL
-        )
+        assert action_output.results.output_message == NOT_FOUND_MESSAGE.format(BAD_REQUEST_EMAIL)
         assert action_output.results.json_output is not None
         assert len(action_output.results.json_output.json_result) == 1
-        assert (
-            action_output.results.json_output.json_result[0]["EntityResult"]["Status"]
-            == "failed"
-        )
+        assert action_output.results.json_output.json_result[0]["EntityResult"]["Status"] == "failed"
+
+    @set_metadata(integration_config=CONFIG, parameters=ACTION_CONFIG_WITH_SERVER_ERROR_ONLY)
+    def test_server_error_500_fails_action(
+        self,
+        product: Product,
+        action_output: MockActionOutput,
+    ) -> None:
+        product.add_server_error_user(SERVER_ERROR_EMAIL)
+        RevokeUserSessions().run()
+
+        assert action_output.results.result_value is False
+        assert action_output.results.execution_state == ExecutionState.FAILED
+        assert f"Unable to sign out user {SERVER_ERROR_EMAIL}" in action_output.results.output_message
