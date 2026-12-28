@@ -29,6 +29,15 @@ JSON logs also populate the following UDM fields, which were previously only pop
 | `x-c-latitude`, `x-c-longitude` | `principal.location.regionCoordinates` |
 | `x-s-latitude`, `x-s-longitude` | `target.location.regionCoordinates` |
 
+JSON logs also map the following fields:
+
+| Raw field | UDM field |
+| :--- | :--- |
+| `x-cs-session-id` (quoted before parsing so the 64-bit value stays exact; `0` is ignored) | `network.sessionId` |
+| `time-taken` (milliseconds) | `network.sessionDuration` |
+| `cs-username` (when it is an email address) | `principal.user.emailAddresses` |
+| `x-action` (when it is `Block`) | `securityResult.action` (`BLOCK`; otherwise the action still comes from `x-policy-action`) |
+
 ## Known limitations
 
 - Integers larger than 2^53 in JSON logs (`x-request-id`, `x-transaction-id`, `x-cs-page-id`) lose
