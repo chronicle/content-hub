@@ -275,7 +275,8 @@ def main():
         if not_found_entities:
             output_messages.append(
                 "The following entities were not found in the {}: \n{}".format(
-                    INTEGRATION_DISPLAY_NAME, "\n".join(not_found_entities)
+                    INTEGRATION_DISPLAY_NAME,
+                    "\n".join(not_found_entities),
                 )
             )
 

@@ -644,7 +644,9 @@ class AzureADManager:
         if query.limit is not None and query.limit <= 0:
             return []
 
-        url = self._get_full_url("user_transitive_member_of_groups", user=username)
+        url: str = self._get_full_url(
+            "user_transitive_member_of_groups", user=username
+        )
         params: dict[str, str | int] = {"$count": "true"}
 
         if query.only_security_enabled_groups:
@@ -669,14 +671,11 @@ class AzureADManager:
             url=url,
             params=params,
             headers=CONSISTENCY_LEVEL_HEADER.copy(),
-            limit=query.limit,
+            query=query,
             err_msg=(
                 f"Unable to get group memberships for user {username} "
                 "from Azure Active Directory."
             ),
-            filter_value=query.filter_value,
-            filter_logic=query.filter_logic,
-            filter_key=query.filter_key,
             max_pages=MAX_PAGINATION_PAGES,
             execution_deadline_unix_time_ms=execution_deadline_unix_time_ms,
         )
@@ -783,7 +782,7 @@ class AzureADManager:
         try:
             self.validate_response(response, err_msg, handle_404=True)
         except AzureADNotFoundError as error:
-            payload = response.json()
+            payload: object = response.json()
             error_detail = (
                 payload.get("error", "No error message.")
                 if isinstance(payload, dict)
@@ -791,17 +790,42 @@ class AzureADManager:
             )
             raise AzureADNotFoundError(f"{err_msg} {error_detail}") from error
 
+    def _fetch_user_groups_page(
+        self,
+        url: str,
+        params: dict[str, str | int] | None,
+        headers: dict[str, str],
+        err_msg: str,
+    ) -> SingleJson:
+        """Fetch and validate one transitiveMemberOf page.
+
+        Args:
+            url: The first page url or an ``@odata.nextLink``.
+            params: Query params for the first page; None for nextLink pages.
+            headers: Additional headers for the request.
+            err_msg: Message prefix used when the response is an error.
+
+        Returns:
+            The decoded JSON body of the page.
+        """
+        request_kwargs: dict[str, object] = {**self._timeout_kwargs()}
+        if params is not None:
+            request_kwargs["params"] = params
+        if headers:
+            request_kwargs["headers"] = headers
+
+        response = self.session.request("GET", url, **request_kwargs)
+        self._validate_user_groups_membership_response(response, err_msg)
+        return response.json()
+
     def _paginate_user_groups_membership(
         self,
         url: str,
-        params: dict[str, str | int] | None = None,
-        headers: dict[str, str] | None = None,
-        limit: int | None = None,
-        err_msg: str | None = None,
-        filter_value: str | None = None,
-        filter_logic: str | None = None,
-        filter_key: str | None = None,
-        max_pages: int | None = None,
+        params: dict[str, str | int],
+        headers: dict[str, str],
+        query: GroupMembershipQuery,
+        err_msg: str,
+        max_pages: int,
         execution_deadline_unix_time_ms: int | None = None,
     ) -> list[datamodels.Group]:
         """Paginate a user's transitive group memberships with bounded paging.
@@ -810,22 +834,17 @@ class AzureADManager:
         using ``_paginate_results``.
 
         Args:
-            url: The url to send the request to.
+            url: The url to send the first request to.
             params: The query params of the first request.
-            headers: Additional headers for the request (also sent on nextLink
-                pages).
-            limit: The maximum number of results to return.
+            headers: Additional headers, also sent on nextLink pages.
+            query: Client-side filter options and the result limit.
             err_msg: The message to display on error.
-            filter_value: What value should be used in the filter.
-            filter_logic: What filter logic should be applied.
-            filter_key: What filter key should be applied.
-            max_pages: Maximum number of pages to fetch. None (default) means
-                no page limit.
+            max_pages: Maximum number of pages to fetch.
             execution_deadline_unix_time_ms: Optional Unix ms deadline to stop
                 pagination.
 
         Returns:
-            List of results, up to ``limit``.
+            Matching groups, up to ``query.limit``.
 
         Raises:
             AzureADPaginationError: If the page limit is reached or Graph
@@ -833,43 +852,38 @@ class AzureADManager:
             AzureADTimeoutError: If the execution deadline is reached before
                 all pages are fetched.
         """
-        err_msg = err_msg or "Unable to get results"
-        params = params or {}
-        page_limit = max(max_pages, 1) if max_pages is not None else None
-
-        request_kwargs = {
-            "params": params,
-            **self._timeout_kwargs(),
-        }
-        if headers:
-            request_kwargs["headers"] = headers
-
-        response = self.session.request("GET", url, **request_kwargs)
-        self._validate_user_groups_membership_response(response, err_msg)
-        response_json: SingleJson = response.json()
-        results = self.parser.build_user_groups_membership_list(
-            raw_data=response_json,
-            filter_value=filter_value,
-            filter_logic=filter_logic,
-            filter_key=filter_key,
-        )
-        seen_next_links: set[str] = {url}
+        page_limit = max(max_pages, 1)
+        results: list[datamodels.Group] = []
+        seen_urls: set[str] = {url}
+        current_url = url
+        current_params: dict[str, str | int] | None = params
 
         for page_num in itertools.count(1):
-            if limit and len(results) >= limit:
+            response_json = self._fetch_user_groups_page(
+                current_url, current_params, headers, err_msg
+            )
+            results.extend(
+                self.parser.build_user_groups_membership_list(
+                    raw_data=response_json,
+                    filter_value=query.filter_value,
+                    filter_logic=query.filter_logic,
+                    filter_key=query.filter_key,
+                )
+            )
+            if query.limit and len(results) >= query.limit:
                 break
 
             next_link = self.parser.get_page_next_link(response_json)
             if not next_link:
                 break
 
-            if next_link in seen_next_links:
+            if next_link in seen_urls:
                 raise AzureADPaginationError(
                     f"Detected repeated @odata.nextLink during pagination; "
                     f"stopping after {page_num} page(s)."
                 )
 
-            if page_limit is not None and page_num >= page_limit:
+            if page_num >= page_limit:
                 raise AzureADPaginationError(
                     f"Reached maximum pagination page limit ({page_limit}); "
                     f"stopping with {len(results)} result(s)."
@@ -884,24 +898,10 @@ class AzureADManager:
                     f"{page_num} page(s); stopping with {len(results)} result(s)."
                 )
 
-            seen_next_links.add(next_link)
+            seen_urls.add(next_link)
+            current_url, current_params = next_link, None
 
-            next_kwargs = self._timeout_kwargs()
-            if headers:
-                next_kwargs["headers"] = headers
-
-            response = self.session.request("GET", next_link, **next_kwargs)
-            self._validate_user_groups_membership_response(response, err_msg)
-            response_json = response.json()
-            results.extend(
-                self.parser.build_user_groups_membership_list(
-                    raw_data=response_json,
-                    filter_value=filter_value,
-                    filter_logic=filter_logic,
-                    filter_key=filter_key,
-                )
-            )
-        return results[:limit] if limit else results
+        return results[: query.limit] if query.limit else results
 
     def _paginate_results(
         self,

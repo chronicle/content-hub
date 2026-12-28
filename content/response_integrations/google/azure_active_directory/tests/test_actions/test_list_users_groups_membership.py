@@ -761,7 +761,7 @@ class TestListUsersGroupsMembership:
         mock_siemplify: MagicMock,
         action_params: dict[str, Any],
     ) -> None:
-        """Test that a Graph 500 error completes with a failure message instead of 'not found' or 'No groups were found'."""
+        """Test that a Graph 500 error reports a failure message instead of 'not found' or 'No groups were found'."""
         mock_siemplify.target_entities = [
             MockSiemplifyEntity(identifier=USER_EMAIL, entity_type=EntityTypes.USER)
         ]
