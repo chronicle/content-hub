@@ -667,7 +667,6 @@ class AzureADManager:
 
         return self._paginate_user_groups_membership(
             url=url,
-            parser_method="build_user_groups_membership_list",
             params=params,
             headers=CONSISTENCY_LEVEL_HEADER.copy(),
             limit=query.limit,
@@ -794,18 +793,17 @@ class AzureADManager:
 
     def _paginate_user_groups_membership(
         self,
-        url,
-        parser_method,
-        params=None,
+        url: str,
+        params: dict[str, str | int] | None = None,
         headers: dict[str, str] | None = None,
-        limit=None,
-        err_msg=None,
-        filter_value=None,
-        filter_logic=None,
-        filter_key=None,
+        limit: int | None = None,
+        err_msg: str | None = None,
+        filter_value: str | None = None,
+        filter_logic: str | None = None,
+        filter_key: str | None = None,
         max_pages: int | None = None,
         execution_deadline_unix_time_ms: int | None = None,
-    ):
+    ) -> list[datamodels.Group]:
         """Paginate a user's transitive group memberships with bounded paging.
 
         Used only by ``get_user_groups_membership``; other listing methods keep
@@ -813,7 +811,6 @@ class AzureADManager:
 
         Args:
             url: The url to send the request to.
-            parser_method: The name of the parser method that builds the result.
             params: The query params of the first request.
             headers: Additional headers for the request (also sent on nextLink
                 pages).
@@ -850,7 +847,7 @@ class AzureADManager:
         response = self.session.request("GET", url, **request_kwargs)
         self._validate_user_groups_membership_response(response, err_msg)
         response_json: SingleJson = response.json()
-        results = getattr(self.parser, parser_method)(
+        results = self.parser.build_user_groups_membership_list(
             raw_data=response_json,
             filter_value=filter_value,
             filter_logic=filter_logic,
@@ -895,9 +892,9 @@ class AzureADManager:
 
             response = self.session.request("GET", next_link, **next_kwargs)
             self._validate_user_groups_membership_response(response, err_msg)
-            response_json: SingleJson = response.json()
+            response_json = response.json()
             results.extend(
-                getattr(self.parser, parser_method)(
+                self.parser.build_user_groups_membership_list(
                     raw_data=response_json,
                     filter_value=filter_value,
                     filter_logic=filter_logic,
