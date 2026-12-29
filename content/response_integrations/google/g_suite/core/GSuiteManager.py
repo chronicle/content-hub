@@ -73,11 +73,11 @@ def _extract_error_detail(response: requests.Response) -> str:
         The JSON error message if present, otherwise the raw response text.
     """
     try:
-        payload = response.json()
+        payload: object = response.json()
     except json.JSONDecodeError:
         return response.text
     if isinstance(payload, dict):
-        error = payload.get("error")
+        error: object = payload.get("error")
         if isinstance(error, dict) and error.get("message"):
             return str(error["message"])
     return response.text

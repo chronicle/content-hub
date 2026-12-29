@@ -332,10 +332,7 @@ class TestValid:
         assert product.get_user(USER1_EMAIL).is_logged_in is False
 
     @set_metadata(integration_config=CONFIG, parameters=ACTION_CONFIG, entities=[_make_entity(BARE_USERNAME)])
-    def test_invalid_entity_without_email_param_fails(
-        self,
-        action_output: MockActionOutput,
-    ) -> None:
+    def test_invalid_entity_without_email_param_fails(self, action_output: MockActionOutput) -> None:
         RevokeUserSessions().run()
 
         assert action_output.results.result_value is False
@@ -347,10 +344,7 @@ class TestValid:
         parameters=ACTION_CONFIG_WITH_MALFORMED_PARAM,
         entities=[_make_entity(USER1_EMAIL)],
     )
-    def test_invalid_email_param_fails(
-        self,
-        action_output: MockActionOutput,
-    ) -> None:
+    def test_invalid_email_param_fails(self, action_output: MockActionOutput) -> None:
         RevokeUserSessions().run()
 
         assert action_output.results.result_value is False
@@ -362,10 +356,7 @@ class TestValid:
         parameters=ACTION_CONFIG_WITH_INVALID,
         entities=[_make_entity(BARE_USERNAME)],
     )
-    def test_invalid_entity_with_not_found_email_param(
-        self,
-        action_output: MockActionOutput,
-    ) -> None:
+    def test_invalid_entity_with_not_found_email_param(self, action_output: MockActionOutput) -> None:
         RevokeUserSessions().run()
 
         assert action_output.results.result_value is False
@@ -429,11 +420,7 @@ class TestValid:
         assert "Invalid Input" in results_by_entity[BAD_REQUEST_EMAIL]["ErrorMessage"]
 
     @set_metadata(integration_config=CONFIG, parameters=ACTION_CONFIG_WITH_BAD_REQUEST_ONLY)
-    def test_validation_exception_400_only_user(
-        self,
-        product: Product,
-        action_output: MockActionOutput,
-    ) -> None:
+    def test_validation_exception_400_only_user(self, product: Product, action_output: MockActionOutput) -> None:
         product.add_bad_request_user(BAD_REQUEST_EMAIL)
         RevokeUserSessions().run()
 
@@ -445,11 +432,7 @@ class TestValid:
         assert action_output.results.json_output.json_result[0]["EntityResult"]["Status"] == "failed"
 
     @set_metadata(integration_config=CONFIG, parameters=ACTION_CONFIG_WITH_SERVER_ERROR_ONLY)
-    def test_server_error_500_fails_action(
-        self,
-        product: Product,
-        action_output: MockActionOutput,
-    ) -> None:
+    def test_server_error_500_fails_action(self, product: Product, action_output: MockActionOutput) -> None:
         product.add_server_error_user(SERVER_ERROR_EMAIL)
         RevokeUserSessions().run()
 
