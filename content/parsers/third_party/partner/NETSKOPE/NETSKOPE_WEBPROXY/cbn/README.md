@@ -36,7 +36,7 @@ JSON logs also map the following fields:
 | `x-cs-session-id` (quoted before parsing so the 64-bit value stays exact; `0` is ignored) | `network.sessionId` |
 | `time-taken` (milliseconds) | `network.sessionDuration` |
 | `cs-username` (when it is an email address) | `principal.user.emailAddresses` |
-| `x-action` (when it is `Block`) | `securityResult.action` (`BLOCK`; otherwise the action still comes from `x-policy-action`) |
+| `x-action` (when it is `Block`) | `securityResult.action` (`BLOCK`) and `securityResult.actionDetails` (from `x-action-reason`, or `Block` if empty); otherwise the action still comes from `x-policy-action` |
 
 ## Known limitations
 
