@@ -37,7 +37,7 @@ if TYPE_CHECKING:
 
 
 class CalculateTimestampAction(Action):
-    """Action to calculate timestamps based on various inputs and deltas."""
+    """changes made in the PR Action to calculate timestamps based on various inputs and deltas."""
 
     def __init__(self) -> None:
         super().__init__(CALCULATE_TIMESTAMP_SCRIPT_NAME)
@@ -231,7 +231,7 @@ class CalculateTimestampAction(Action):
     def _format_timestamp(self, ts: arrow.Arrow, fmt: str) -> Any:
         """Formats timestamp based on output format."""
         if fmt == DEFAULT_OUTPUT_EPOCH_FORMAT_INDICATOR:
-            return int(ts.timestamp)
+            return int(ts.timestamp())
         return ts.strftime(fmt)
 
     def _get_shift_kwargs(self, unit_char: str, value: int) -> dict[str, int]:
