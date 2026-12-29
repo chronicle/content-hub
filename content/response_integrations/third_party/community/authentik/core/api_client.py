@@ -10,6 +10,7 @@ from TIPCommon.base.utils import CreateSession
 
 from .constants import (
     MAX_ATTEMPTS,
+    MAX_ERROR_LENGTH,
     MAX_RETRY_DELAY,
     PAGE_SIZE,
     REQUEST_TIMEOUT,
@@ -28,22 +29,48 @@ class IntegrationParameters:
     verify_ssl: bool
 
 
-def validate_response(response: requests.Response) -> None:
-    """Raise a readable error when the server refuses the request."""
+def validate_response(response: requests.Response, params: IntegrationParameters) -> None:
+    """Raise a readable error when the server refuses the request.
+
+    Args:
+        response: Answer of the server.
+        params: Settings of the integration. Their secrets are masked in the error.
+
+    Raises:
+        AuthentikError: The status code is an error.
+    """
     try:
         response.raise_for_status()
     except requests.HTTPError as error:
-        raise AuthentikError(f"{error}") from error
+        detail = response.text
+        for secret in (params.api_token,):
+            detail = detail.replace(secret, "***")
+        raise AuthentikError(f"{error}: {detail[:MAX_ERROR_LENGTH]}") from error
 
 
 def create_session(params: IntegrationParameters) -> requests.Session:
+    """Create the HTTP session.
+
+    Args:
+        params: Settings of the integration.
+
+    Returns:
+        A session that follows the "Verify SSL" setting.
+    """
     session = CreateSession.create_session()
     session.verify = params.verify_ssl
     return session
 
 
 def get_headers(params: IntegrationParameters) -> dict[str, str]:
-    """Return the headers of an API call."""
+    """Build the headers of an API call.
+
+    Args:
+        params: Settings of the integration.
+
+    Returns:
+        The headers that authenticate the call.
+    """
     return {"Authorization": f"Bearer {params.api_token}"}
 
 
@@ -53,6 +80,7 @@ def _iso(moment: dt.datetime) -> str:
 
 class AuthentikApiClient:
     def __init__(self, params: IntegrationParameters) -> None:
+        self.params: IntegrationParameters = params
         self.api_root: str = params.api_root.rstrip("/")
         self.session: requests.Session = create_session(params)
         self.headers: dict[str, str] = get_headers(params)
@@ -71,7 +99,7 @@ class AuthentikApiClient:
                     break
                 delay = str(response.headers.get("Retry-After", ""))
                 time.sleep(min(int(delay) if delay.isdigit() else 2**attempt, MAX_RETRY_DELAY))
-            validate_response(response)
+            validate_response(response, self.params)
             return response.json()
         except requests.RequestException as error:
             raise AuthentikError(f"HTTP request failed: {error}") from error
@@ -79,7 +107,16 @@ class AuthentikApiClient:
             raise AuthentikError(f"The server did not return valid JSON: {error}") from error
 
     def search_events(self, start: dt.datetime, end: dt.datetime, limit: int) -> list[SingleJson]:
-        """Return the events between two dates."""
+        """Return the events between two dates.
+
+        Args:
+            start: Start of the period.
+            end: End of the period.
+            limit: Maximum number of records.
+
+        Returns:
+            The records, as the API gives them.
+        """
         # The endpoint has no date filter: read the newest events first and stop at the start date.
         results: list[SingleJson] = []
         page = 1
