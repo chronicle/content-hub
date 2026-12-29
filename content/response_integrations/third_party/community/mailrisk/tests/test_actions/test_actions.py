@@ -1,29 +1,30 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
+from integration_testing.platform.script_output import MockActionOutput
+from integration_testing.request import MockRequest
 from TIPCommon.base.action import ExecutionState
 
-from mailrisk.actions.search_email_events import SearchEmailEvents
+from ...actions import search_email_events
+from ..core.product import MailRisk
+from ..core.session import MailRiskSession
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from TIPCommon.base.action import Action
-
-    from mailrisk.tests.conftest import ProductSession
-
 PARAMETERS = {"Hours Back": "24", "Max Results To Return": "50"}
 
 
-def _gets(session: ProductSession) -> list[Any]:
+def _requests(session: MailRiskSession) -> list[MockRequest]:
     return [r.request for r in session.request_history if r.request.method.value == "GET"]
 
 
 def test_search_email_events_retries_and_reads_all_pages(
-    run: Callable[..., Action], session: ProductSession, answers: list[Any]
+    run: Callable[..., None], script_session: MailRiskSession, action_output: MockActionOutput, product: MailRisk
 ) -> None:
-    pages = [
+    product.add_answer({}, status=429)
+    for body in [
         {
             "data": [
                 {
@@ -42,17 +43,17 @@ def test_search_email_events_retries_and_reads_all_pages(
                 }
             ]
         }
-    ]
-    answers.extend([(429, {}), *((200, page) for page in pages)])
-    action = run(SearchEmailEvents, PARAMETERS)
-    assert action.execution_state == ExecutionState.COMPLETED
-    assert action.output_message.startswith("Found 1 email events")
-    assert len(action.json_results) == 1
-    requests = _gets(session)
-    assert len(requests) == len(pages) + 1
+    ]:
+        product.add_answer(body)
+    run(search_email_events, PARAMETERS)
+    assert action_output.results.execution_state == ExecutionState.COMPLETED
+    assert action_output.results.output_message.startswith("Found 1 email events")
+    assert len(action_output.results.json_output.json_result) == 1
+    requests = _requests(script_session)
+    assert len(requests) == 2
     assert all(r.url.path == "/v1/events" for r in requests)
 
 
-def test_search_email_events_refuses_a_wrong_period(run: Callable[..., Action]) -> None:
-    action = run(SearchEmailEvents, {"Hours Back": "0", "Max Results To Return": "50"})
-    assert action.execution_state == ExecutionState.FAILED
+def test_search_email_events_refuses_a_wrong_period(run: Callable[..., None], action_output: MockActionOutput) -> None:
+    run(search_email_events, PARAMETERS | {"Hours Back": "0"})
+    assert action_output.results.execution_state == ExecutionState.FAILED
