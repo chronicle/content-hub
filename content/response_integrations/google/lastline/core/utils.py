@@ -20,6 +20,8 @@ from .consts import SHA1_LENGTH, MD5_LENGTH
 from .exceptions import LastlineInvalidParamException
 from typing import Tuple
 
+_ASCII_HEX_PATTERN = re.compile(r"[0-9a-fA-F]+")
+
 
 def remove_empty_kwargs(**kwargs) -> dict:
     """
@@ -40,34 +42,37 @@ def get_max_hours_backwards_as_date(hours_backwards: int) -> str:
     return hours_backwards_time.strftime("%Y-%m-%d %H:%M:%S")
 
 
-def is_valid_sh1(file_hash: str) -> bool:
+def _is_ascii_hex_of_length(value: str | None, length: int) -> bool:
+    """Check whether a value is an ASCII hexadecimal string of an exact length.
+
+    Args:
+        value: The string to check.
+        length: The required number of characters.
+
+    Returns:
+        True if the value has the required length and contains only ASCII
+        hexadecimal characters, otherwise False.
+
+    """
+    return value is not None and len(value) == length and _ASCII_HEX_PATTERN.fullmatch(value) is not None
+
+
+def is_valid_sh1(file_hash: str | None) -> bool:
     """
     Check if the given string is valid SH1 file hash
     :param file_hash: {str} String to check
     :return: True if it is a valid SH1 file hash, else False
     """
-    return (
-        True
-        if file_hash
-        and len(file_hash) == SHA1_LENGTH
-        and re.findall(r"([0-9a-fA-F\d]{40})", file_hash)
-        else False
-    )
+    return _is_ascii_hex_of_length(file_hash, SHA1_LENGTH)
 
 
-def is_valid_md5(file_hash: str) -> bool:
+def is_valid_md5(file_hash: str | None) -> bool:
     """
     Check if the given string is valid MD5 file hash
     :param file_hash: {str} String to check
     :return: True if it is a valid MD5 file hash, else False
     """
-    return (
-        True
-        if file_hash
-        and len(file_hash) == MD5_LENGTH
-        and re.findall(r"([0-9a-fA-F\d]{32})", file_hash)
-        else False
-    )
+    return _is_ascii_hex_of_length(file_hash, MD5_LENGTH)
 
 
 def get_file_hash(file_hash: str) -> Tuple:

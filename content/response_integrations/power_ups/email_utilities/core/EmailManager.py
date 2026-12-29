@@ -55,7 +55,7 @@ from TIPCommon.rest.soar_api import add_attachment_to_case_wall, create_entity
 from tld import get_fld
 from urlextract import URLExtract
 
-from . import EmailParserRouting, OleId
+from . import EmailParserDecode, EmailParserRouting, OleId
 from .EmailUtilitiesManager import (
     extract_valid_ips_from_body,
     fix_malformed_eml_content,
@@ -1372,7 +1372,7 @@ class EMLParser:
                     )
 
                 try:
-                    data = payload[0].as_bytes()
+                    data = EmailParserDecode.as_bytes_without_refolding(payload[0])
                 except UnicodeEncodeError:
                     data = payload[0].as_bytes(policy=email.policy.compat32)
 
@@ -1887,6 +1887,42 @@ class EmailManager:
 
         return entities_list
 
+    @staticmethod
+    def _decode_safelinks_url(url: str) -> str:
+        """Extract the target URL from a verified Outlook SafeLinks URL."""
+        if not url:
+            return url
+        try:
+            parsed_url = urlparse(url)
+            if (
+                parsed_url.scheme.lower() not in ("http", "https")
+                or parsed_url.username is not None
+                or parsed_url.password is not None
+                or "\\" in parsed_url.netloc
+            ):
+                return url
+            hostname = (parsed_url.hostname or "").lower()
+            if not hostname.startswith(".") and (
+                hostname == "safelinks.protection.outlook.com"
+                or hostname.endswith(".safelinks.protection.outlook.com")
+            ):
+                query_params = parse_qs(parsed_url.query)
+                url_values = next(
+                    (
+                        values
+                        for key, values in query_params.items()
+                        if key.lower() == "url" and values
+                    ),
+                    None,
+                )
+                if url_values:
+                    decoded_url = url_values[0].strip()
+                    if decoded_url:
+                        return decoded_url
+        except ValueError:
+            pass
+        return url
+
     def create_entities(
         self,
         create_base_entities,
@@ -2085,18 +2121,9 @@ class EmailManager:
                                 entity = urldefense_decoder.decode(entity)
                             except Exception:
                                 pass
-                        if (
-                            "safelinks.protection.outlook.com" in entity.lower()
-                            and entity_type == "DestinationURL"
-                        ):
-                            # if the URL contains safelinks, use urlparse and parse_qs to
-                            # extract to the correct URL
-                            try:
-                                entity = parse_qs(urlparse(entity.lower()).query)[
-                                    "url"
-                                ][0]
-                            except Exception:
-                                pass
+                        if entity_type == "DestinationURL":
+                            # if the URL is an Outlook SafeLink, extract the target URL
+                            entity = self._decode_safelinks_url(entity)
 
                     self.create_entity_with_relation(
                         entity,

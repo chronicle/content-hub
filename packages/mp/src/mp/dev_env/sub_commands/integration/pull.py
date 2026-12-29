@@ -50,13 +50,18 @@ def pull_integration(
         bool,
         typer.Option("--keep-zip", help="Keep the integration zip file after pulling."),
     ] = False,
+    is_staging: Annotated[
+        bool,
+        typer.Option("--staging", help="Pull the integration from staging."),
+    ] = False,
 ) -> None:
     """Pull and deconstruct an integration from the dev environment.
 
     Args:
-        integration: The integration to build and deploy.
+        integration: The integration to pull and deconstruct.
         dst: Destination folder.
         keep_zip: Keep the integration zip file after pulling.
+        is_staging: Pull the integration from staging mode.
 
     Raises:
         typer.Exit: If the integration pull fails.
@@ -69,7 +74,7 @@ def pull_integration(
         dst.mkdir(parents=True, exist_ok=True)
 
     try:
-        zip_path = _pull_integration_zip_from_soar(integration, dst)
+        zip_path = _pull_integration_zip_from_soar(integration, dst, is_staging=is_staging)
         deconstruct_integration: Path = _deconstruct_integration(zip_path, dst)
         logger.info(
             "✅ Integration %s pulled successfully to %s.",
@@ -86,10 +91,10 @@ def pull_integration(
             zip_path.unlink()
 
 
-def _pull_integration_zip_from_soar(integration: str, dst: Path) -> Path:
+def _pull_integration_zip_from_soar(integration: str, dst: Path, *, is_staging: bool = False) -> Path:
     config: SingleJson = load_dev_env_config()
     backend_api: DevEnvClient = get_backend_api(config)
-    data: bytes = backend_api.download_integration(integration)
+    data: bytes = backend_api.download_integration(integration, is_staging=is_staging)
     return utils.save_integration_as_zip(integration, data, dst)
 
 

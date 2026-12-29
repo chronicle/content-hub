@@ -19,8 +19,15 @@ from urllib.parse import urljoin
 
 import requests
 
-from .constants import ENDPOINTS, ISSUE_NOT_FOUND_ERRORS, UNAUTHORIZED_STATUS_CODE
-from .exceptions import InvalidCredsError, IssueNotFoundError, WizManagerError
+from .constants import (
+    ENDPOINTS,
+    FORBIDDEN_STATUS_CODE,
+    ISSUE_NOT_FOUND_ERRORS,
+    PERMISSION_ERROR_CODES,
+    PERMISSION_ERROR_INDICATORS,
+    UNAUTHORIZED_STATUS_CODE,
+)
+from .exceptions import InvalidCredsError, IssueNotFoundError, WizManagerError, WizPermissionError
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -52,6 +59,7 @@ def validate_response(
     Raises:
         requests.HTTPError: For non-200 HTTP responses.
         WizManagerError: For unexpected response formats or GraphQL errors.
+        WizPermissionError: For HTTP 403 or GraphQL permission/scope errors.
         InvalidCredsError: If credentials provided are invalid (401).
         IssueNotFoundError: If the requested issue wasn't found.
 
@@ -66,6 +74,10 @@ def validate_response(
                 msg
             ) from http_error
 
+        if response.status_code == FORBIDDEN_STATUS_CODE:
+            msg = f"{error_msg}: {http_error}"
+            raise WizPermissionError(msg) from http_error
+
         msg = f"{error_msg}: {http_error}"
         raise requests.HTTPError(msg) from http_error
 
@@ -78,9 +90,24 @@ def validate_response(
 
     if "errors" in response_json:
         graphql_errors: Sequence[SingleJson] = response_json["errors"]
-        error_detail: str = graphql_errors[0].get("message", "Unknown error")
+        first_error: SingleJson = graphql_errors[0]
+        error_detail: str = first_error.get("message", "Unknown error")
         if error_detail.lower() in ISSUE_NOT_FOUND_ERRORS:
             raise IssueNotFoundError(error_detail)
 
         msg = f"{error_msg}: {error_detail}"
+        if _is_permission_error(first_error, error_detail):
+            raise WizPermissionError(msg)
+
         raise WizManagerError(msg)
+
+
+def _is_permission_error(graphql_error: SingleJson, error_detail: str) -> bool:
+    extensions = graphql_error.get("extensions")
+    if isinstance(extensions, dict):
+        error_code = str(extensions.get("code") or "").upper()
+        if error_code in PERMISSION_ERROR_CODES:
+            return True
+
+    detail_lower = error_detail.lower()
+    return any(token in detail_lower for token in PERMISSION_ERROR_INDICATORS)

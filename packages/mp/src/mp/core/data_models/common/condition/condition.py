@@ -34,7 +34,7 @@ class MatchType(RepresentableEnum):
 
 
 class BuiltCondition(TypedDict):
-    FieldName: str
+    FieldName: str | None
     Value: str | None
     MatchType: int
     CustomOperatorName: str | None
@@ -42,7 +42,7 @@ class BuiltCondition(TypedDict):
 
 
 class NonBuiltCondition(TypedDict):
-    field_name: str
+    field_name: str | None
     value: str | None
     match_type: str
     custom_operator_name: str | None
@@ -50,7 +50,7 @@ class NonBuiltCondition(TypedDict):
 
 
 class Condition(Buildable[BuiltCondition, NonBuiltCondition]):
-    field_name: str
+    field_name: str | None = None
     value: str | None
     match_type: MatchType
     custom_operator_name: str | None
@@ -59,7 +59,7 @@ class Condition(Buildable[BuiltCondition, NonBuiltCondition]):
     @classmethod
     def _from_built(cls, built: BuiltCondition) -> Self:
         return cls(
-            field_name=built["FieldName"],
+            field_name=built.get("FieldName"),
             value=built["Value"],
             match_type=MatchType(built["MatchType"]),
             custom_operator_name=built.get("CustomOperatorName"),
@@ -69,7 +69,7 @@ class Condition(Buildable[BuiltCondition, NonBuiltCondition]):
     @classmethod
     def _from_non_built(cls, non_built: NonBuiltCondition) -> Self:
         return cls(
-            field_name=non_built["field_name"],
+            field_name=non_built.get("field_name"),
             value=non_built["value"],
             match_type=MatchType.from_string(non_built["match_type"]),
             custom_operator_name=non_built.get("custom_operator_name"),

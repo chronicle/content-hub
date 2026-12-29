@@ -28,6 +28,13 @@ import mp.core.file_utils
 from mp.build_project.restructure.views.build import ViewBuilder
 from mp.core.utils import to_snake_case
 from mp.dev_env.sub_commands.push import push_app
+from mp.dev_env.sub_commands.quick_actions import (
+    IntegrationInstanceIndex,
+    LazyInstanceIndex,
+    config_has_quick_actions_instances,
+    is_quick_actions_widget_type,
+    resolve_quick_actions_display_names_to_ids,
+)
 from mp.dev_env.sub_commands.utils import get_backend_api_clean as get_backend_api
 from mp.dev_env.utils import load_dev_env_config
 from mp.telemetry import track_command
@@ -291,6 +298,20 @@ def _resolve_widget_custom_fields(
                     errors.append(msg)
 
 
+def _resolve_view_quick_actions_widget(
+    widget: dict[str, Any],
+    config_dict: dict[str, Any],
+    instance_loader: LazyInstanceIndex,
+    errors: list[str],
+) -> None:
+    if not is_quick_actions_widget_type(widget.get("Type")) or not config_has_quick_actions_instances(config_dict):
+        return
+    instance_index: IntegrationInstanceIndex | None = instance_loader.get()
+    if instance_index is not None:
+        title: str = str(widget.get("Title") or "")
+        errors.extend(resolve_quick_actions_display_names_to_ids(config_dict, instance_index, widget_title=title))
+
+
 def _denormalize_pushed_view(
     built_view: BuiltOverview,
     backend_api: BackendAPI,
@@ -325,18 +346,24 @@ def _denormalize_pushed_view(
     template = built_view.get("OverviewTemplate") or {}
 
     # 1. Map widgets
+    instance_loader = LazyInstanceIndex(backend_api=backend_api, context="view denormalization", default_empty=True)
     flat_widgets = []
     for w in template.get("Widgets") or []:
-        config_dict = {}
+        config_dict: dict[str, Any] = {}
         data_def = w.get("DataDefinitionJson")
         if isinstance(data_def, str):
             with contextlib.suppress(json.JSONDecodeError):
-                config_dict = json.loads(data_def)
+                parsed_def = json.loads(data_def)
+                if isinstance(parsed_def, dict):
+                    config_dict = parsed_def
         elif isinstance(data_def, dict):
             config_dict = data_def
 
         # Resolve Custom Fields
         _resolve_widget_custom_fields(config_dict, name_to_cf_id, errors)
+
+        # Resolve Quick Actions Integration Instance Display Names -> target IDs
+        _resolve_view_quick_actions_widget(dict(w), config_dict, instance_loader, errors)
 
         cg = w.get("ConditionsGroup")
         flat_cg = None
@@ -593,7 +620,7 @@ def _check_unconfigured_instances(
 ) -> None:
     """Log warnings for required integrations that have no configured instance."""
     try:
-        all_instances = backend_api.list_integration_instances("$all")
+        all_instances = backend_api.list_integration_instances("-")
     except Exception as ex:  # ruff:ignore[blind-except]
         logger.debug("Failed to verify integration instances configuration: %s", ex)
         return
@@ -601,7 +628,8 @@ def _check_unconfigured_instances(
     configured_integrations: set[str] = {
         str(inst.get("integrationIdentifier") or inst.get("integrationName")).lower()
         for inst in all_instances
-        if inst.get("isConfigured") and (inst.get("integrationIdentifier") or inst.get("integrationName"))
+        if (inst.get("isConfigured") or inst.get("configured"))
+        and (inst.get("integrationIdentifier") or inst.get("integrationName"))
     }
 
     for integration in installed_required:

@@ -27,12 +27,12 @@ class LogicalOperator(RepresentableEnum):
 
 
 class BuiltConditionGroup(TypedDict):
-    Conditions: list[BuiltCondition]
+    Conditions: list[BuiltCondition] | None
     LogicalOperator: int
 
 
 class NonBuiltConditionGroup(TypedDict):
-    conditions: list[NonBuiltCondition]
+    conditions: list[NonBuiltCondition] | None
     logical_operator: str
 
 
@@ -43,14 +43,14 @@ class ConditionGroup(Buildable[BuiltConditionGroup, NonBuiltConditionGroup]):
     @classmethod
     def _from_built(cls, built: BuiltConditionGroup) -> Self:
         return cls(
-            conditions=[Condition.from_built(condition) for condition in built["Conditions"]],
+            conditions=[Condition.from_built(condition) for condition in built["Conditions"] or []],
             logical_operator=LogicalOperator(built["LogicalOperator"]),
         )
 
     @classmethod
     def _from_non_built(cls, non_built: NonBuiltConditionGroup) -> Self:
         return cls(
-            conditions=[Condition.from_non_built(condition) for condition in non_built["conditions"]],
+            conditions=[Condition.from_non_built(condition) for condition in non_built["conditions"] or []],
             logical_operator=LogicalOperator.from_string(non_built["logical_operator"]),
         )
 

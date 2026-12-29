@@ -51,3 +51,14 @@ UNDEFINED_VALUE: str = "undefined"
 CASE_TYPE_KEYS: list[str] = ["Type", "type"]
 DATA_TYPE_KEYS: list[str] = ["DataType", "Datatype", "dataType", "datatype"]
 SOURCE_TYPE_KEYS: list[str] = ["SourceType", "sourceType", "sourcetype"]
+
+SORT_BY_PARAM: str = "Sort By"
+NEW_NAME_PARAM: str = "New Name"
+ONLY_IF_FIRST_ALERT_PARAM: str = "Only If First Alert"
+
+SORT_BY_CREATION_TIME: str = "Creation Time"
+SORT_BY_DETECTION_TIME: str = "Detection Time"
+VALID_SORT_BY_OPTIONS: tuple[str, ...] = (
+    SORT_BY_CREATION_TIME,
+    SORT_BY_DETECTION_TIME,
+)
