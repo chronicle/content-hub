@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import shutil
 import tempfile
 import time
 from pathlib import Path
@@ -517,41 +518,54 @@ class SubmitSample(Action):
         sample_files: list[_SampleFile] = []
         tmp_dir = Path(tempfile.mkdtemp(prefix="vmray_submit_sample_"))
 
-        for attachment in attachments:
-            attachment_id = _get_attachment_id(attachment)
-            display_name = _get_attachment_filename(attachment)
-
-            if attachment_id is None:
-                self.soar_action.LOGGER.error(
-                    f"Skipping attachment '{display_name}' - couldn't determine its attachment id."
-                )
-                continue
-
-            try:
-                content = self.soar_action.get_attachment(attachment_id)
-            except Exception as err:
-                # A single broken/corrupted attachment on the case (e.g. a backend 500 from
-                # legacyAttachmentData) shouldn't abort the whole action - skip it and keep
-                # going with the rest.
-                self.soar_action.LOGGER.exception(
-                    f"Skipping attachment '{display_name}' (id={attachment_id}) - failed to download it: {err}"
-                )
-                continue
-
-            # The name comes from untrusted case metadata: keep only its last path component. Each attachment gets
-            # its own sub-directory named after its id, so same-named attachments can't overwrite each other and
-            # VMRay still receives the original file name.
-            safe_name = Path(display_name).name or f"attachment_{attachment_id}"
-            attachment_dir = tmp_dir / str(attachment_id)
-            attachment_dir.mkdir()
-            local_file_path = attachment_dir / safe_name
-            local_file_path.write_bytes(content.getvalue())
-            sample_files.append(_SampleFile(str(local_file_path), display_name, is_temp=True))
+        try:
+            for index, attachment in enumerate(attachments):
+                self._download_attachment(attachment, index, tmp_dir, sample_files)
+        except Exception:
+            # Don't leave the temp directory and the files downloaded so far behind.
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            raise
 
         if not sample_files:
             # Nothing was downloaded: don't leave the empty temp dir behind.
-            tmp_dir.rmdir()
+            shutil.rmtree(tmp_dir, ignore_errors=True)
         return sample_files
+
+    def _download_attachment(
+        self, attachment: SingleJson, index: int, tmp_dir: Path, sample_files: list[_SampleFile]
+    ) -> None:
+        """Download one attachment into its own sub-directory of tmp_dir and record it in sample_files."""
+        attachment_id = _get_attachment_id(attachment)
+        display_name = _get_attachment_filename(attachment)
+
+        if attachment_id is None:
+            self.soar_action.LOGGER.error(
+                f"Skipping attachment '{display_name}' - couldn't determine its attachment id."
+            )
+            return
+
+        try:
+            content = self.soar_action.get_attachment(attachment_id)
+        except Exception as err:
+            # A single broken/corrupted attachment on the case (e.g. a backend 500 from
+            # legacyAttachmentData) shouldn't abort the whole action - skip it and keep
+            # going with the rest.
+            self.soar_action.LOGGER.exception(
+                f"Skipping attachment '{display_name}' (id={attachment_id}) - failed to download it: {err}"
+            )
+            return
+
+        # The name comes from untrusted case metadata: keep only its last path component and refuse the ones that
+        # resolve to a directory. Each attachment gets its own sub-directory named after its position (not its id,
+        # which is also untrusted and may repeat), so same-named attachments can't overwrite each other and VMRay
+        # still receives the original file name.
+        raw_name = Path(display_name).name
+        safe_name = f"attachment_{index}" if raw_name in ("", ".", "..") else raw_name
+        attachment_dir = tmp_dir / str(index)
+        attachment_dir.mkdir()
+        local_file_path = attachment_dir / safe_name
+        local_file_path.write_bytes(content.getvalue())
+        sample_files.append(_SampleFile(str(local_file_path), display_name, is_temp=True))
 
     # ----------------------------------------------------------------- insights
 

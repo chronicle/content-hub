@@ -533,6 +533,7 @@ class TestSubmitSampleCaseAttachments:
             {"evidenceId": 8, "evidenceName": "/abs/escape", "fileType": ".bin"},
             {"evidenceId": 9, "evidenceName": "same", "fileType": ".bin"},
             {"evidenceId": 10, "evidenceName": "same", "fileType": ".bin"},
+            {"evidenceId": "../../evil", "evidenceName": "..", "fileType": ""},
         ]
         paths: list[pathlib.Path] = []
 
@@ -553,16 +554,58 @@ class TestSubmitSampleCaseAttachments:
 
         support.run_as_first_run(submit_sample.main)
 
-        assert len(paths) == 4
-        assert len({path.parent for path in paths}) == 4  # one directory per attachment
+        assert len(paths) == 5
+        assert len({path.parent for path in paths}) == 5  # one directory per attachment
         assert len({path.parent.parent for path in paths}) == 1  # inside a single temp root
         assert [path.name for path in paths] == [
             "escape.bin",
             "escape.bin",
             "same.bin",
             "same.bin",
-        ]  # original names kept
-        assert [path.parent.name for path in paths] == [str(a["evidenceId"]) for a in hostile]
+            "attachment_4",
+        ]  # original names kept; a name that is only ".." falls back to a safe one
+        # Folders are numbered by position, never taken from the untrusted attachment id.
+        assert [path.parent.name for path in paths] == ["0", "1", "2", "3", "4"]
+
+    @set_metadata(integration_config_file_path=CONFIG_PATH)
+    def test_temp_directory_is_removed_when_writing_an_attachment_fails(
+        self,
+        action_output: MockActionOutput,
+        vmray: VMRay,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A local write failure part-way through leaves neither the temp directory nor earlier downloads behind."""
+        attachments = [
+            {"evidenceId": 1, "evidenceName": "first", "fileType": ".bin"},
+            {"evidenceId": 2, "evidenceName": "second", "fileType": ".bin"},
+        ]
+        temp_dirs: list[pathlib.Path] = []
+        real_mkdtemp = submit_sample.tempfile.mkdtemp
+        real_write_bytes = pathlib.Path.write_bytes
+
+        def recording_mkdtemp(*args: Any, **kwargs: Any) -> str:
+            path = real_mkdtemp(*args, **kwargs)
+            temp_dirs.append(pathlib.Path(path))
+            return path
+
+        def failing_write_bytes(self: pathlib.Path, data: bytes) -> int:
+            if self.name == "second.bin":
+                raise OSError("disk full")
+            return real_write_bytes(self, data)
+
+        for module_prefix in ("soar_sdk.", ""):
+            action_cls = importlib.import_module(f"{module_prefix}SiemplifyAction").SiemplifyAction
+            monkeypatch.setattr(action_cls, "get_attachments", lambda _self, _case_id: attachments)
+            monkeypatch.setattr(action_cls, "get_attachment", lambda _self, _attachment_id: io.BytesIO(b"x"))
+        monkeypatch.setattr(submit_sample.tempfile, "mkdtemp", recording_mkdtemp)
+        monkeypatch.setattr(pathlib.Path, "write_bytes", failing_write_bytes)
+        vmray.add_ok("GET", "/rest/system_info", {})
+
+        support.run_as_first_run(submit_sample.main)
+
+        assert action_output.results.execution_state == ExecutionState.FAILED
+        assert len(temp_dirs) == 1
+        assert not temp_dirs[0].exists()  # the first attachment's file went with it
 
     @set_metadata(
         integration_config_file_path=CONFIG_PATH,
