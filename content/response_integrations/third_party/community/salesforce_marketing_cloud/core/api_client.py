@@ -134,9 +134,10 @@ class MarketingCloudApiClient:
         }
         while len(results) < limit:
             rows = self._get(f"/data/v1/audit/{resource}", params).get("items") or []
-            results.extend(rows)
-            if len(rows) < PAGE_SIZE:
+            # The API can lower the page size: only an empty page is the last one.
+            if not rows:
                 break
+            results.extend(rows)
             params["$page"] += 1
         return results[:limit]
 

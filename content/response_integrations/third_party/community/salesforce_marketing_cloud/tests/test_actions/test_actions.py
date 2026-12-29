@@ -41,7 +41,8 @@ def test_search_security_events_retries_and_reads_all_pages(
                     "loginStatus": {"id": 0, "name": "Login Successful"},
                 }
             ],
-        }
+        },
+        {"page": 2, "pageSize": 1000, "count": 1, "items": []},
     ]
     answers.extend([(429, {}), *((200, page) for page in pages)])
     action = run(SearchSecurityEvents, PARAMETERS)
@@ -78,7 +79,8 @@ def test_search_audit_events_retries_and_reads_all_pages(
                     "object": {"id": "o1", "name": "Customers"},
                 }
             ],
-        }
+        },
+        {"page": 2, "pageSize": 1000, "count": 1, "items": []},
     ]
     answers.extend([(429, {}), *((200, page) for page in pages)])
     action = run(SearchAuditEvents, PARAMETERS)
