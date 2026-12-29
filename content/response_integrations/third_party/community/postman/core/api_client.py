@@ -10,6 +10,7 @@ from TIPCommon.base.utils import CreateSession
 
 from .constants import (
     MAX_ATTEMPTS,
+    MAX_ERROR_LENGTH,
     MAX_RETRY_DELAY,
     PAGE_SIZE,
     REQUEST_TIMEOUT,
@@ -28,22 +29,48 @@ class IntegrationParameters:
     verify_ssl: bool
 
 
-def validate_response(response: requests.Response) -> None:
-    """Raise a readable error when the server refuses the request."""
+def validate_response(response: requests.Response, params: IntegrationParameters) -> None:
+    """Raise a readable error when the server refuses the request.
+
+    Args:
+        response: Answer of the server.
+        params: Settings of the integration. Their secrets are masked in the error.
+
+    Raises:
+        PostmanError: The status code is an error.
+    """
     try:
         response.raise_for_status()
     except requests.HTTPError as error:
-        raise PostmanError(f"{error}") from error
+        detail = response.text
+        for secret in (params.api_key,):
+            detail = detail.replace(secret, "***")
+        raise PostmanError(f"{error}: {detail[:MAX_ERROR_LENGTH]}") from error
 
 
 def create_session(params: IntegrationParameters) -> requests.Session:
+    """Create the HTTP session.
+
+    Args:
+        params: Settings of the integration.
+
+    Returns:
+        A session that follows the "Verify SSL" setting.
+    """
     session = CreateSession.create_session()
     session.verify = params.verify_ssl
     return session
 
 
 def get_headers(params: IntegrationParameters) -> dict[str, str]:
-    """Return the headers of an API call."""
+    """Build the headers of an API call.
+
+    Args:
+        params: Settings of the integration.
+
+    Returns:
+        The headers that authenticate the call.
+    """
     return {"X-API-Key": params.api_key}
 
 
@@ -53,6 +80,7 @@ def _iso(moment: dt.datetime) -> str:
 
 class PostmanApiClient:
     def __init__(self, params: IntegrationParameters) -> None:
+        self.params: IntegrationParameters = params
         self.api_root: str = params.api_root.rstrip("/")
         self.session: requests.Session = create_session(params)
         self.headers: dict[str, str] = get_headers(params)
@@ -71,7 +99,7 @@ class PostmanApiClient:
                     break
                 delay = str(response.headers.get("Retry-After", ""))
                 time.sleep(min(int(delay) if delay.isdigit() else 2**attempt, MAX_RETRY_DELAY))
-            validate_response(response)
+            validate_response(response, self.params)
             return response.json()
         except requests.RequestException as error:
             raise PostmanError(f"HTTP request failed: {error}") from error
@@ -79,7 +107,16 @@ class PostmanApiClient:
             raise PostmanError(f"The server did not return valid JSON: {error}") from error
 
     def search_audit_logs(self, start: dt.datetime, end: dt.datetime, limit: int) -> list[SingleJson]:
-        """Return the audit events between two dates."""
+        """Return the audit events between two dates.
+
+        Args:
+            start: Start of the period.
+            end: End of the period.
+            limit: Maximum number of records.
+
+        Returns:
+            The records, as the API gives them.
+        """
         # The API filters by day, not by time: the exact period is checked here.
         results: list[SingleJson] = []
         params = {"since": _iso(start)[:10], "orderBy": "desc", "limit": PAGE_SIZE}
@@ -90,6 +127,8 @@ class PostmanApiClient:
                 event for event in events if _iso(start) <= (event.get("timestamp") or "")[:19] + "Z" <= _iso(end)
             )
             if not events or not body.get("nextCursor"):
+                break
+            if events[-1]["timestamp"][:19] + "Z" < _iso(start):
                 break
             params["cursor"] = body["nextCursor"]
         return results[:limit]
