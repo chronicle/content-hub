@@ -25,6 +25,7 @@ def test_search_exposed_secrets_retries_and_reads_all_pages(
 ) -> None:
     product.add_answer({}, status=429)
     product.add_answer([
+        {"results": None, "date": "2026-12-01T09:00:00.000Z"},
         {
             "results": {"request_id": "dc7b0d91-ad2e-4783-b7bf-a760445a01c6", "secrets": []},
             "date": "2026-12-01T10:00:00.000Z",

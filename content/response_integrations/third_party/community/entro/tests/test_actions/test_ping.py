@@ -15,6 +15,7 @@ if TYPE_CHECKING:
 
 def test_ping_completes(run: Callable[..., None], action_output: MockActionOutput, product: Entro) -> None:
     product.add_answer([
+        {"results": None, "date": "2026-12-01T09:00:00.000Z"},
         {
             "results": {"request_id": "dc7b0d91-ad2e-4783-b7bf-a760445a01c6", "secrets": []},
             "date": "2026-12-01T10:00:00.000Z",

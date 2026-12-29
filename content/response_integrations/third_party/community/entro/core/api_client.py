@@ -115,17 +115,18 @@ class EntroApiClient:
         """
         # The API filters by day, and without an end date it returns all scans until now.
         params = {"from": f"{start.astimezone(dt.timezone.utc):%d/%m/%Y}"}
-        scans = self._get("/v1/scan/auditLogs", params)
+        scans = self._get("/v1/scan/auditLogs", params) or []
         results = [
             {
                 "date": scan["date"],
-                "request_id": scan["results"].get("request_id"),
+                "request_id": found.get("request_id"),
                 "secret_type": secret.get("secret_type"),
                 "line_number": secret.get("line_number"),
             }
             for scan in scans
-            if start <= dt.datetime.fromisoformat(scan["date"]) <= end
-            for secret in scan["results"].get("secrets") or []
+            if scan.get("date") and start <= dt.datetime.fromisoformat(scan["date"]) <= end
+            for found in [scan.get("results") or {}]
+            for secret in found.get("secrets") or []
         ]
         results.sort(key=lambda secret: secret["date"], reverse=True)
         return results[:limit]
