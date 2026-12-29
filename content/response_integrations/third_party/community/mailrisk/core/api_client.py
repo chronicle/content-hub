@@ -45,8 +45,12 @@ def validate_response(response: requests.Response, params: IntegrationParameters
         response.raise_for_status()
     except requests.HTTPError as error:
         detail = response.text
-        for secret in (params.api_secret,):
-            detail = detail.replace(secret, "***")
+        for secret in (
+            params.api_key,
+            params.api_secret,
+        ):
+            if secret:
+                detail = detail.replace(secret, "***")
         raise MailRiskError(f"{error}: {detail[:MAX_ERROR_LENGTH]}") from error
 
 
