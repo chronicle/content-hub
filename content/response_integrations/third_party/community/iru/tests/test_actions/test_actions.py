@@ -1,29 +1,30 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
+from integration_testing.platform.script_output import MockActionOutput
+from integration_testing.request import MockRequest
 from TIPCommon.base.action import ExecutionState
 
-from iru.actions.search_audit_events import SearchAuditEvents
+from ...actions import search_audit_events
+from ..core.product import Iru
+from ..core.session import IruSession
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from TIPCommon.base.action import Action
-
-    from iru.tests.conftest import ProductSession
-
 PARAMETERS = {"Hours Back": "24", "Max Results To Return": "50"}
 
 
-def _gets(session: ProductSession) -> list[Any]:
+def _requests(session: IruSession) -> list[MockRequest]:
     return [r.request for r in session.request_history if r.request.method.value == "GET"]
 
 
 def test_search_audit_events_retries_and_reads_all_pages(
-    run: Callable[..., Action], session: ProductSession, answers: list[Any]
+    run: Callable[..., None], script_session: IruSession, action_output: MockActionOutput, product: Iru
 ) -> None:
-    pages = [
+    product.add_answer({}, status=429)
+    for body in [
         {
             "next": "https://example.api.kandji.io/api/v1/audit/events?cursor=abc",
             "previous": None,
@@ -60,17 +61,17 @@ def test_search_audit_events_retries_and_reads_all_pages(
                 }
             ],
         },
-    ]
-    answers.extend([(429, {}), *((200, page) for page in pages)])
-    action = run(SearchAuditEvents, PARAMETERS)
-    assert action.execution_state == ExecutionState.COMPLETED
-    assert action.output_message.startswith("Found 2 audit events")
-    assert len(action.json_results) == 2
-    requests = _gets(session)
-    assert len(requests) == len(pages) + 1
+    ]:
+        product.add_answer(body)
+    run(search_audit_events, PARAMETERS)
+    assert action_output.results.execution_state == ExecutionState.COMPLETED
+    assert action_output.results.output_message.startswith("Found 2 audit events")
+    assert len(action_output.results.json_output.json_result) == 2
+    requests = _requests(script_session)
+    assert len(requests) == 3
     assert all(r.url.path == "/api/v1/audit/events" for r in requests)
 
 
-def test_search_audit_events_refuses_a_wrong_period(run: Callable[..., Action]) -> None:
-    action = run(SearchAuditEvents, {"Hours Back": "0", "Max Results To Return": "50"})
-    assert action.execution_state == ExecutionState.FAILED
+def test_search_audit_events_refuses_a_wrong_period(run: Callable[..., None], action_output: MockActionOutput) -> None:
+    run(search_audit_events, PARAMETERS | {"Hours Back": "0"})
+    assert action_output.results.execution_state == ExecutionState.FAILED
