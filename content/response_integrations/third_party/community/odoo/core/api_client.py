@@ -112,7 +112,7 @@ class OdooApiClient:
         model: str,
         date_field: str,
         fields: list[str],
-        conditions: list[list],
+        conditions: list[list[object]],
         start: dt.datetime,
         end: dt.datetime,
         limit: int,
