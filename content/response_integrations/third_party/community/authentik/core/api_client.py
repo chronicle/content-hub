@@ -44,7 +44,8 @@ def validate_response(response: requests.Response, params: IntegrationParameters
     except requests.HTTPError as error:
         detail = response.text
         for secret in (params.api_token,):
-            detail = detail.replace(secret, "***")
+            if secret:
+                detail = detail.replace(secret, "***")
         raise AuthentikError(f"{error}: {detail[:MAX_ERROR_LENGTH]}") from error
 
 
