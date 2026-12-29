@@ -1,29 +1,30 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
+from integration_testing.platform.script_output import MockActionOutput
+from integration_testing.request import MockRequest
 from TIPCommon.base.action import ExecutionState
 
-from jumpcloud.actions.search_directory_insights import SearchDirectoryInsights
+from ...actions import search_directory_insights
+from ..core.product import JumpCloud
+from ..core.session import JumpCloudSession
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from TIPCommon.base.action import Action
-
-    from jumpcloud.tests.conftest import ProductSession
-
 PARAMETERS = {"Hours Back": "24", "Max Results To Return": "50"}
 
 
-def _posts(session: ProductSession) -> list[Any]:
+def _requests(session: JumpCloudSession) -> list[MockRequest]:
     return [r.request for r in session.request_history if r.request.method.value == "POST"]
 
 
 def test_search_directory_insights_retries_and_reads_all_pages(
-    run: Callable[..., Action], session: ProductSession, answers: list[Any]
+    run: Callable[..., None], script_session: JumpCloudSession, action_output: MockActionOutput, product: JumpCloud
 ) -> None:
-    pages = [
+    product.add_answer({}, status=429)
+    for body, headers in [
         (
             [
                 {
@@ -52,17 +53,19 @@ def test_search_directory_insights_retries_and_reads_all_pages(
             ],
             {},
         ),
-    ]
-    answers.extend([(429, {}), *((200, *page) for page in pages)])
-    action = run(SearchDirectoryInsights, PARAMETERS)
-    assert action.execution_state == ExecutionState.COMPLETED
-    assert action.output_message.startswith("Found 2 events")
-    assert len(action.json_results) == 2
-    requests = _posts(session)
-    assert len(requests) == len(pages) + 1
+    ]:
+        product.add_answer(body, headers=dict(headers))
+    run(search_directory_insights, PARAMETERS)
+    assert action_output.results.execution_state == ExecutionState.COMPLETED
+    assert action_output.results.output_message.startswith("Found 2 events")
+    assert len(action_output.results.json_output.json_result) == 2
+    requests = _requests(script_session)
+    assert len(requests) == 3
     assert all(r.url.path == "/insights/directory/v1/events" for r in requests)
 
 
-def test_search_directory_insights_refuses_a_wrong_period(run: Callable[..., Action]) -> None:
-    action = run(SearchDirectoryInsights, {"Hours Back": "0", "Max Results To Return": "50"})
-    assert action.execution_state == ExecutionState.FAILED
+def test_search_directory_insights_refuses_a_wrong_period(
+    run: Callable[..., None], action_output: MockActionOutput
+) -> None:
+    run(search_directory_insights, PARAMETERS | {"Hours Back": "0"})
+    assert action_output.results.execution_state == ExecutionState.FAILED
