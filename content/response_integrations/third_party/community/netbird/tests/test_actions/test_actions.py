@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from TIPCommon.base.action import ExecutionState
 
@@ -10,17 +10,21 @@ from netbird.actions.search_audit_events import SearchAuditEvents
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from TIPCommon.base.action import Action
+
     from netbird.tests.conftest import ProductSession
 
 NOW = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 PARAMETERS = {"Hours Back": "24", "Max Results To Return": "50"}
 
 
-def _gets(session: ProductSession) -> list:
+def _gets(session: ProductSession) -> list[Any]:
     return [r.request for r in session.request_history if r.request.method.value == "GET"]
 
 
-def test_search_audit_events_retries_and_reads_all_pages(run: Callable, session: ProductSession, answers: list) -> None:
+def test_search_audit_events_retries_and_reads_all_pages(
+    run: Callable[..., Action], session: ProductSession, answers: list[Any]
+) -> None:
     pages = [
         [
             {
@@ -57,6 +61,6 @@ def test_search_audit_events_retries_and_reads_all_pages(run: Callable, session:
     assert all(r.url.path == "/api/events/audit" for r in requests)
 
 
-def test_search_audit_events_refuses_a_wrong_period(run: Callable) -> None:
+def test_search_audit_events_refuses_a_wrong_period(run: Callable[..., Action]) -> None:
     action = run(SearchAuditEvents, {"Hours Back": "0", "Max Results To Return": "50"})
     assert action.execution_state == ExecutionState.FAILED
