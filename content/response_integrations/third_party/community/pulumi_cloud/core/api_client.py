@@ -46,7 +46,8 @@ def validate_response(response: requests.Response, params: IntegrationParameters
     except requests.HTTPError as error:
         detail = response.text
         for secret in (params.access_token,):
-            detail = detail.replace(secret, "***")
+            if secret:
+                detail = detail.replace(secret, "***")
         raise PulumiCloudError(f"{error}: {detail[:MAX_ERROR_LENGTH]}") from error
 
 
