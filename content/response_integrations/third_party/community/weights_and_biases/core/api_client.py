@@ -133,7 +133,7 @@ class WeightsAndBiasesApiClient:
             results.extend(
                 entry
                 for entry in body.get("audit_logs") or []
-                if start <= dt.datetime.fromisoformat(entry["timestamp"]) <= end
+                if entry.get("timestamp") and start <= dt.datetime.fromisoformat(entry["timestamp"]) <= end
             )
             if not body.get("next_cursor"):
                 break
