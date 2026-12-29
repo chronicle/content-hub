@@ -1,30 +1,30 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
+from integration_testing.platform.script_output import MockActionOutput
+from integration_testing.request import MockRequest
 from TIPCommon.base.action import ExecutionState
 
-from odoo.actions.search_record_changes import SearchRecordChanges
-from odoo.actions.search_user_sessions import SearchUserSessions
+from ...actions import search_record_changes, search_user_sessions
+from ..core.product import Odoo
+from ..core.session import OdooSession
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from TIPCommon.base.action import Action
-
-    from odoo.tests.conftest import ProductSession
-
 PARAMETERS = {"Hours Back": "24", "Max Results To Return": "50"}
 
 
-def _posts(session: ProductSession) -> list[Any]:
+def _requests(session: OdooSession) -> list[MockRequest]:
     return [r.request for r in session.request_history if r.request.method.value == "POST"]
 
 
 def test_search_user_sessions_retries_and_reads_all_pages(
-    run: Callable[..., Action], session: ProductSession, answers: list[Any]
+    run: Callable[..., None], script_session: OdooSession, action_output: MockActionOutput, product: Odoo
 ) -> None:
-    pages = [
+    product.add_answer({}, status=429)
+    for body in [
         [
             {
                 "id": 1,
@@ -40,26 +40,27 @@ def test_search_user_sessions_retries_and_reads_all_pages(
                 "revoked": False,
             }
         ]
-    ]
-    answers.extend([(429, {}), *((200, page) for page in pages)])
-    action = run(SearchUserSessions, PARAMETERS)
-    assert action.execution_state == ExecutionState.COMPLETED
-    assert action.output_message.startswith("Found 1 user sessions")
-    assert len(action.json_results) == 1
-    requests = _posts(session)
-    assert len(requests) == len(pages) + 1
+    ]:
+        product.add_answer(body)
+    run(search_user_sessions, PARAMETERS)
+    assert action_output.results.execution_state == ExecutionState.COMPLETED
+    assert action_output.results.output_message.startswith("Found 1 user sessions")
+    assert len(action_output.results.json_output.json_result) == 1
+    requests = _requests(script_session)
+    assert len(requests) == 2
     assert all(r.url.path == "/json/2/res.device.log/search_read" for r in requests)
 
 
-def test_search_user_sessions_refuses_a_wrong_period(run: Callable[..., Action]) -> None:
-    action = run(SearchUserSessions, {"Hours Back": "0", "Max Results To Return": "50"})
-    assert action.execution_state == ExecutionState.FAILED
+def test_search_user_sessions_refuses_a_wrong_period(run: Callable[..., None], action_output: MockActionOutput) -> None:
+    run(search_user_sessions, PARAMETERS | {"Hours Back": "0"})
+    assert action_output.results.execution_state == ExecutionState.FAILED
 
 
 def test_search_record_changes_retries_and_reads_all_pages(
-    run: Callable[..., Action], session: ProductSession, answers: list[Any]
+    run: Callable[..., None], script_session: OdooSession, action_output: MockActionOutput, product: Odoo
 ) -> None:
-    pages = [
+    product.add_answer({}, status=429)
+    for body in [
         [
             {
                 "id": 39,
@@ -73,17 +74,19 @@ def test_search_record_changes_retries_and_reads_all_pages(
                 "tracking_value_ids": [6],
             }
         ]
-    ]
-    answers.extend([(429, {}), *((200, page) for page in pages)])
-    action = run(SearchRecordChanges, PARAMETERS)
-    assert action.execution_state == ExecutionState.COMPLETED
-    assert action.output_message.startswith("Found 1 record changes")
-    assert len(action.json_results) == 1
-    requests = _posts(session)
-    assert len(requests) == len(pages) + 1
+    ]:
+        product.add_answer(body)
+    run(search_record_changes, PARAMETERS)
+    assert action_output.results.execution_state == ExecutionState.COMPLETED
+    assert action_output.results.output_message.startswith("Found 1 record changes")
+    assert len(action_output.results.json_output.json_result) == 1
+    requests = _requests(script_session)
+    assert len(requests) == 2
     assert all(r.url.path == "/json/2/mail.message/search_read" for r in requests)
 
 
-def test_search_record_changes_refuses_a_wrong_period(run: Callable[..., Action]) -> None:
-    action = run(SearchRecordChanges, {"Hours Back": "0", "Max Results To Return": "50"})
-    assert action.execution_state == ExecutionState.FAILED
+def test_search_record_changes_refuses_a_wrong_period(
+    run: Callable[..., None], action_output: MockActionOutput
+) -> None:
+    run(search_record_changes, PARAMETERS | {"Hours Back": "0"})
+    assert action_output.results.execution_state == ExecutionState.FAILED
