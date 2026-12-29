@@ -6,21 +6,20 @@ with automatic refresh and encrypted storage.
 from __future__ import annotations
 
 import urllib.parse
-from typing import Any
 
 import requests
+from .constants import DEFAULT_REQUEST_TIMEOUT, ENDPOINTS, PING
 from TIPCommon.oauth import (
+    DB_TOKEN_KEY,
     AuthorizedOauthClient,
     CredStorage,
-    DB_TOKEN_KEY,
     OAuthAdapter,
     OauthManager,
     OauthToken,
     Response,
 )
 from TIPCommon.smp_time import unix_now
-
-from .constants import DEFAULT_REQUEST_TIMEOUT, ENDPOINTS, PING
+from TIPCommon.types import SingleJson
 from .UtilsManager import compute_expiry
 from .VectraRUXExceptions import RefreshTokenException, UnauthorizeException
 
@@ -93,7 +92,7 @@ class VectraOAuthAdapter(OAuthAdapter):
         api_root: str,
         client_id: str,
         client_secret: str,
-        verify_ssl: bool = False,
+        verify_ssl: bool = True,
     ) -> None:
         """Initialize the VectraRUX OAuth adapter.
 
@@ -162,7 +161,7 @@ class VectraOAuthAdapter(OAuthAdapter):
         self,
         body: dict[str, str] | str,
         auth: tuple[str, str] | None = None,
-    ) -> dict[str, Any]:
+    ) -> SingleJson:
         """Send the token request and return the parsed JSON response.
 
         Args:
@@ -190,7 +189,7 @@ class VectraOAuthAdapter(OAuthAdapter):
             error_msg = "An error occurred"
             try:
                 error_msg = response.json().get("error", error_msg)
-            except Exception:
+            except (ValueError, requests.exceptions.JSONDecodeError):
                 pass
 
             if auth is None:
@@ -203,7 +202,7 @@ class VectraOAuthAdapter(OAuthAdapter):
 
         return response.json()
 
-    def _build_token(self, response_data: dict[str, Any]) -> OauthToken:
+    def _build_token(self, response_data: SingleJson) -> OauthToken:
         """Build an OauthToken from a token endpoint response.
 
         Args:

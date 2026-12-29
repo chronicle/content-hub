@@ -4,17 +4,17 @@ import types
 from typing import Any
 
 import pytest
-
-from constants import DEFAULT_DEVICE_PRODUCT, RULE_GENERATOR, SEVERITY_MAP
-from datamodels import DetectionEvent
-from tests.common import load_connector
-from tests.core.product import VectraProduct, detection_event
-from tests.core.session import MockVectraSession
-from tests.test_connectors.conftest import run_connector
+from vectra_rux.core.constants import DEFAULT_DEVICE_PRODUCT, RULE_GENERATOR, SEVERITY_MAP
+from vectra_rux.core.datamodels import DetectionEvent
 from TIPCommon.smp_io import write_ids
 from UtilsManager import get_detection_alert_id
-from VectraRUXExceptions import InvalidIntegerException, VectraRUXException
-from VectraRUXParser import VectraRUXParser
+from vectra_rux.core.VectraRUXExceptions import InvalidIntegerException, VectraRUXException
+from vectra_rux.core.VectraRUXParser import VectraRUXParser
+
+from vectra_rux.tests.common import load_connector
+from vectra_rux.tests.core.product import VectraProduct, detection_event
+from vectra_rux.tests.core.session import MockVectraSession
+from vectra_rux.tests.test_connectors.conftest import run_connector
 
 CONNECTOR_NAME = "Vectra RUX - Detection Events Connector"
 
@@ -280,6 +280,7 @@ class TestGetSiemplifySeverity:
     ) -> None:
         event = build_event(type="host", src_host={"urgency_score": urgency_score})
         assert event.get_siemplify_severity() == expected_severity
+
 
 class TestCreateEvent:
     """`create_event` derives `name`/`CategoryOutcome` with an `or` fallback

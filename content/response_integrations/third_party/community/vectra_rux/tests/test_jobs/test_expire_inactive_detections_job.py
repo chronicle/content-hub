@@ -4,14 +4,14 @@ import json
 from typing import Any
 
 import pytest
+from vectra_rux.core.constants import CASES_TIMESTAMP_DB_KEY
+from vectra_rux.core.VectraRUXExceptions import InvalidIntegerException, VectraRUXException
 
-from constants import CASES_TIMESTAMP_DB_KEY
-from tests.common import load_job
-from tests.core.case import cyber_alert, soar_case
-from tests.core.product import VectraProduct
-from tests.core.session import MockVectraSession
-from tests.test_jobs.conftest import run_job
-from VectraRUXExceptions import InvalidIntegerException, VectraRUXException
+from vectra_rux.tests.common import load_job
+from vectra_rux.tests.core.case import cyber_alert, soar_case
+from vectra_rux.tests.core.product import VectraProduct
+from vectra_rux.tests.core.session import MockVectraSession
+from vectra_rux.tests.test_jobs.conftest import run_job
 
 JOB_NAME = "Vectra RUX - Expire Inactive Detections Job"
 

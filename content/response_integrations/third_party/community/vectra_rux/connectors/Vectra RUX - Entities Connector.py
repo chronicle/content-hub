@@ -2,11 +2,16 @@ from __future__ import annotations
 
 import sys
 
+from ..core.constants import (
+    CONNECTOR_NAME,
+    DEFAULT_ENTITY_TYPE,
+    DEFAULT_TIME_FRAME,
+    MAX_IDS,
+)
 from EnvironmentCommon import GetEnvironmentCommonFactory
 from soar_sdk.SiemplifyConnectors import SiemplifyConnectorExecution
 from soar_sdk.SiemplifyConnectorsDataModel import AlertInfo
 from soar_sdk.SiemplifyUtils import output_handler, unix_now
-
 from TIPCommon.consts import UNIX_FORMAT
 from TIPCommon.extraction import extract_connector_param
 from TIPCommon.smp_io import read_ids, write_ids
@@ -16,13 +21,6 @@ from TIPCommon.smp_time import (
     save_timestamp,
 )
 from TIPCommon.utils import is_overflowed
-
-from ..core.constants import (
-    CONNECTOR_NAME,
-    DEFAULT_ENTITY_TYPE,
-    DEFAULT_TIME_FRAME,
-    MAX_IDS,
-)
 from ..core.UtilsManager import validate_integer, validate_limit_param
 from ..core.VectraRUXExceptions import VectraRUXException
 from ..core.VectraRUXManager import VectraRUXManager
@@ -46,12 +44,11 @@ def validate_input_params(
     if entity_type not in {"account", "host"}:
         raise VectraRUXException("Entity type should be one of the ['Account', 'Host']")
 
-    if hours_backwards:
-        hours_backwards = validate_integer(
-            hours_backwards,
-            zero_allowed=True,
-            field_name="Max Hours Backwards",
-        )
+    hours_backwards = validate_integer(
+        hours_backwards.strip() or str(DEFAULT_TIME_FRAME),
+        zero_allowed=True,
+        field_name="Max Hours Backwards",
+    )
     limit = validate_integer(
         validate_limit_param(limit),
         zero_allowed=True,

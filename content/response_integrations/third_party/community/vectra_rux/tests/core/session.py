@@ -5,7 +5,7 @@ from typing import Any
 
 import requests
 
-from tests.core.product import VectraProduct, mock
+from vectra_rux.tests.core.product import VectraProduct, mock
 
 API_NAME_TO_PATH = {
     "PING": re.compile(r"/oauth2/token/?$"),

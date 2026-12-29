@@ -1,9 +1,5 @@
 from __future__ import annotations
 
-from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
-from soar_sdk.SiemplifyAction import SiemplifyAction
-from soar_sdk.SiemplifyUtils import output_handler
-
 from ..core.constants import (
     COMMON_ACTION_ERROR_MESSAGE,
     INTEGRATION_NAME,
@@ -11,8 +7,11 @@ from ..core.constants import (
     RESULT_VALUE_FALSE,
     RESULT_VALUE_TRUE,
 )
+from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
+from soar_sdk.SiemplifyAction import SiemplifyAction
+from soar_sdk.SiemplifyUtils import output_handler
 from ..core.UtilsManager import get_integration_params, validate_integer
-from ..core.VectraRUXExceptions import InvalidIntegerException, VectraRUXException, ItemNotFoundException
+from ..core.VectraRUXExceptions import InvalidIntegerException, ItemNotFoundException, VectraRUXException
 from ..core.VectraRUXManager import VectraRUXManager
 
 

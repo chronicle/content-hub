@@ -3,11 +3,6 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
-from soar_sdk.SiemplifyAction import SiemplifyAction
-from soar_sdk.SiemplifyUtils import output_handler
-from TIPCommon.transformation import construct_csv
-
 from ..core.constants import (
     COMMON_ACTION_ERROR_MESSAGE,
     LIST_DETECTIONS_SCRIPT_NAME,
@@ -15,12 +10,16 @@ from ..core.constants import (
     RESULT_VALUE_TRUE,
     URL_API_VERSION,
 )
+from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
+from soar_sdk.SiemplifyAction import SiemplifyAction
+from soar_sdk.SiemplifyUtils import output_handler
+from TIPCommon.transformation import construct_csv
 from ..core.UtilsManager import (
-    extract_fields, 
-    get_integration_params, 
-    validate_limit_param, 
-    validate_integer, 
+    extract_fields,
+    get_integration_params,
     process_action_parameter,
+    validate_integer,
+    validate_limit_param,
 )
 from ..core.VectraRUXExceptions import InvalidIntegerException, VectraRUXException
 from ..core.VectraRUXManager import VectraRUXManager

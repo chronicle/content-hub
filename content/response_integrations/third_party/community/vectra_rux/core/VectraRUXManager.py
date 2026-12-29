@@ -7,8 +7,6 @@ from datetime import datetime
 from typing import Any
 
 import requests
-from TIPCommon.oauth import CredStorage
-
 from .constants import (
     ADD_NOTE_API_NAME,
     ASSIGN_ENTITY_API_NAME,
@@ -28,8 +26,8 @@ from .constants import (
     GROUP_TYPE_FIELD_MAPPING,
     INVESTIGATION_RESULTS_DATA_KEY,
     LIST_ASSIGNMENTS_API_NAME,
-    LIST_DETECTIONS_API_NAME,
     LIST_DETECTION_EVENTS_API_NAME,
+    LIST_DETECTIONS_API_NAME,
     LIST_ENTITIES_API_NAME,
     LIST_ENTITY_API_NAME,
     LIST_ENTITY_DETECTIONS_API_NAME,
@@ -64,6 +62,8 @@ from .datamodels import (
     Note,
     User,
 )
+from TIPCommon.oauth import CredStorage
+from TIPCommon.types import SingleJson
 from .UtilsManager import (
     HandleExceptions,
     generate_encryption_key,
@@ -82,7 +82,7 @@ from .VectraRUXParser import VectraRUXParser
 
 
 class VectraRUXManager:
-    def __init__(self, api_root: str, client_id: str, client_secret: str, siemplify: Any = None) -> None:
+    def __init__(self, api_root: str, client_id: str, client_secret: str, siemplify: Any = None, verify_ssl: bool = True) -> None:
         """Initializes an object of the VectraRUXManager class.
 
         Args:
@@ -90,6 +90,7 @@ class VectraRUXManager:
             client_id (str): API token of the VectraRUX account.
             siemplify (object, optional): An instance of the SDK SiemplifyConnectorExecution class.
                 Defaults to None.
+            verify_ssl (bool, optional): Whether to verify SSL certificates. Defaults to True.
 
         """
         self.api_root = api_root
@@ -109,7 +110,7 @@ class VectraRUXManager:
             api_root=self.api_root,
             client_id=self.client_id,
             client_secret=self.client_secret,
-            verify_ssl=False,
+            verify_ssl=verify_ssl,
         )
         cred_storage_cls = (
             JobCredStorage
@@ -150,11 +151,11 @@ class VectraRUXManager:
         method: str,
         url: str,
         result_key: str = "results",
-        params: dict[str, Any] | None = None,
-        body: dict[str, Any] | None = None,
+        params: SingleJson | None = None,
+        body: SingleJson | None = None,
         limit: int = DEFAULT_RESULTS_LIMIT,
         is_connector_request: bool = False,
-    ) -> list[dict[str, Any]]:
+    ) -> list[SingleJson]:
         """Paginate the results.
 
         Args:
@@ -211,8 +212,8 @@ class VectraRUXManager:
         api_name: str,
         method: str,
         url: str,
-        params: dict[str, Any] | None = None,
-        body: dict[str, Any] | None = None,
+        params: SingleJson | None = None,
+        body: SingleJson | None = None,
         retry_count: int = RETRY_COUNT,
         retry_count_token: int = RETRY_COUNT_TOKEN,
         **kwargs: Any,
@@ -350,9 +351,9 @@ class VectraRUXManager:
 
     def get_assignment_list(
         self,
-        query_params: dict[str, Any],
+        query_params: SingleJson,
         max_assignment_to_return: int,
-    ) -> tuple[list[Assignment], list[dict[str, Any]]]:
+    ) -> tuple[list[Assignment], list[SingleJson]]:
         """Retrieves a list of assignments based on the provided query parameters.
 
         Args:
@@ -517,7 +518,7 @@ class VectraRUXManager:
         )
         return response.get("tags", None)
 
-    def update_tags(self, entity_type: str, entity_id: str | int, entity_tags: list[str]) -> dict[str, Any]:
+    def update_tags(self, entity_type: str, entity_id: str | int, entity_tags: list[str]) -> SingleJson:
         """Updates the tags for a given entity.
 
         Args:
@@ -584,7 +585,7 @@ class VectraRUXManager:
 
         return response
 
-    def get_user_list(self, limit: int, **kwargs: Any) -> tuple[list[User], list[dict[str, Any]]]:
+    def get_user_list(self, limit: int, **kwargs: Any) -> tuple[list[User], list[SingleJson]]:
         """Retrieves a list of users from the VectraRUX.
 
         Args:
@@ -619,7 +620,7 @@ class VectraRUXManager:
 
         return user_objects, response
 
-    def describe_assignment(self, assignment_id: str | int) -> tuple[dict[str, Any], Assignment]:
+    def describe_assignment(self, assignment_id: str | int) -> tuple[SingleJson, Assignment]:
         """Describes a assignment.
 
         Args:
@@ -644,7 +645,7 @@ class VectraRUXManager:
         limit: int,
         group_type: str,
         **kwargs: Any,
-    ) -> tuple[list[Group], list[dict[str, Any]]]:
+    ) -> tuple[list[Group], list[SingleJson]]:
         """Get a list of groups from VectraRUX.
 
         Args:
@@ -679,7 +680,7 @@ class VectraRUXManager:
             group_objects.append(self.parser.build_group_object(group))
         return group_objects, response
 
-    def get_specific_entity_info(self, entity_type: str, entity_id: str | int) -> dict[str, Any]:
+    def get_specific_entity_info(self, entity_type: str, entity_id: str | int) -> SingleJson:
         """Get assignment information.
 
         Args:
@@ -746,7 +747,7 @@ class VectraRUXManager:
 
         return self.parser.build_note_object(response)
 
-    def remove_note(self, entity_type: str, entity_id: str | int, note_id: str | int) -> dict[str, Any]:
+    def remove_note(self, entity_type: str, entity_id: str | int, note_id: str | int) -> SingleJson:
         """Removes a note from an entity.
 
         Args:
@@ -843,7 +844,7 @@ class VectraRUXManager:
 
         return self.parser.build_note_object(response)
 
-    def list_tags(self, entity_id: str | int, entity_type: str) -> dict[str, Any]:
+    def list_tags(self, entity_id: str | int, entity_type: str) -> SingleJson:
         """Retrieves the list of tags for a given entity.
 
         Args:
@@ -871,7 +872,7 @@ class VectraRUXManager:
         entity_type: str,
         entity_id: str | int,
         unresolved_priority: bool,
-    ) -> dict[str, Any]:
+    ) -> SingleJson:
         """Sets the unresolved priority flag on a given entity.
 
         Args:
@@ -906,7 +907,7 @@ class VectraRUXManager:
 
         return response
 
-    def set_detection_status(self, detection_ids: list[str], investigation_status: str) -> dict[str, Any]:
+    def set_detection_status(self, detection_ids: list[str], investigation_status: str) -> SingleJson:
         """Sets the investigation status for the given detection IDs.
 
         Args:
@@ -938,7 +939,7 @@ class VectraRUXManager:
 
         return response
 
-    def close_detections(self, detection_ids: list[str], reason: str) -> dict[str, Any]:
+    def close_detections(self, detection_ids: list[str], reason: str) -> SingleJson:
         """Closes the given detection IDs with the provided reason.
 
         Args:
@@ -967,7 +968,7 @@ class VectraRUXManager:
 
         return response
 
-    def open_detections(self, detection_ids: list[str]) -> dict[str, Any]:
+    def open_detections(self, detection_ids: list[str]) -> SingleJson:
         """Re-opens the given detection IDs.
 
         Args:
@@ -995,7 +996,7 @@ class VectraRUXManager:
 
         return response
 
-    def set_detection_ticket(self, detection_ids: list[str], external_reference_id: str) -> dict[str, Any]:
+    def set_detection_ticket(self, detection_ids: list[str], external_reference_id: str) -> SingleJson:
         """Sets the external reference ID for the given detection IDs.
 
         Args:
@@ -1032,7 +1033,7 @@ class VectraRUXManager:
         entity_type: str,
         entity_id: str | int,
         external_reference_id: str,
-    ) -> dict[str, Any]:
+    ) -> SingleJson:
         """Sets the external reference ID for the given entity.
 
         Args:
@@ -1064,7 +1065,7 @@ class VectraRUXManager:
 
         return response
 
-    def query_investigation(self, query: str, version: str | None = None) -> dict[str, Any]:
+    def query_investigation(self, query: str, version: str | None = None) -> SingleJson:
         """Starts a query investigation.
 
         Args:
@@ -1128,7 +1129,7 @@ class VectraRUXManager:
         self,
         user_id: str | int,
         assignment_id: str | int,
-    ) -> tuple[dict[str, Any], Assignment]:
+    ) -> tuple[SingleJson, Assignment]:
         """Update assignment with user ID.
 
         Args:
@@ -1259,7 +1260,7 @@ class VectraRUXManager:
         group_id: str | int,
         members: list[str | int],
         membership_action: str = "append",
-    ) -> dict[str, Any]:
+    ) -> SingleJson:
         """Assigns members to a group.
 
         Args:
@@ -1293,7 +1294,7 @@ class VectraRUXManager:
         )
         return response
 
-    def get_group_members(self, group_id: str | int) -> dict[str, Any]:
+    def get_group_members(self, group_id: str | int) -> SingleJson:
         """Retrieves the details of a group.
 
         Args:
@@ -1513,7 +1514,6 @@ class VectraRUXManager:
                 return new_events, latest_checkpoint
 
             params = {**params, "from": next_checkpoint}
-
 
     @staticmethod
     def _is_duplicate(_id: str, existing_ids: set[str], duplicates: list[str]) -> bool:

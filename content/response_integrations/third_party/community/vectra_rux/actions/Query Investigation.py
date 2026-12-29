@@ -2,16 +2,15 @@ from __future__ import annotations
 
 import json
 
-from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
-from soar_sdk.SiemplifyAction import SiemplifyAction
-from soar_sdk.SiemplifyUtils import output_handler
-
 from ..core.constants import (
     COMMON_ACTION_ERROR_MESSAGE,
     QUERY_INVESTIGATION_SCRIPT_NAME,
     RESULT_VALUE_FALSE,
     RESULT_VALUE_TRUE,
 )
+from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
+from soar_sdk.SiemplifyAction import SiemplifyAction
+from soar_sdk.SiemplifyUtils import output_handler
 from ..core.UtilsManager import get_integration_params
 from ..core.VectraRUXExceptions import VectraRUXException
 from ..core.VectraRUXManager import VectraRUXManager

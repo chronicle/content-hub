@@ -2,18 +2,17 @@ from __future__ import annotations
 
 import json
 
-from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
-from soar_sdk.SiemplifyAction import SiemplifyAction
-from soar_sdk.SiemplifyUtils import output_handler
-
 from ..core.constants import (
     CLOSE_DETECTIONS_SCRIPT_NAME,
     COMMON_ACTION_ERROR_MESSAGE,
     RESULT_VALUE_FALSE,
     RESULT_VALUE_TRUE,
 )
+from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
+from soar_sdk.SiemplifyAction import SiemplifyAction
+from soar_sdk.SiemplifyUtils import output_handler
 from ..core.UtilsManager import get_integration_params, process_action_parameter_integer
-from ..core.VectraRUXExceptions import InvalidIntegerException, VectraRUXException, ItemNotFoundException
+from ..core.VectraRUXExceptions import InvalidIntegerException, ItemNotFoundException, VectraRUXException
 from ..core.VectraRUXManager import VectraRUXManager
 
 
@@ -65,7 +64,7 @@ def main() -> None:
     
     except ItemNotFoundException as e:
         status = EXECUTION_STATE_FAILED
-        output_message = f"Invalid Detection IDs found. Provide existing Detection IDs."
+        output_message = "Invalid Detection IDs found. Provide existing Detection IDs."
         result_value = RESULT_VALUE_FALSE
         siemplify.LOGGER.error(output_message)
         siemplify.LOGGER.exception(e)

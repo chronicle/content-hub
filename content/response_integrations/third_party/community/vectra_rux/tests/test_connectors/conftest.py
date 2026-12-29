@@ -5,7 +5,6 @@ import types
 from typing import Any
 
 import pytest
-
 from SiemplifyConnectors import SiemplifyConnectorExecution
 
 CONNECTOR_IDENTIFIER = "vectra-rux-detection-events-connector-test"

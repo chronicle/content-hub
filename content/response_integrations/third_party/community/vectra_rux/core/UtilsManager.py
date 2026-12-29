@@ -8,6 +8,7 @@ import re
 from collections.abc import Callable
 from typing import Any
 
+from .constants import *
 from soar_sdk.SiemplifyUtils import (
     convert_datetime_to_unix_time,
     convert_string_to_unix_time,
@@ -15,8 +16,6 @@ from soar_sdk.SiemplifyUtils import (
     unix_now,
     utc_now,
 )
-
-from .constants import *
 from .VectraRUXExceptions import *
 
 
@@ -597,6 +596,7 @@ def get_alert_id(
 ) -> str:
     return f"{entity_type}#{entity_id}-{last_modified_timestamp}"
 
+
 def get_detection_alert_id(detection_id: str, event_id: str) -> str:
     return f"{DETECTION_ALERT_ID_PREFIX}{detection_id}-{event_id}"
 
@@ -769,7 +769,8 @@ def expire_inactive_detections(
                     closed_alerts_count += 1
                 except Exception as e:
                     siemplify.LOGGER.error(
-                        f"Exception occured as alert - {alert_identifier} is already closed. Hence, Skipping to closing this alert",
+                        f"Exception occured as alert - {alert_identifier} is already closed. "
+                        "Hence, Skipping to closing this alert",
                     )
                     siemplify.LOGGER.error(f"Exception - {e}")
 
@@ -812,7 +813,8 @@ def get_case_alerts_by_detection_id(
     for alert in entities.get("cyber_alerts", []):
         if alert.get("additional_properties", {}).get("DeviceProduct") not in product_names:
             siemplify.LOGGER.info(
-                f"Case - {o_case}, Alert - {alert.get('identifier')} does not fall under the Product names - {product_names}.",
+                f"Case - {o_case}, Alert - {alert.get('identifier')} does not fall under the Product names - "
+                f"{product_names}.",
             )
             continue
 
@@ -1405,8 +1407,8 @@ def close_previous_alerts_for_expired_detections(
                 )
                 try:
                     siemplify.add_comment(
-                        f"Failed to auto-close this alert as outdated - see job logs "
-                        f"for details.",
+                        "Failed to auto-close this alert as outdated - see job logs "
+                        "for details.",
                         case_id,
                         alert_identifier=alert_identifier,
                     )
@@ -1423,6 +1425,7 @@ def close_previous_alerts_for_expired_detections(
     )
 
     return last_case_timestamp, failed_alerts_count
+
 
 def clear_empty_cases(
     siemplify: Any,

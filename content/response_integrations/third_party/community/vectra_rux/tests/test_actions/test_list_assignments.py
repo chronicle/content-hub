@@ -1,14 +1,14 @@
 from __future__ import annotations
 
+import json
 from typing import Any
 
-import json
+from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
 
-from ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
-from tests.common import load_action
-from tests.conftest import run_action
-from tests.core.product import VectraProduct
-from tests.core.session import MockVectraSession
+from vectra_rux.tests.common import load_action
+from vectra_rux.tests.conftest import run_action
+from vectra_rux.tests.core.product import VectraProduct
+from vectra_rux.tests.core.session import MockVectraSession
 
 
 class TestListAssignments:

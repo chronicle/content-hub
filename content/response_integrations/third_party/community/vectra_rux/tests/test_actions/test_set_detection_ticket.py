@@ -2,11 +2,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
-from tests.common import load_action
-from tests.conftest import run_action
-from tests.core.product import VectraProduct
-from tests.core.session import MockVectraSession
+from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
+
+from vectra_rux.tests.common import load_action
+from vectra_rux.tests.conftest import run_action
+from vectra_rux.tests.core.product import VectraProduct
+from vectra_rux.tests.core.session import MockVectraSession
 
 DEFAULT_PARAMETERS = {"Detection IDs": "101,102", "External Reference ID": "12345"}
 

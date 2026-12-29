@@ -2,11 +2,17 @@ from __future__ import annotations
 
 import sys
 
+from ..core.constants import (
+    DEFAULT_DETECTION_EVENTS_ENTITY_TYPES,
+    DEFAULT_TIME_FRAME,
+    DETECTIONS_CONNECTOR_NAME,
+    MAX_DETECTION_EVENTS_HOURS_BACKWARDS,
+    MAX_IDS,
+)
 from EnvironmentCommon import GetEnvironmentCommonFactory
 from soar_sdk.SiemplifyConnectors import SiemplifyConnectorExecution
 from soar_sdk.SiemplifyConnectorsDataModel import AlertInfo
 from soar_sdk.SiemplifyUtils import output_handler, unix_now
-
 from TIPCommon.consts import UNIX_FORMAT
 from TIPCommon.extraction import extract_connector_param
 from TIPCommon.smp_io import read_ids, write_ids
@@ -16,14 +22,6 @@ from TIPCommon.smp_time import (
     save_timestamp,
 )
 from TIPCommon.utils import is_overflowed
-
-from ..core.constants import (
-    DEFAULT_DETECTION_EVENTS_ENTITY_TYPES,
-    DEFAULT_TIME_FRAME,
-    DETECTIONS_CONNECTOR_NAME,
-    MAX_DETECTION_EVENTS_HOURS_BACKWARDS,
-    MAX_IDS,
-)
 from ..core.UtilsManager import validate_integer, validate_limit_param
 from ..core.VectraRUXExceptions import VectraRUXException
 from ..core.VectraRUXManager import VectraRUXManager
@@ -41,16 +39,15 @@ def validate_input_params(
         raise VectraRUXException("Entity type should be one of the ['Account', 'Host']")
     entity_type = ",".join(entity_types)
 
-    if hours_backwards:
-        hours_backwards = validate_integer(
-            hours_backwards,
-            zero_allowed=True,
-            field_name="Max Hours Backwards",
+    hours_backwards = validate_integer(
+        hours_backwards.strip() or str(DEFAULT_TIME_FRAME),
+        zero_allowed=True,
+        field_name="Max Hours Backwards",
+    )
+    if hours_backwards > MAX_DETECTION_EVENTS_HOURS_BACKWARDS:
+        raise VectraRUXException(
+            f"'Max Hours Backwards' must not exceed {MAX_DETECTION_EVENTS_HOURS_BACKWARDS} hours (5 days).",
         )
-        if hours_backwards > MAX_DETECTION_EVENTS_HOURS_BACKWARDS:
-            raise VectraRUXException(
-                f"'Max Hours Backwards' must not exceed {MAX_DETECTION_EVENTS_HOURS_BACKWARDS} hours (5 days).",
-            )
     limit = validate_integer(
         validate_limit_param(limit),
         zero_allowed=True,

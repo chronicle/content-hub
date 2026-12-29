@@ -4,9 +4,6 @@ import re
 import uuid
 from typing import Any
 
-from soar_sdk.SiemplifyUtils import convert_string_to_unix_time
-from TIPCommon.transformation import add_prefix_to_dict, dict_to_flat, flat_dict_to_csv
-
 from .constants import (
     DEFAULT_DEVICE_PRODUCT,
     DEFAULT_DEVICE_VENDOR,
@@ -15,22 +12,25 @@ from .constants import (
     URL_API_VERSION,
     VECTRA_RUX,
 )
+from soar_sdk.SiemplifyUtils import convert_string_to_unix_time
+from TIPCommon.transformation import add_prefix_to_dict, dict_to_flat, flat_dict_to_csv
+from TIPCommon.types import SingleJson
 from .UtilsManager import get_alert_id, get_detection_alert_id
 
 
 class BaseModel:
     """Base model for inheritance"""
 
-    def __init__(self, raw_data: dict[str, Any]) -> None:
+    def __init__(self, raw_data: SingleJson) -> None:
         self.raw_data = raw_data
 
-    def to_json(self) -> dict[str, Any]:
+    def to_json(self) -> SingleJson:
         return self.raw_data
 
-    def to_csv(self) -> dict[str, Any] | list[str]:
+    def to_csv(self) -> SingleJson | list[str]:
         return dict_to_flat(self.to_json())
 
-    def to_enrichment_data(self, prefix: str | None = None) -> dict[str, Any]:
+    def to_enrichment_data(self, prefix: str | None = None) -> SingleJson:
         data = dict_to_flat(self.raw_data)
         return add_prefix_to_dict(data, prefix) if prefix else data
 
@@ -38,12 +38,12 @@ class BaseModel:
 class Assignment(BaseModel):
     def __init__(
         self,
-        raw_data: dict[str, Any],
+        raw_data: SingleJson,
         assignment_id: str | int | None,
-        assigned_by: dict[str, Any] | None,
-        assigned_to: dict[str, Any] | None,
-        resolved_by: dict[str, Any] | None,
-        outcome: dict[str, Any] | None,
+        assigned_by: SingleJson | None,
+        assigned_to: SingleJson | None,
+        resolved_by: SingleJson | None,
+        outcome: SingleJson | None,
         account_id: str | int | None,
         host_id: str | int | None,
         note_title: str | None,
@@ -58,7 +58,7 @@ class Assignment(BaseModel):
         self.host_id = host_id
         self.note_title = None if note_title == "" else note_title
 
-    def list_assignment_csv(self) -> dict[str, Any]:
+    def list_assignment_csv(self) -> SingleJson:
         result = {
             "Assignment ID": self.assignment_id,
             "Assigned User ID": self.assigned_to.get("id"),
@@ -107,7 +107,7 @@ class Assignment(BaseModel):
 class Detection(BaseModel):
     def __init__(
         self,
-        raw_data: dict[str, Any],
+        raw_data: SingleJson,
         detection_id: str | int,
         state: str,
         category: str,
@@ -174,7 +174,7 @@ class Detection(BaseModel):
             },
         )
 
-    def get_subset(self) -> dict[str, Any]:
+    def get_subset(self) -> SingleJson:
         return {
             "ID": self.detection_id,
             "Detection URL": self.detection_url,
@@ -187,7 +187,7 @@ class Detection(BaseModel):
 class Entity(BaseModel):
     def __init__(
         self,
-        raw_data: dict[str, Any],
+        raw_data: SingleJson,
         entity_id: str | int,
         name: str,
         entity_type: str,
@@ -306,7 +306,7 @@ class Entity(BaseModel):
         return SEVERITY_MAP.get(self.severity.lower(), -1)
 
     @staticmethod
-    def create_event(detection: dict[str, Any]) -> dict[str, Any]:
+    def create_event(detection: SingleJson) -> SingleJson:
         detection["name"] = detection["detection"]
         detection["StartTime"] = convert_string_to_unix_time(
             detection["first_timestamp"],
@@ -322,7 +322,7 @@ class User(BaseModel):
 
     def __init__(
         self,
-        raw_data: dict[str, Any],
+        raw_data: SingleJson,
         user_id: str | int,
         email: str,
         name: str,
@@ -347,7 +347,7 @@ class User(BaseModel):
         self.role = role
         self.last_login_timestamp = last_login_timestamp
 
-    def fetch_user_details(self) -> dict[str, Any]:
+    def fetch_user_details(self) -> SingleJson:
         """Fetches the user details.
 
         Returns:
@@ -368,7 +368,7 @@ class Group(BaseModel):
 
     def __init__(
         self,
-        raw_data: dict[str, Any],
+        raw_data: SingleJson,
         group_id: str | int,
         group_name: str,
         group_type: str,
@@ -393,7 +393,7 @@ class Group(BaseModel):
         self.description = description
         self.importance = importance
 
-    def fetch_group_details(self) -> dict[str, Any]:
+    def fetch_group_details(self) -> SingleJson:
         """Fetches the details of a group
 
         Returns:
@@ -426,7 +426,7 @@ class Note(BaseModel):
 
     def __init__(
         self,
-        raw_data: dict[str, Any],
+        raw_data: SingleJson,
         note_id: str | int,
         date_created: str,
         created_by: str,
@@ -452,7 +452,7 @@ class Note(BaseModel):
             },
         )
 
-    def list_entity_notes_csv(self) -> dict[str, Any]:
+    def list_entity_notes_csv(self) -> SingleJson:
         return {
             "Note ID": self.note_id,
             "Note": self.note,
@@ -461,7 +461,6 @@ class Note(BaseModel):
             "Modified Date": self.date_modified,
             "Modified By": self.modified_by,
         }
-    
     
     def update_entity_notes_csv(self) -> list[str]:
         return flat_dict_to_csv(
@@ -481,7 +480,7 @@ class InvestigationResult(BaseModel):
 
     def __init__(
         self,
-        raw_data: dict[str, Any],
+        raw_data: SingleJson,
         timestamp: str,
         identity_principal: str,
         operation: str,
@@ -510,7 +509,7 @@ class InvestigationResult(BaseModel):
         self.device_properties = device_properties
         self.extended_properties = extended_properties
 
-    def to_csv(self) -> dict[str, Any]:
+    def to_csv(self) -> SingleJson:
         return {
             "Operation": self.operation,
             "Identity Principal": self.identity_principal,
@@ -519,12 +518,13 @@ class InvestigationResult(BaseModel):
             "Client IP": self.client_ip,
         }
 
+
 class DetectionEvent(BaseModel):
     """Model for a single record returned by the events/detections endpoint"""
 
     def __init__(
         self,
-        raw_data: dict[str, Any],
+        raw_data: SingleJson,
         event_id: int,
         detection_id: int,
         entity_id: int,
@@ -625,12 +625,12 @@ class DetectionEvent(BaseModel):
         return alert_info
 
     @staticmethod
-    def _get_start_timestamp(flat_event: dict[str, Any]) -> str | None:
+    def _get_start_timestamp(flat_event: SingleJson) -> str | None:
         timestamp = flat_event.get("detail_first_timestamp") or flat_event.get("event_timestamp")
         return DetectionEvent._ensure_utc_timezone(timestamp)
 
     @staticmethod
-    def _get_end_timestamp(flat_event: dict[str, Any]) -> str | None:
+    def _get_end_timestamp(flat_event: SingleJson) -> str | None:
         timestamp = flat_event.get("detail_last_timestamp") or flat_event.get("event_timestamp")
         return DetectionEvent._ensure_utc_timezone(timestamp)
 
@@ -647,7 +647,7 @@ class DetectionEvent(BaseModel):
         return timestamp
 
     @staticmethod
-    def create_event(event: dict[str, Any]) -> dict[str, Any]:
+    def create_event(event: SingleJson) -> SingleJson:
         flat_event = dict_to_flat(event)
         event["name"] = event.get("detection_type") or f"Detection {event.get('detection_id')}"
         event["StartTime"] = convert_string_to_unix_time(

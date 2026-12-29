@@ -8,19 +8,19 @@ from typing import Any
 import pytest
 import requests
 
-STUBS_DIR = pathlib.Path(__file__).parent / "stubs"
-MANAGERS_DIR = pathlib.Path(__file__).parent.parent / "Managers"
-ACTIONS_DIR = pathlib.Path(__file__).parent.parent / "ActionsScripts"
+MANAGERS_DIR = pathlib.Path(__file__).parent.parent / "core"
+ACTIONS_DIR = pathlib.Path(__file__).parent.parent / "actions"
 REPO_ROOT = pathlib.Path(__file__).parent.parent
 
-for path in (STUBS_DIR, MANAGERS_DIR, ACTIONS_DIR, REPO_ROOT):
+for path in (MANAGERS_DIR, ACTIONS_DIR, REPO_ROOT):
     str_path = str(path)
     if str_path not in sys.path:
         sys.path.insert(0, str_path)
 
-from SiemplifyAction import SiemplifyAction  # noqa: E402
-from tests.core.product import VectraProduct  # noqa: E402
-from tests.core.session import MockVectraSession  # noqa: E402
+from soar_sdk.SiemplifyAction import SiemplifyAction  # noqa: E402
+
+from vectra_rux.tests.core.product import VectraProduct  # noqa: E402
+from vectra_rux.tests.core.session import MockVectraSession  # noqa: E402
 
 DEFAULT_CONFIG = {
     "API Root": "https://test.vectra.ai",

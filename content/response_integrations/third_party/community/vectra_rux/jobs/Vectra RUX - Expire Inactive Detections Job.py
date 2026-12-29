@@ -1,8 +1,5 @@
 from __future__ import annotations
 
-from soar_sdk.SiemplifyJob import SiemplifyJob
-from soar_sdk.SiemplifyUtils import unix_now
-
 from ..core.constants import (
     CASES_TIMESTAMP_DB_KEY,
     DEFAULT_HOURS_BACKWARDS,
@@ -11,6 +8,8 @@ from ..core.constants import (
     MAX_OPEN_CASES,
     UNIX_FORMAT,
 )
+from soar_sdk.SiemplifyJob import SiemplifyJob
+from soar_sdk.SiemplifyUtils import unix_now
 from ..core.UtilsManager import (
     expire_inactive_detections,
     get_last_success_time_for_job,
@@ -116,7 +115,8 @@ def main() -> None:
         # Check if required fields are provided or not
         if not (environments and product_names):
             raise VectraRUXException(
-                "The required parameter values cannot be empty. Please provide values for the following required parameters: ['Environments', 'Products'].",
+                "The required parameter values cannot be empty. Please provide values for the following "
+                "required parameters: ['Environments', 'Products'].",
             )
 
         cases_last_success_timestamp = get_last_success_time_for_job(

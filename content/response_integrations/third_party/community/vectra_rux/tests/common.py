@@ -5,9 +5,9 @@ import pathlib
 import sys
 import types
 
-ACTIONS_DIR = pathlib.Path(__file__).parent.parent / "ActionsScripts"
-CONNECTORS_DIR = pathlib.Path(__file__).parent.parent / "ConnectorsScripts"
-JOBS_DIR = pathlib.Path(__file__).parent.parent / "JobsScrips"
+ACTIONS_DIR = pathlib.Path(__file__).parent.parent / "actions"
+CONNECTORS_DIR = pathlib.Path(__file__).parent.parent / "connectors"
+JOBS_DIR = pathlib.Path(__file__).parent.parent / "jobs"
 
 
 def _load_module_from_path(path: pathlib.Path, module_name: str) -> types.ModuleType:
@@ -19,7 +19,7 @@ def _load_module_from_path(path: pathlib.Path, module_name: str) -> types.Module
 
 
 def load_action(action_name: str) -> types.ModuleType:
-    """Load an ActionsScripts/<action_name>.py module fresh for each call.
+    """Load an actions/<action_name>.py module fresh for each call.
 
     Action filenames contain spaces (e.g. "List Entities.py"), so they
     cannot be imported with a normal `import` statement.  A fresh module
@@ -34,7 +34,7 @@ def load_action(action_name: str) -> types.ModuleType:
 
 
 def load_connector(connector_name: str) -> types.ModuleType:
-    """Load a ConnectorsScripts/<connector_name>.py module fresh for each call.
+    """Load a connectors/<connector_name>.py module fresh for each call.
 
     Same rationale as `load_action`: connector filenames contain spaces, and
     a fresh module object avoids state (e.g. `connector_starting_time`)
@@ -48,7 +48,7 @@ def load_connector(connector_name: str) -> types.ModuleType:
 
 
 def load_job(job_name: str) -> types.ModuleType:
-    """Load a JobsScrips/<job_name>.py module fresh for each call.
+    """Load a jobs/<job_name>.py module fresh for each call.
 
     Same rationale as `load_action`/`load_connector`: job filenames contain
     spaces, and a fresh module object avoids state leaking between tests.

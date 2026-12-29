@@ -4,7 +4,6 @@ import types
 from typing import Any
 
 import pytest
-
 from _logger import StubLogger
 from SiemplifyJob import SiemplifyJob
 
