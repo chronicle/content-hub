@@ -1,29 +1,30 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
+from integration_testing.platform.script_output import MockActionOutput
+from integration_testing.request import MockRequest
 from TIPCommon.base.action import ExecutionState
 
-from blacklens.actions.search_alerts import SearchAlerts
+from ...actions import search_alerts
+from ..core.product import Blacklens
+from ..core.session import BlacklensSession
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from TIPCommon.base.action import Action
-
-    from blacklens.tests.conftest import ProductSession
-
 PARAMETERS = {"Hours Back": "24", "Max Results To Return": "50"}
 
 
-def _gets(session: ProductSession) -> list[Any]:
+def _requests(session: BlacklensSession) -> list[MockRequest]:
     return [r.request for r in session.request_history if r.request.method.value == "GET"]
 
 
 def test_search_alerts_retries_and_reads_all_pages(
-    run: Callable[..., Action], session: ProductSession, answers: list[Any]
+    run: Callable[..., None], script_session: BlacklensSession, action_output: MockActionOutput, product: Blacklens
 ) -> None:
-    pages = [
+    product.add_answer({}, status=429)
+    for body in [
         {
             "results": [
                 {
@@ -56,17 +57,17 @@ def test_search_alerts_retries_and_reads_all_pages(
             ],
             "pagination": {"page": 2, "next": None},
         },
-    ]
-    answers.extend([(429, {}), *((200, page) for page in pages)])
-    action = run(SearchAlerts, PARAMETERS)
-    assert action.execution_state == ExecutionState.COMPLETED
-    assert action.output_message.startswith("Found 2 alerts")
-    assert len(action.json_results) == 2
-    requests = _gets(session)
-    assert len(requests) == len(pages) + 1
+    ]:
+        product.add_answer(body)
+    run(search_alerts, PARAMETERS)
+    assert action_output.results.execution_state == ExecutionState.COMPLETED
+    assert action_output.results.output_message.startswith("Found 2 alerts")
+    assert len(action_output.results.json_output.json_result) == 2
+    requests = _requests(script_session)
+    assert len(requests) == 3
     assert all(r.url.path == "/api/v1/test-value/alert" for r in requests)
 
 
-def test_search_alerts_refuses_a_wrong_period(run: Callable[..., Action]) -> None:
-    action = run(SearchAlerts, {"Hours Back": "0", "Max Results To Return": "50"})
-    assert action.execution_state == ExecutionState.FAILED
+def test_search_alerts_refuses_a_wrong_period(run: Callable[..., None], action_output: MockActionOutput) -> None:
+    run(search_alerts, PARAMETERS | {"Hours Back": "0"})
+    assert action_output.results.execution_state == ExecutionState.FAILED
