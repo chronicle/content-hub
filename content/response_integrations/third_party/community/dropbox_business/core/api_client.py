@@ -49,7 +49,8 @@ def validate_response(response: requests.Response, params: IntegrationParameters
             params.app_secret,
             params.refresh_token,
         ):
-            detail = detail.replace(secret, "***")
+            if secret:
+                detail = detail.replace(secret, "***")
         raise DropboxError(f"{error}: {detail[:MAX_ERROR_LENGTH]}") from error
 
 

@@ -1,22 +1,22 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
+from integration_testing.platform.script_output import MockActionOutput
+from integration_testing.request import MockRequest
 from TIPCommon.base.action import ExecutionState
 
-from dropbox_business.actions.search_team_events import SearchTeamEvents
+from ...actions import search_team_events
+from ..core.product import Dropbox
+from ..core.session import DropboxSession
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from TIPCommon.base.action import Action
-
-    from dropbox_business.tests.conftest import ProductSession
-
 PARAMETERS = {"Hours Back": "24", "Max Results To Return": "50"}
 
 
-def _posts(session: ProductSession) -> list[Any]:
+def _requests(session: DropboxSession) -> list[MockRequest]:
     return [
         r.request
         for r in session.request_history
@@ -25,9 +25,10 @@ def _posts(session: ProductSession) -> list[Any]:
 
 
 def test_search_team_events_retries_and_reads_all_pages(
-    run: Callable[..., Action], session: ProductSession, answers: list[Any]
+    run: Callable[..., None], script_session: DropboxSession, action_output: MockActionOutput, product: Dropbox
 ) -> None:
-    pages = [
+    product.add_answer({}, status=429)
+    for body in [
         {
             "events": [
                 {
@@ -54,17 +55,17 @@ def test_search_team_events_retries_and_reads_all_pages(
             "cursor": "c3",
             "has_more": False,
         },
-    ]
-    answers.extend([(429, {}), *((200, page) for page in pages)])
-    action = run(SearchTeamEvents, PARAMETERS)
-    assert action.execution_state == ExecutionState.COMPLETED
-    assert action.output_message.startswith("Found 2 team events")
-    assert len(action.json_results) == 2
-    requests = _posts(session)
-    assert len(requests) == len(pages) + 1
+    ]:
+        product.add_answer(body)
+    run(search_team_events, PARAMETERS)
+    assert action_output.results.execution_state == ExecutionState.COMPLETED
+    assert action_output.results.output_message.startswith("Found 2 team events")
+    assert len(action_output.results.json_output.json_result) == 2
+    requests = _requests(script_session)
+    assert len(requests) == 4
     assert all(r.url.path in ("/2/team_log/get_events", "/2/team_log/get_events/continue") for r in requests)
 
 
-def test_search_team_events_refuses_a_wrong_period(run: Callable[..., Action]) -> None:
-    action = run(SearchTeamEvents, {"Hours Back": "0", "Max Results To Return": "50"})
-    assert action.execution_state == ExecutionState.FAILED
+def test_search_team_events_refuses_a_wrong_period(run: Callable[..., None], action_output: MockActionOutput) -> None:
+    run(search_team_events, PARAMETERS | {"Hours Back": "0"})
+    assert action_output.results.execution_state == ExecutionState.FAILED
