@@ -13,6 +13,7 @@ from .constants import (
     ACCESS_FIELDS,
     ACTIVITY_FIELDS,
     MAX_ATTEMPTS,
+    MAX_ERROR_LENGTH,
     MAX_RETRY_DELAY,
     PAGE_SIZE,
     REQUEST_TIMEOUT,
@@ -36,12 +37,23 @@ class IntegrationParameters:
     verify_ssl: bool
 
 
-def validate_response(response: requests.Response) -> None:
-    """Raise a readable error when the server refuses the request."""
+def validate_response(response: requests.Response, params: IntegrationParameters) -> None:
+    """Raise a readable error when the server refuses the request.
+
+    Args:
+        response: Answer of the server.
+        params: Settings of the integration. Their secrets are masked in the error.
+
+    Raises:
+        ERPNextError: The status code is an error.
+    """
     try:
         response.raise_for_status()
     except requests.HTTPError as error:
-        raise ERPNextError(f"{error}") from error
+        detail = response.text
+        for secret in (params.api_key, params.api_secret):
+            detail = detail.replace(secret, "***")
+        raise ERPNextError(f"{error}: {detail[:MAX_ERROR_LENGTH]}") from error
 
 
 def create_session(params: IntegrationParameters) -> requests.Session:
@@ -57,10 +69,14 @@ def get_headers(params: IntegrationParameters) -> dict[str, str]:
 
 class ERPNextApiClient:
     def __init__(self, params: IntegrationParameters) -> None:
+        self.params: IntegrationParameters = params
         self.api_root: str = params.api_root.rstrip("/")
         self.session: requests.Session = create_session(params)
         self.headers: dict[str, str] = get_headers(params)
-        self.time_zone = zoneinfo.ZoneInfo(params.site_time_zone)
+        try:
+            self.time_zone = zoneinfo.ZoneInfo(params.site_time_zone)
+        except (zoneinfo.ZoneInfoNotFoundError, ValueError) as error:
+            raise ERPNextError(f'"Site Time Zone" is not a known time zone: {params.site_time_zone}') from error
 
     def _get(self, path: str, params: SingleJson | None = None) -> SingleJson:
         """GET with retries on rate limits and server errors."""
@@ -76,7 +92,7 @@ class ERPNextApiClient:
                     break
                 delay = str(response.headers.get("Retry-After", ""))
                 time.sleep(min(int(delay) if delay.isdigit() else 2**attempt, MAX_RETRY_DELAY))
-            validate_response(response)
+            validate_response(response, self.params)
             return response.json()
         except requests.RequestException as error:
             raise ERPNextError(f"HTTP request failed: {error}") from error
