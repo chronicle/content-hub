@@ -119,6 +119,7 @@ class NextronThorApiClient:
             "limit": PAGE_SIZE,
             "offset": 0,
             "condition": f"last_launcher_update >= {int(start.timestamp())}"
+            f" AND last_launcher_update <= {int(end.timestamp())}"
             ' AND (status = "successful" OR status = "failed")',
             "order_field": "last_launcher_update",
             "order_dir": "DESC",
@@ -126,7 +127,7 @@ class NextronThorApiClient:
         results: list[SingleJson] = []
         while len(results) < limit:
             scans = self._get("/v1/scan/search", params).get("data") or []
-            results.extend(s for s in scans if s["last_launcher_update"] <= end.timestamp())
+            results.extend(scans)
             if len(scans) < PAGE_SIZE:
                 break
             params["offset"] += PAGE_SIZE
