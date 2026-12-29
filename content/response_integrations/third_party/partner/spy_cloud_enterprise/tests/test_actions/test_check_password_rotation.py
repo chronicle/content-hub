@@ -348,3 +348,132 @@ class TestCheckPasswordRotation:
         assert end_calls[0]["status"] == EXECUTION_STATE_FAILED
         assert end_calls[0]["result_value"] == 1
         assert "Password Exposures Only" in end_calls[0]["message"]
+
+
+def _enrich_user_result(*users: tuple[str, str, str]) -> str:
+    """Render an entity-scoped Entra ID Enrich User result: (entity, upn, lastPasswordChangeDateTime)."""
+    return json.dumps([
+        {
+            "Entity": entity,
+            "EntityResult": {
+                "userPrincipalName": upn,
+                "mail": upn,
+                "lastPasswordChangeDateTime": changed,
+            },
+        }
+        for entity, upn, changed in users
+    ])
+
+
+class TestCheckPasswordRotationUserDetails:
+    """User Details JSON must be matched to the Email, never read by list position."""
+
+    def test_reads_the_entry_for_the_target_email_not_index_zero(self) -> None:
+        """Another user's recent rotation, listed first, must not cancel this reset."""
+        alerts = [_Alert("SpyCloud", [_event(spycloud_publish_date="2026-06-14")])]
+        details = _enrich_user_result(
+            ("AARON@EXAMPLE.COM", "aaron@example.com", "2026-07-01T09:15:00Z"),
+            ("VICTIM@EXAMPLE.COM", "victim@example.com", "2026-01-01T00:00:00Z"),
+        )
+        siemplify, end_calls = _make_siemplify(
+            alerts,
+            params={"User Details JSON": details, "Email": "victim@example.com"},
+        )
+
+        _run(siemplify)
+
+        assert end_calls[0]["result_value"] == 1
+        payload = _json(siemplify)
+        assert payload["last_password_reset_raw"] == "2026-01-01T00:00:00Z"
+        assert payload["user_details_match"] == "victim@example.com"
+
+    def test_matching_entry_that_rotated_skips_the_reset(self) -> None:
+        alerts = [_Alert("SpyCloud", [_event(spycloud_publish_date="2026-06-14")])]
+        details = _enrich_user_result(
+            ("AARON@EXAMPLE.COM", "aaron@example.com", "2026-01-01T00:00:00Z"),
+            ("VICTIM@EXAMPLE.COM", "victim@example.com", "2026-07-01T09:15:00Z"),
+        )
+        siemplify, end_calls = _make_siemplify(
+            alerts,
+            params={"User Details JSON": details, "Email": "Victim@Example.com"},
+        )
+
+        _run(siemplify)
+
+        assert end_calls[0]["result_value"] == 0
+
+    def test_matches_on_upn_when_entity_identifier_differs(self) -> None:
+        alerts = [_Alert("SpyCloud", [_event(spycloud_publish_date="2026-06-14")])]
+        details = _enrich_user_result(("VICTIM", "victim@example.com", "2026-07-01T09:15:00Z"))
+        siemplify, end_calls = _make_siemplify(
+            alerts,
+            params={"User Details JSON": details, "Email": "victim@example.com"},
+        )
+
+        _run(siemplify)
+
+        assert end_calls[0]["result_value"] == 0
+
+    def test_no_matching_entry_requires_reset(self) -> None:
+        """A result for other users only cannot prove this user rotated."""
+        alerts = [_Alert("SpyCloud", [_event(spycloud_publish_date="2026-06-14")])]
+        details = _enrich_user_result(("AARON@EXAMPLE.COM", "aaron@example.com", "2026-07-01T09:15:00Z"))
+        siemplify, end_calls = _make_siemplify(
+            alerts,
+            params={
+                "User Details JSON": details,
+                "Email": "victim@example.com",
+                "Last Password Reset Time": "2026-07-01T09:15:00Z",
+            },
+        )
+
+        _run(siemplify)
+
+        assert end_calls[0]["result_value"] == 1
+        assert _json(siemplify)["user_details_match"] == ""
+
+    def test_without_email_several_entries_are_ambiguous(self) -> None:
+        alerts = [_Alert("SpyCloud", [_event(spycloud_publish_date="2026-06-14")])]
+        details = _enrich_user_result(
+            ("AARON@EXAMPLE.COM", "aaron@example.com", "2026-07-01T09:15:00Z"),
+            ("VICTIM@EXAMPLE.COM", "victim@example.com", "2026-07-01T09:15:00Z"),
+        )
+        siemplify, end_calls = _make_siemplify(alerts, params={"User Details JSON": details})
+
+        _run(siemplify)
+
+        assert end_calls[0]["result_value"] == 1
+
+    def test_without_email_a_single_entry_is_used(self) -> None:
+        alerts = [_Alert("SpyCloud", [_event(spycloud_publish_date="2026-06-14")])]
+        details = _enrich_user_result(("VICTIM@EXAMPLE.COM", "victim@example.com", "2026-07-01T09:15:00Z"))
+        siemplify, end_calls = _make_siemplify(alerts, params={"User Details JSON": details})
+
+        _run(siemplify)
+
+        assert end_calls[0]["result_value"] == 0
+
+    def test_okta_shaped_profile_matches_on_login(self) -> None:
+        alerts = [_Alert("SpyCloud", [_event(spycloud_publish_date="2026-06-14")])]
+        details = json.dumps([
+            {"id": "00u1", "passwordChanged": "2026-07-01T09:15:00.000Z", "profile": {"login": "victim@example.com"}}
+        ])
+        siemplify, end_calls = _make_siemplify(
+            alerts,
+            params={"User Details JSON": details, "Email": "victim@example.com"},
+        )
+
+        _run(siemplify)
+
+        assert end_calls[0]["result_value"] == 0
+
+    def test_malformed_user_details_requires_reset(self) -> None:
+        alerts = [_Alert("SpyCloud", [_event(spycloud_publish_date="2026-06-14")])]
+        siemplify, end_calls = _make_siemplify(
+            alerts,
+            params={"User Details JSON": "not json", "Email": "victim@example.com"},
+        )
+
+        _run(siemplify)
+
+        assert end_calls[0]["result_value"] == 1

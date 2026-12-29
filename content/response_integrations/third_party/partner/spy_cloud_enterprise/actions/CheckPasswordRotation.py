@@ -10,7 +10,11 @@ security gain. This action compares the two timestamps:
 
   - Last Password Reset Time: taken from the IdP (Okta ``passwordChanged`` /
     Entra ID ``lastPasswordChangeDateTime``), supplied by the preceding
-    get-user step in the playbook.
+    get-user step in the playbook. An entity-scoped get-user step (Entra ID
+    Enrich User) returns one entry per user entity on the case, so the playbook
+    can instead pass that whole result as User Details JSON; the action then reads
+    the timestamp from the entry that belongs to the Email being remediated, so
+    another user's recent password change cannot cancel this user's reset.
   - The latest publish date across the case's SpyCloud password exposures,
     read from the events the connector already flattened onto the case.
 
@@ -36,6 +40,7 @@ only timestamps, counts, and the decision.
 from __future__ import annotations
 
 import dataclasses
+import json
 import re
 from datetime import datetime, time, timezone
 from typing import TYPE_CHECKING
@@ -54,6 +59,7 @@ if TYPE_CHECKING:
 SCRIPT_NAME = CHECK_PASSWORD_ROTATION_SCRIPT_NAME
 
 LAST_RESET_PARAM = "Last Password Reset Time"
+USER_DETAILS_PARAM = "User Details JSON"
 EMAIL_PARAM = "Email"
 PASSWORD_EXPOSURES_ONLY_PARAM = "Password Exposures Only"
 DEFAULT_PASSWORD_EXPOSURES_ONLY = True
@@ -62,6 +68,73 @@ RESET_NEEDED = 1
 RESET_NOT_NEEDED = 0
 
 DATE_ONLY_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+# Where a get-user result carries the last password change (Entra ID, Okta) and the
+# fields that identify whose profile it is.
+LAST_RESET_FIELDS = ("lastPasswordChangeDateTime", "passwordChanged")
+IDENTITY_FIELDS = ("userPrincipalName", "mail", "login", "email")
+
+
+def _user_details_entries(raw_details: str) -> list[SingleJson]:
+    """Parse a get-user JSON result into a list of user profiles.
+
+    Accepts a single profile, a list of profiles, or the entity-scoped
+    ``[{"Entity": ..., "EntityResult": {...}}]`` shape. Each returned profile keeps
+    the entity identifier under ``Entity`` when the input carried one.
+    """
+    try:
+        parsed = json.loads(raw_details)
+    except ValueError:
+        return []
+    items = parsed if isinstance(parsed, list) else [parsed]
+    entries: list[SingleJson] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        result = item.get("EntityResult")
+        if isinstance(result, dict):
+            entries.append({**result, "Entity": item.get("Entity", "")})
+        else:
+            entries.append(item)
+    return entries
+
+
+def _entry_identities(entry: SingleJson) -> set[str]:
+    """Collect the lowercased identifiers a user profile can be matched on."""
+    values = [entry.get("Entity"), *(entry.get(field) for field in IDENTITY_FIELDS)]
+    profile = entry.get("profile")
+    if isinstance(profile, dict):
+        values.extend(profile.get(field) for field in IDENTITY_FIELDS)
+    return {str(value).strip().lower() for value in values if value}
+
+
+def _entry_last_reset(entry: SingleJson) -> str:
+    """Read the last password change timestamp from a user profile, empty if absent."""
+    for field in LAST_RESET_FIELDS:
+        value = entry.get(field)
+        if value:
+            return str(value).strip()
+    return ""
+
+
+def _select_last_reset(raw_details: str, email_filter: str) -> tuple[str, str]:
+    """Pick the last password change of the user being remediated from a get-user result.
+
+    Returns the raw timestamp (empty when no entry can be attributed to the user) and
+    the identifier of the matched entry. Without an Email the result is used only when
+    it describes exactly one user, since otherwise there is no way to tell whose
+    timestamp it is.
+    """
+    entries = _user_details_entries(raw_details)
+    if email_filter:
+        for entry in entries:
+            if email_filter in _entry_identities(entry):
+                return _entry_last_reset(entry), email_filter
+        return "", ""
+    if len(entries) == 1:
+        identities = sorted(_entry_identities(entries[0]))
+        return _entry_last_reset(entries[0]), identities[0] if identities else ""
+    return "", ""
 
 
 def _event_has_password(props: SingleJson) -> bool:
@@ -194,12 +267,21 @@ class CheckPasswordRotation(BaseAction):
     def _extract_action_parameters(self) -> None:
         """Read the action parameters as raw strings."""
         self.params.last_reset_raw = self._extract_raw_param(LAST_RESET_PARAM)
+        self.params.user_details_raw = self._extract_raw_param(USER_DETAILS_PARAM)
         self.params.email_raw = self._extract_raw_param(EMAIL_PARAM)
         self.params.password_exposures_only_raw = self._extract_raw_param(PASSWORD_EXPOSURES_ONLY_PARAM)
 
     def _validate_params(self) -> None:
         """Convert the raw parameters into the values the comparison uses."""
         self.params.email_filter = self.params.email_raw.lower()
+        self.params.user_details_match = ""
+        if self.params.user_details_raw:
+            # User Details JSON takes precedence: it lets the action pick the entry that
+            # belongs to this Email instead of trusting the playbook's list order.
+            self.params.last_reset_raw, self.params.user_details_match = _select_last_reset(
+                self.params.user_details_raw,
+                self.params.email_filter,
+            )
         self.params.last_reset = datamodels.parse_timestamp(self.params.last_reset_raw)
         self.params.password_exposures_only = parse_bool_param(
             PASSWORD_EXPOSURES_ONLY_PARAM,
@@ -228,6 +310,8 @@ class CheckPasswordRotation(BaseAction):
             "password_exposures_only": self.params.password_exposures_only,
             "last_password_reset": last_reset.isoformat() if last_reset else "",
             "last_password_reset_raw": self.params.last_reset_raw,
+            "user_details_supplied": bool(self.params.user_details_raw),
+            "user_details_match": self.params.user_details_match,
             "latest_exposure_publish_date": latest_publish.isoformat() if latest_publish else "",
             "latest_exposure_publish_date_raw": latest_publish_raw,
             "exposures_considered": considered,
