@@ -37,25 +37,34 @@ def validate_response(response: requests.Response) -> None:
     try:
         response.raise_for_status()
     except requests.HTTPError as error:
-        raise CheckmarxOneError(f"{error} {response.text[:300]}") from error
+        raise CheckmarxOneError(f"{error}") from error
 
 
 def create_session(params: IntegrationParameters) -> requests.Session:
     session = CreateSession.create_session()
     session.verify = params.verify_ssl
-    response = session.post(
-        f"{params.iam_root.rstrip('/')}/auth/realms/{quote(params.tenant, safe='')}/protocol/openid-connect/token",
-        data={
-            "grant_type": "client_credentials",
-            "client_id": params.client_id,
-            "client_secret": params.client_secret,
-        },
-        timeout=REQUEST_TIMEOUT,
-    )
-    validate_response(response)
-    session.headers["Authorization"] = f"Bearer {response.json()['access_token']}"
-    session.headers["Accept"] = "application/json; version=1.0"
     return session
+
+
+def get_headers(session: requests.Session, params: IntegrationParameters) -> dict[str, str]:
+    """Return the headers of an API call."""
+    try:
+        response = session.post(
+            f"{params.iam_root.rstrip('/')}/auth/realms/{quote(params.tenant, safe='')}/protocol/openid-connect/token",
+            data={
+                "grant_type": "client_credentials",
+                "client_id": params.client_id,
+                "client_secret": params.client_secret,
+            },
+            timeout=REQUEST_TIMEOUT,
+        )
+        validate_response(response)
+        return {
+            "Authorization": f"Bearer {response.json()['access_token']}",
+            "Accept": "application/json; version=1.0",
+        }
+    except (requests.RequestException, ValueError, KeyError) as error:
+        raise CheckmarxOneError(f"Failed to get an access token: {error!r}") from error
 
 
 def _iso(moment: dt.datetime) -> str:
@@ -66,17 +75,28 @@ class CheckmarxOneApiClient:
     def __init__(self, params: IntegrationParameters) -> None:
         self.api_root: str = params.api_root.rstrip("/")
         self.session: requests.Session = create_session(params)
+        self.headers: dict[str, str] = get_headers(self.session, params)
 
     def _get(self, path: str, params: SingleJson | None = None) -> SingleJson:
         """GET with retries on rate limits and server errors."""
-        for attempt in range(1, MAX_ATTEMPTS + 1):
-            response = self.session.get(f"{self.api_root}{path}", params=params, timeout=REQUEST_TIMEOUT)
-            if response.status_code not in RETRY_STATUS_CODES or attempt == MAX_ATTEMPTS:
-                break
-            delay = str(response.headers.get("Retry-After", ""))
-            time.sleep(min(int(delay) if delay.isdigit() else 2**attempt, MAX_RETRY_DELAY))
-        validate_response(response)
-        return response.json()
+        try:
+            for attempt in range(1, MAX_ATTEMPTS + 1):
+                response = self.session.get(
+                    f"{self.api_root}{path}",
+                    params=params,
+                    headers=self.headers,
+                    timeout=REQUEST_TIMEOUT,
+                )
+                if response.status_code not in RETRY_STATUS_CODES or attempt == MAX_ATTEMPTS:
+                    break
+                delay = str(response.headers.get("Retry-After", ""))
+                time.sleep(min(int(delay) if delay.isdigit() else 2**attempt, MAX_RETRY_DELAY))
+            validate_response(response)
+            return response.json()
+        except requests.RequestException as error:
+            raise CheckmarxOneError(f"HTTP request failed: {error}") from error
+        except ValueError as error:
+            raise CheckmarxOneError(f"The server did not return valid JSON: {error}") from error
 
     def search_audit_events(self, start: dt.datetime, end: dt.datetime, limit: int) -> list[SingleJson]:
         """Return the audit events between two dates."""
