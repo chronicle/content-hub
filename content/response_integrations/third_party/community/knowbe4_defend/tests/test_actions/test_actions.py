@@ -1,31 +1,33 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
+from integration_testing.platform.script_output import MockActionOutput
+from integration_testing.request import MockRequest
 from TIPCommon.base.action import ExecutionState
 
-from knowbe4_defend.actions.search_email_events import SearchEmailEvents
-from knowbe4_defend.actions.search_link_clicks import SearchLinkClicks
-from knowbe4_defend.actions.search_phishing_reports import SearchPhishingReports
+from ...actions import search_email_events, search_link_clicks, search_phishing_reports
+from ..core.product import KnowBe4Defend
+from ..core.session import KnowBe4DefendSession
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from TIPCommon.base.action import Action
-
-    from knowbe4_defend.tests.conftest import ProductSession
-
 PARAMETERS = {"Hours Back": "24", "Max Results To Return": "50"}
 
 
-def _gets(session: ProductSession) -> list[Any]:
+def _requests(session: KnowBe4DefendSession) -> list[MockRequest]:
     return [r.request for r in session.request_history if r.request.method.value == "GET"]
 
 
 def test_search_email_events_retries_and_reads_all_pages(
-    run: Callable[..., Action], session: ProductSession, answers: list[Any]
+    run: Callable[..., None],
+    script_session: KnowBe4DefendSession,
+    action_output: MockActionOutput,
+    product: KnowBe4Defend,
 ) -> None:
-    pages = [
+    product.add_answer({}, status=429)
+    for body in [
         {
             "count": 2,
             "page": 1,
@@ -54,26 +56,30 @@ def test_search_email_events_retries_and_reads_all_pages(
                 }
             ],
         },
-    ]
-    answers.extend([(429, {}), *((200, page) for page in pages)])
-    action = run(SearchEmailEvents, PARAMETERS)
-    assert action.execution_state == ExecutionState.COMPLETED
-    assert action.output_message.startswith("Found 2 email events")
-    assert len(action.json_results) == 2
-    requests = _gets(session)
-    assert len(requests) == len(pages) + 1
+    ]:
+        product.add_answer(body)
+    run(search_email_events, PARAMETERS)
+    assert action_output.results.execution_state == ExecutionState.COMPLETED
+    assert action_output.results.output_message.startswith("Found 2 email events")
+    assert len(action_output.results.json_output.json_result) == 2
+    requests = _requests(script_session)
+    assert len(requests) == 3
     assert all(r.url.path == "/V1/events" for r in requests)
 
 
-def test_search_email_events_refuses_a_wrong_period(run: Callable[..., Action]) -> None:
-    action = run(SearchEmailEvents, {"Hours Back": "0", "Max Results To Return": "50"})
-    assert action.execution_state == ExecutionState.FAILED
+def test_search_email_events_refuses_a_wrong_period(run: Callable[..., None], action_output: MockActionOutput) -> None:
+    run(search_email_events, PARAMETERS | {"Hours Back": "0"})
+    assert action_output.results.execution_state == ExecutionState.FAILED
 
 
 def test_search_link_clicks_retries_and_reads_all_pages(
-    run: Callable[..., Action], session: ProductSession, answers: list[Any]
+    run: Callable[..., None],
+    script_session: KnowBe4DefendSession,
+    action_output: MockActionOutput,
+    product: KnowBe4Defend,
 ) -> None:
-    pages = [
+    product.add_answer({}, status=429)
+    for body in [
         {
             "count": 1,
             "page": 1,
@@ -86,26 +92,30 @@ def test_search_link_clicks_retries_and_reads_all_pages(
                 }
             ],
         }
-    ]
-    answers.extend([(429, {}), *((200, page) for page in pages)])
-    action = run(SearchLinkClicks, PARAMETERS)
-    assert action.execution_state == ExecutionState.COMPLETED
-    assert action.output_message.startswith("Found 1 link clicks")
-    assert len(action.json_results) == 1
-    requests = _gets(session)
-    assert len(requests) == len(pages) + 1
+    ]:
+        product.add_answer(body)
+    run(search_link_clicks, PARAMETERS)
+    assert action_output.results.execution_state == ExecutionState.COMPLETED
+    assert action_output.results.output_message.startswith("Found 1 link clicks")
+    assert len(action_output.results.json_output.json_result) == 1
+    requests = _requests(script_session)
+    assert len(requests) == 2
     assert all(r.url.path == "/V1/events/linkClick" for r in requests)
 
 
-def test_search_link_clicks_refuses_a_wrong_period(run: Callable[..., Action]) -> None:
-    action = run(SearchLinkClicks, {"Hours Back": "0", "Max Results To Return": "50"})
-    assert action.execution_state == ExecutionState.FAILED
+def test_search_link_clicks_refuses_a_wrong_period(run: Callable[..., None], action_output: MockActionOutput) -> None:
+    run(search_link_clicks, PARAMETERS | {"Hours Back": "0"})
+    assert action_output.results.execution_state == ExecutionState.FAILED
 
 
 def test_search_phishing_reports_retries_and_reads_all_pages(
-    run: Callable[..., Action], session: ProductSession, answers: list[Any]
+    run: Callable[..., None],
+    script_session: KnowBe4DefendSession,
+    action_output: MockActionOutput,
+    product: KnowBe4Defend,
 ) -> None:
-    pages = [
+    product.add_answer({}, status=429)
+    for body in [
         {
             "count": 1,
             "page": 1,
@@ -118,17 +128,19 @@ def test_search_phishing_reports_retries_and_reads_all_pages(
                 }
             ],
         }
-    ]
-    answers.extend([(429, {}), *((200, page) for page in pages)])
-    action = run(SearchPhishingReports, PARAMETERS)
-    assert action.execution_state == ExecutionState.COMPLETED
-    assert action.output_message.startswith("Found 1 phishing reports")
-    assert len(action.json_results) == 1
-    requests = _gets(session)
-    assert len(requests) == len(pages) + 1
+    ]:
+        product.add_answer(body)
+    run(search_phishing_reports, PARAMETERS)
+    assert action_output.results.execution_state == ExecutionState.COMPLETED
+    assert action_output.results.output_message.startswith("Found 1 phishing reports")
+    assert len(action_output.results.json_output.json_result) == 1
+    requests = _requests(script_session)
+    assert len(requests) == 2
     assert all(r.url.path == "/V1/report/phish" for r in requests)
 
 
-def test_search_phishing_reports_refuses_a_wrong_period(run: Callable[..., Action]) -> None:
-    action = run(SearchPhishingReports, {"Hours Back": "0", "Max Results To Return": "50"})
-    assert action.execution_state == ExecutionState.FAILED
+def test_search_phishing_reports_refuses_a_wrong_period(
+    run: Callable[..., None], action_output: MockActionOutput
+) -> None:
+    run(search_phishing_reports, PARAMETERS | {"Hours Back": "0"})
+    assert action_output.results.execution_state == ExecutionState.FAILED
