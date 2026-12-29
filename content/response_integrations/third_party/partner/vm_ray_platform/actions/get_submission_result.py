@@ -21,6 +21,7 @@ from TIPCommon.base.action import Action, ExecutionState
 
 from ..core import insight_utils as insight
 from ..core.conf import GET_SUBMISSION_RESULT_SCRIPT_NAME, INTEGRATION_NAME, VMRayConfig
+from ..core.utils_manager import validate_integer_param
 from ..core.vmray_api_manager import VMRay
 
 if TYPE_CHECKING:
@@ -257,6 +258,7 @@ class GetSubmissionResult(Action):
     def _perform_action(self, _current_entity: Entity | None) -> None:
         """Retrieve the submission result and report it."""
         try:
+            self.submission_id = str(validate_integer_param(self.submission_id, "Submission ID"))
             self.api_client.authenticate()
             self.api_client.healthcheck()
             submission, hierarchy = self._fetch()

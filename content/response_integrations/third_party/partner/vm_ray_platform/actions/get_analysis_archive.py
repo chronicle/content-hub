@@ -131,7 +131,7 @@ class GetAnalysisArchive(Action):
     def _report_archive(self, analysis_id: str | int) -> None:
         """Retrieve the archive, add the download link and attach it when it is small enough."""
         vmray = self.api_client
-        analysis_archive = vmray.get_analysis_archive(analysis_id, strict=True)
+        analysis_archive = vmray.get_analysis_archive(analysis_id)
 
         if analysis_archive is None:
             self.logger.error(f"{GET_ANALYSIS_ARCHIVE_SCRIPT_NAME} action finished with error.")

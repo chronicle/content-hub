@@ -278,3 +278,20 @@ def test_extract_zip_images_rejects_oversized_expansion(monkeypatch: pytest.Monk
 
     with pytest.raises(zipfile.BadZipFile, match="expands"):
         utils_manager.extract_zip_images(zip_bytes({"a.png": b"123", "b.png": b"456"}))
+
+
+def test_extract_zip_images_bounds_the_real_read_not_the_header_size(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A forged header size cannot hide an entry that really expands past the cap."""
+    monkeypatch.setattr(utils_manager, "MAX_ZIP_UNCOMPRESSED_BYTES", 5)
+    data = zip_bytes({"a.png": b"123456789"})
+
+    real_open = zipfile.ZipFile.open
+
+    def forged(self: zipfile.ZipFile, info: Any, *args: Any, **kwargs: Any) -> Any:
+        info.file_size = 1  # the header claims the entry is tiny
+        return real_open(self, info, *args, **kwargs)
+
+    monkeypatch.setattr(zipfile.ZipFile, "open", forged)
+
+    with pytest.raises(zipfile.BadZipFile, match="expands"):
+        utils_manager.extract_zip_images(data)

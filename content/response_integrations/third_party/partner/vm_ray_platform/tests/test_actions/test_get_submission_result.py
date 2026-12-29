@@ -257,6 +257,24 @@ class TestGetSubmissionResult:
 
     @set_metadata(
         integration_config_file_path=CONFIG_PATH,
+        parameters={"Submission ID": "../etc/passwd", "Include Hierarchy": "false", "Create Insight": "false"},
+    )
+    def test_get_submission_result_rejects_a_non_integer_submission_id(
+        self,
+        action_output: MockActionOutput,
+        vmray: VMRay,
+    ) -> None:
+        """A Submission ID that is not an integer fails before any request is built from it."""
+        vmray.add_ok("GET", "/rest/system_info", {})
+
+        get_submission_result.main()
+
+        assert action_output.results.execution_state == ExecutionState.FAILED
+        assert action_output.results.result_value is False
+        assert "valid integer" in action_output.results.output_message
+
+    @set_metadata(
+        integration_config_file_path=CONFIG_PATH,
         parameters={"Submission ID": "1001", "Include Hierarchy": "true", "Create Insight": "true"},
     )
     def test_get_submission_result_failure_when_hierarchy_submission_not_found(

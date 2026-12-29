@@ -273,12 +273,17 @@ def extract_zip_images(zip_bytes: bytes) -> list[tuple[str, bytes]]:
             name = info.filename
             if not name.lower().endswith(IMAGE_EXTENSIONS):
                 continue
-            total_size += info.file_size
+            remaining = MAX_ZIP_UNCOMPRESSED_BYTES - total_size
+            too_large = f"The archive expands to more than {MAX_ZIP_UNCOMPRESSED_BYTES // (1024 * 1024)} MB."
+            if info.file_size > remaining:
+                raise zipfile.BadZipFile(too_large)
+            # The header size can be forged, so bound the bytes actually decompressed as well.
+            with archive.open(info) as entry:
+                data = entry.read(remaining + 1)
+            total_size += len(data)
             if total_size > MAX_ZIP_UNCOMPRESSED_BYTES:
-                raise zipfile.BadZipFile(
-                    f"The archive expands to more than {MAX_ZIP_UNCOMPRESSED_BYTES // (1024 * 1024)} MB."
-                )
-            images.append((name, archive.read(info)))
+                raise zipfile.BadZipFile(too_large)
+            images.append((name, data))
     return images
 
 

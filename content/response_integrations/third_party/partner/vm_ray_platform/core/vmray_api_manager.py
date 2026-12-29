@@ -472,12 +472,12 @@ class VMRay:
 
         return None
 
-    def get_analysis_archive(self, analysis_id: str | int, strict: bool = False) -> bytes | None:
+    def get_analysis_archive(self, analysis_id: str | int) -> bytes | None:
         """
         Retrieve the archive file of given analysis
         :param analysis_id: id value of the analysis
-        :param strict: when True only an HTTP 404 returns None; any other error is raised
-        :return: archive file of analysis
+        :raise VMRayRESTAPIError: on any API error other than HTTP 404, which returns None
+        :return: archive file of analysis, or None when the analysis (or its archive) was not found
         """
         self.log.info("get_analysis_archive function is invoked")
 
@@ -489,8 +489,7 @@ class VMRay:
             self.log.info(f"Analysis {analysis_id} archive successfully retrieved from VMRay")
             return response.data
         except Exception as err:
-            if strict:
-                self._reraise_unless_not_found(err)
+            self._reraise_unless_not_found(err)
             self.log.error(f"Analysis {analysis_id} archive couldn't retrieved from VMRay database. Error: {err}")
 
         return None

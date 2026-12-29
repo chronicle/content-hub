@@ -13,6 +13,7 @@
 # limitations under the License.
 from __future__ import annotations
 
+import contextlib
 import json
 import tempfile
 import time
@@ -635,10 +636,8 @@ class SubmitSample(Action):
     def _remove_temp_file(local_file_path: str) -> None:
         """Delete a downloaded temp file, its per-attachment directory and the temp root once each is empty."""
         path = Path(local_file_path)
-        try:
+        with contextlib.suppress(OSError):
             path.unlink()
-        except OSError:
-            pass
         for directory in (path.parent, path.parent.parent):
             try:
                 # Fails (and is ignored) while other attachments are still in the directory.
