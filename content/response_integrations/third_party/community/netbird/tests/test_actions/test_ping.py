@@ -51,7 +51,7 @@ def test_ping_wrong_credentials(run: Callable[..., Action], answers: list[Any]) 
     answers.append((401, {"message": "Unauthorized test-value"}))
     action = run(Ping)
     assert action.execution_state == ExecutionState.FAILED
-    assert "test-value" not in action.error_output_message + action.output_message
+    assert "Unauthorized ***" in action.error_output_message + action.output_message
 
 
 def test_ping_unreachable_server(run: Callable[..., Action], answers: list[Any]) -> None:
