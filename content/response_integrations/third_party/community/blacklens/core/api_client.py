@@ -128,13 +128,11 @@ class BlacklensApiClient:
             "q": f"created_date>{_iso(start)}",
             "page": 1,
         }
-        last = _iso(end)
         results: list[SingleJson] = []
         while len(results) < limit:
             body = self._get(path, params)
             rows = body.get("results") or []
-            # The dates are ISO 8601 in UTC: the order of the text is the order of time.
-            results.extend(row for row in rows if (row.get("created_date") or "") <= last)
+            results.extend(row for row in rows if dt.datetime.fromisoformat(row["created_date"]) <= end)
             if not rows or not (body.get("pagination") or {}).get("next"):
                 break
             params["page"] += 1
