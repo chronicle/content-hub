@@ -119,7 +119,8 @@ class KnowBe4DefendApiClient:
             rows = body.get("items") or []
             results.extend(rows)
             # "count" is the total number of results. It is optional: read until an empty page then.
-            if not rows or len(results) >= body.get("count", float("inf")):
+            count = body.get("count")
+            if not rows or (count is not None and len(results) >= count):
                 break
             params["offset"] = len(results)
         return results[:limit]
