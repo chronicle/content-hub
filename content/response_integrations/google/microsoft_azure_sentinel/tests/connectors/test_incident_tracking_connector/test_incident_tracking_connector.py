@@ -844,27 +844,17 @@ class TestIncidentTrackingConnector(unittest.TestCase):
             # Simulates _already_seen_items replacing properties.alerts with [].
             incident.properties.alerts = []
 
-            passed = connector._pass_backlog_filter_and_adjust_backlog(
-                incident, "123", [incomplete_alert]
-            )
+            passed = connector._pass_backlog_filter_and_adjust_backlog(incident, "123", [incomplete_alert])
 
             self.assertFalse(passed)
             self.assertIn("123", mock_context_instance.backlog_ids)
-            logged_messages = [
-                call.args[0] for call in mock_logger_instance.info.call_args_list
-            ]
+            logged_messages = [call.args[0] for call in mock_logger_instance.info.call_args_list]
             self.assertTrue(
-                any(
-                    "No entities found and Alerts For No Entities is disabled" in msg
-                    for msg in logged_messages
-                ),
+                any("No entities found and Alerts For No Entities is disabled" in msg for msg in logged_messages),
                 f"Expected accurate backlog reason in logs, got: {logged_messages}",
             )
             self.assertFalse(
-                any(
-                    "No alerts found or fetched for this incident" in msg
-                    for msg in logged_messages
-                ),
+                any("No alerts found or fetched for this incident" in msg for msg in logged_messages),
                 f"Unexpected misleading reason in logs: {logged_messages}",
             )
 

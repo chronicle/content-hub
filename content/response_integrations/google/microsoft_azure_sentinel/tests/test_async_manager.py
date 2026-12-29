@@ -20,37 +20,24 @@ import unittest
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 from ..connectors.IncidentConnectorV2 import IssuesConnector
-from ..core.constants import (
-    NRT_ALERT_TYPE_STRING,
-    RESPONSE_SIZE_ERROR,
-    SCHEDULED_ALERT_TYPE_STRING,
-)
-from ..core.datamodels import (
-    Incident,
-    IncidentAlert,
-    IncidentProperties,
-    ScheduledAlert,
-)
+from ..core.constants import NRT_ALERT_TYPE_STRING, RESPONSE_SIZE_ERROR, SCHEDULED_ALERT_TYPE_STRING
+from ..core.datamodels import Incident, IncidentAlert, IncidentProperties, ScheduledAlert
 from ..core.exceptions import MicrosoftAzureSentinelManagerError
-from ..core.MicrosoftAzureSentinelAsyncManager import (
-    MicrosoftAzureSentinelAsyncManager,
-)
+from ..core.MicrosoftAzureSentinelAsyncManager import MicrosoftAzureSentinelAsyncManager
 from ..core.MicrosoftAzureSentinelCommon import MicrosoftAzureSentinelCommon
+
+TEST_AUTH_VALUE = "test-auth-value"
 
 
 def _build_manager() -> MicrosoftAzureSentinelAsyncManager:
     """Create a MicrosoftAzureSentinelAsyncManager with token fetching mocked."""
-    with patch.object(
-        MicrosoftAzureSentinelAsyncManager,
-        "fetch_token",
-        return_value="dummy_token",
-    ):
+    with patch.object(MicrosoftAzureSentinelAsyncManager, "fetch_token", return_value="dummy_token"):
         manager = MicrosoftAzureSentinelAsyncManager(
             http_timeout_seconds=60,
             api_root="https://management.azure.com",
             login_url="https://login.microsoftonline.com",
             client_id="test-client-id",
-            client_secret="test-client-secret",
+            client_secret=TEST_AUTH_VALUE,
             tenant_id="test-tenant-id",
             workspace_id="test-workspace",
             resource="test-rg",
@@ -110,13 +97,11 @@ def _build_scheduled_alert(
         "SystemAlertId": system_alert_id,
         "ProductComponentName": product_component_name,
         "VendorName": "Microsoft",
-        "ExtendedProperties": json.dumps(
-            {
-                "Query": "SigninLogs | take 10",
-                "Query Start Time UTC": "2026-12-28T00:00:00Z",
-                "Query End Time UTC": "2026-12-28T01:00:00Z",
-            }
-        ),
+        "ExtendedProperties": json.dumps({
+            "Query": "SigninLogs | take 10",
+            "Query Start Time UTC": "2026-12-28T00:00:00Z",
+            "Query End Time UTC": "2026-12-28T01:00:00Z",
+        }),
     }
     scheduled_alert = ScheduledAlert(
         raw_data=raw_data,
@@ -129,9 +114,7 @@ def _build_scheduled_alert(
     return scheduled_alert
 
 
-class TestMicrosoftAzureSentinelAsyncManagerParameterHandling(
-    unittest.IsolatedAsyncioTestCase
-):
+class TestMicrosoftAzureSentinelAsyncManagerParameterHandling(unittest.IsolatedAsyncioTestCase):
     """Tests for use_same_approach, alerts_for_no_entities, and scheduled alert handling."""
 
     async def _run_adjust_incident(
@@ -144,9 +127,7 @@ class TestMicrosoftAzureSentinelAsyncManagerParameterHandling(
         wait_for_scheduled_alerts: bool,
     ) -> Incident:
         """Execute adjust_incidents_alerts_data with timeout checks stubbed out."""
-        with patch.object(
-            MicrosoftAzureSentinelCommon, "raise_if_timeout", return_value=None
-        ):
+        with patch.object(MicrosoftAzureSentinelCommon, "raise_if_timeout", return_value=None):
             return await manager.adjust_incidents_alerts_data(
                 incident=incident,
                 connector_starting_time=0,
@@ -176,8 +157,8 @@ class TestMicrosoftAzureSentinelAsyncManagerParameterHandling(
         )
 
         manager.fetch_scheduled_alerts.assert_not_awaited()
-        self.assertTrue(alert.fully_fetched)
-        self.assertTrue(incident.fully_fetched)
+        assert alert.fully_fetched
+        assert incident.fully_fetched
 
     async def test_use_same_approach_allows_zero_entity_nrt_alert(self) -> None:
         """NRT alert with 0 entities is complete when use_same_approach and alerts_for_no_entities are True."""
@@ -196,8 +177,8 @@ class TestMicrosoftAzureSentinelAsyncManagerParameterHandling(
         )
 
         manager.fetch_scheduled_alerts.assert_not_awaited()
-        self.assertTrue(alert.fully_fetched)
-        self.assertTrue(incident.fully_fetched)
+        assert alert.fully_fetched
+        assert incident.fully_fetched
 
     async def test_use_same_approach_zero_entity_scheduled_alert_blocked_when_alerts_for_no_entities_disabled(
         self,
@@ -216,8 +197,8 @@ class TestMicrosoftAzureSentinelAsyncManagerParameterHandling(
             wait_for_scheduled_alerts=False,
         )
 
-        self.assertFalse(alert.fully_fetched)
-        self.assertFalse(incident.fully_fetched)
+        assert not alert.fully_fetched
+        assert not incident.fully_fetched
 
     async def test_use_same_approach_entity_fetch_failure_stays_incomplete(self) -> None:
         """Scheduled alert with entities=None (API failure) remains incomplete even if alerts_for_no_entities=True."""
@@ -234,12 +215,10 @@ class TestMicrosoftAzureSentinelAsyncManagerParameterHandling(
             wait_for_scheduled_alerts=False,
         )
 
-        self.assertFalse(alert.fully_fetched)
-        self.assertFalse(incident.fully_fetched)
+        assert not alert.fully_fetched
+        assert not incident.fully_fetched
 
-    async def test_default_approach_zero_entity_scheduled_alert_waits_for_kql_events(
-        self,
-    ) -> None:
+    async def test_default_approach_zero_entity_scheduled_alert_waits_for_kql_events(self) -> None:
         """With use_same_approach=False and failed KQL fetch, 0-entity Scheduled alert remains incomplete."""
         manager = _build_manager()
         alert = _build_incident_alert(product_component_name=SCHEDULED_ALERT_TYPE_STRING)
@@ -255,12 +234,10 @@ class TestMicrosoftAzureSentinelAsyncManagerParameterHandling(
             wait_for_scheduled_alerts=False,
         )
 
-        self.assertFalse(alert.fully_fetched)
-        self.assertFalse(incident.fully_fetched)
+        assert not alert.fully_fetched
+        assert not incident.fully_fetched
 
-    async def test_use_same_approach_does_not_wait_for_scheduled_alert_with_entities(
-        self,
-    ) -> None:
+    async def test_use_same_approach_does_not_wait_for_scheduled_alert_with_entities(self) -> None:
         """wait_for_scheduled_alerts must not block entity-bearing Scheduled alerts when use_same_approach=True."""
         manager = _build_manager()
         alert = _build_incident_alert(product_component_name=SCHEDULED_ALERT_TYPE_STRING)
@@ -276,13 +253,11 @@ class TestMicrosoftAzureSentinelAsyncManagerParameterHandling(
             wait_for_scheduled_alerts=True,
         )
 
-        self.assertTrue(alert.fully_fetched)
-        self.assertTrue(incident.fully_fetched)
-        self.assertEqual(alert.entities, [entity])
+        assert alert.fully_fetched
+        assert incident.fully_fetched
+        assert alert.entities == [entity]
 
-    async def test_use_same_approach_does_not_wait_for_scheduled_alert_zero_entities(
-        self,
-    ) -> None:
+    async def test_use_same_approach_does_not_wait_for_scheduled_alert_zero_entities(self) -> None:
         """All three flags enabled with 0-entity NRT alert completes immediately."""
         manager = _build_manager()
         alert = _build_incident_alert(product_component_name=NRT_ALERT_TYPE_STRING)
@@ -297,8 +272,8 @@ class TestMicrosoftAzureSentinelAsyncManagerParameterHandling(
             wait_for_scheduled_alerts=True,
         )
 
-        self.assertTrue(alert.fully_fetched)
-        self.assertTrue(incident.fully_fetched)
+        assert alert.fully_fetched
+        assert incident.fully_fetched
 
     async def test_default_approach_waits_for_scheduled_alert_when_enabled(self) -> None:
         """With use_same_approach=False and wait_for_scheduled_alerts=True, missing scheduled_alert stays incomplete."""
@@ -316,23 +291,17 @@ class TestMicrosoftAzureSentinelAsyncManagerParameterHandling(
             wait_for_scheduled_alerts=True,
         )
 
-        self.assertFalse(alert.fully_fetched)
-        self.assertFalse(incident.fully_fetched)
+        assert not alert.fully_fetched
+        assert not incident.fully_fetched
 
-    async def test_size_limit_exceeded_preserves_fully_fetched_with_zero_entities(
-        self,
-    ) -> None:
+    async def test_size_limit_exceeded_preserves_fully_fetched_with_zero_entities(self) -> None:
         """KQL response-size error must not be overwritten to fully_fetched=False by set_entities_data."""
         manager = _build_manager()
         alert = _build_incident_alert(product_component_name=SCHEDULED_ALERT_TYPE_STRING)
         incident = _build_incident(alerts=[alert])
-        scheduled_alert = _build_scheduled_alert(
-            system_alert_id=alert.properties.system_alert_id
-        )
+        scheduled_alert = _build_scheduled_alert(system_alert_id=alert.properties.system_alert_id)
         manager._get_alerts_by_id_parsed = AsyncMock(return_value=[scheduled_alert])
-        manager._get_alert_events = AsyncMock(
-            side_effect=MicrosoftAzureSentinelManagerError(RESPONSE_SIZE_ERROR)
-        )
+        manager._get_alert_events = AsyncMock(side_effect=MicrosoftAzureSentinelManagerError(RESPONSE_SIZE_ERROR))
         manager.get_incident_entities = AsyncMock(return_value=[])
 
         await self._run_adjust_incident(
@@ -343,13 +312,11 @@ class TestMicrosoftAzureSentinelAsyncManagerParameterHandling(
             wait_for_scheduled_alerts=True,
         )
 
-        self.assertTrue(getattr(alert.scheduled_alert, "size_limit_exceeded", False))
-        self.assertTrue(alert.fully_fetched)
-        self.assertTrue(incident.fully_fetched)
+        assert getattr(alert.scheduled_alert, "size_limit_exceeded", False)
+        assert alert.fully_fetched
+        assert incident.fully_fetched
 
-    async def test_size_limit_exceeded_still_fetches_entities_and_marks_complete(
-        self,
-    ) -> None:
+    async def test_size_limit_exceeded_still_fetches_entities_and_marks_complete(self) -> None:
         """KQL response-size error still populates available entities and preserves fully_fetched=True."""
         manager = _build_manager()
         alert = _build_incident_alert(product_component_name=SCHEDULED_ALERT_TYPE_STRING)
@@ -364,9 +331,7 @@ class TestMicrosoftAzureSentinelAsyncManagerParameterHandling(
         entity = Mock()
         manager.get_incident_entities = AsyncMock(return_value=[entity])
 
-        with patch.object(
-            MicrosoftAzureSentinelCommon, "raise_if_timeout", return_value=None
-        ):
+        with patch.object(MicrosoftAzureSentinelCommon, "raise_if_timeout", return_value=None):
             await manager.set_entities_data(
                 alert=alert,
                 incident=incident,
@@ -378,21 +343,17 @@ class TestMicrosoftAzureSentinelAsyncManagerParameterHandling(
                 use_same_approach=False,
             )
 
-        self.assertEqual(alert.entities, [entity])
-        self.assertTrue(alert.fully_fetched)
+        assert alert.entities == [entity]
+        assert alert.fully_fetched
 
     async def test_non_size_kql_failure_with_zero_entities_stays_incomplete(self) -> None:
         """Non-size KQL error with 0 entities remains incomplete for backlog retry."""
         manager = _build_manager()
         alert = _build_incident_alert(product_component_name=SCHEDULED_ALERT_TYPE_STRING)
         incident = _build_incident(alerts=[alert])
-        scheduled_alert = _build_scheduled_alert(
-            system_alert_id=alert.properties.system_alert_id
-        )
+        scheduled_alert = _build_scheduled_alert(system_alert_id=alert.properties.system_alert_id)
         manager._get_alerts_by_id_parsed = AsyncMock(return_value=[scheduled_alert])
-        manager._get_alert_events = AsyncMock(
-            side_effect=MicrosoftAzureSentinelManagerError("Transient query error")
-        )
+        manager._get_alert_events = AsyncMock(side_effect=MicrosoftAzureSentinelManagerError("Transient query error"))
         manager.get_incident_entities = AsyncMock(return_value=[])
 
         await self._run_adjust_incident(
@@ -403,13 +364,11 @@ class TestMicrosoftAzureSentinelAsyncManagerParameterHandling(
             wait_for_scheduled_alerts=False,
         )
 
-        self.assertFalse(getattr(alert.scheduled_alert, "size_limit_exceeded", False))
-        self.assertFalse(alert.fully_fetched)
-        self.assertFalse(incident.fully_fetched)
+        assert not getattr(alert.scheduled_alert, "size_limit_exceeded", False)
+        assert not alert.fully_fetched
+        assert not incident.fully_fetched
 
-    async def test_incident_connector_v2_ingests_zero_entity_scheduled_alert_on_first_cycle(
-        self,
-    ) -> None:
+    async def test_incident_connector_v2_ingests_zero_entity_scheduled_alert_on_first_cycle(self) -> None:
         """IncidentConnectorV2 passes filters and creates events on Cycle 1 without backlogging."""
         manager = _build_manager()
         alert = _build_incident_alert(product_component_name=SCHEDULED_ALERT_TYPE_STRING)
@@ -440,10 +399,10 @@ class TestMicrosoftAzureSentinelAsyncManagerParameterHandling(
         )
         connector._context = types.SimpleNamespace(backlog_ids={})
 
-        self.assertTrue(connector.pass_filters(incident))
-        self.assertEqual(connector.context.backlog_ids, {})
+        assert connector.pass_filters(incident)
+        assert connector.context.backlog_ids == {}
         events = connector.build_events_data(incident, incident.raw_to_flat_data())
-        self.assertEqual(len(events), 1)
+        assert len(events) == 1
 
 
 if __name__ == "__main__":

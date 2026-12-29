@@ -66,6 +66,62 @@ from .MicrosoftAzureSentinelManagerV2 import MicrosoftAzureSentinelManagerV2
 from .utils import dict_to_md5_hash
 
 
+def _is_alert_fully_fetched(
+    alert: datamodels.IncidentAlert,
+    *,
+    alerts_for_no_entities: bool,
+    use_same_approach: bool = False,
+) -> bool:
+    """Determine whether an alert has sufficient data for ingestion.
+
+    Args:
+        alert: IncidentAlert object.
+        alerts_for_no_entities: Create SOAR alerts for incidents without entities.
+        use_same_approach: Whether to use the same approach with event creation
+            for all alert types.
+
+    Returns:
+        True if the alert is considered fully fetched, False otherwise.
+
+    """
+    is_size_limit_exceeded = bool(
+        alert.scheduled_alert and getattr(alert.scheduled_alert, "size_limit_exceeded", False)
+    )
+    allow_empty_entities = (
+        (use_same_approach or not alert.is_scheduled_or_nrt())
+        and alerts_for_no_entities
+        and alert.entities is not None
+    )
+    return bool(alert.entities or is_size_limit_exceeded or allow_empty_entities)
+
+
+def _should_wait_for_scheduled_alert(
+    wait_for_scheduled_alerts: bool,
+    alert: datamodels.IncidentAlert,
+    *,
+    use_same_approach: bool = False,
+) -> bool:
+    """Check if we should wait for scheduled alert data.
+
+    Args:
+        wait_for_scheduled_alerts: Wait for scheduled alerts to be fully
+            fetched before creating a SOAR alert.
+        alert: IncidentAlert object.
+        use_same_approach: Whether to use the same approach with event creation
+            for all alert types.
+
+    Returns:
+        True if we should wait for scheduled alert data, False otherwise.
+
+    """
+    return (
+        not use_same_approach
+        and wait_for_scheduled_alerts
+        and alert.is_scheduled_or_nrt()
+        and not alert.scheduled_alert
+    )
+
+
 class MicrosoftAzureSentinelAsyncManager(MicrosoftAzureSentinelManagerV2):
     """MicrosoftAzureSentinel Async Manager."""
 
@@ -971,6 +1027,7 @@ class MicrosoftAzureSentinelAsyncManager(MicrosoftAzureSentinelManagerV2):
         backlog_ids: dict[str, int],
         alerts_for_no_entities: bool,
         wait_for_scheduled_alerts: bool,
+        *,
         use_same_approach: bool = False,
     ) -> None:
         """Populate entities for alert from Incident or Alert itself.
@@ -986,9 +1043,6 @@ class MicrosoftAzureSentinelAsyncManager(MicrosoftAzureSentinelManagerV2):
                 fetched before creating a SOAR alert.
             use_same_approach: Whether to use the same approach with event creation
                 for all alert types.
-
-        Returns:
-            None, update alert in place.
 
         """
         MicrosoftAzureSentinelCommon.raise_if_timeout(
@@ -1028,11 +1082,7 @@ class MicrosoftAzureSentinelAsyncManager(MicrosoftAzureSentinelManagerV2):
             f"{alert.properties.system_alert_id}"
         )
 
-        if self._should_wait_for_scheduled_alert(
-            wait_for_scheduled_alerts,
-            alert,
-            use_same_approach=use_same_approach,
-        ):
+        if _should_wait_for_scheduled_alert(wait_for_scheduled_alerts, alert, use_same_approach=use_same_approach):
             self.logger.info(
                 f"Alert {alert.properties.system_alert_id} is Scheduled Alert / NRT, "
                 "but alert data could not be fetched from Azure API."
@@ -1040,7 +1090,7 @@ class MicrosoftAzureSentinelAsyncManager(MicrosoftAzureSentinelManagerV2):
             alert.fully_fetched = False
             return
 
-        alert.fully_fetched = self._is_alert_fully_fetched(
+        alert.fully_fetched = _is_alert_fully_fetched(
             alert,
             alerts_for_no_entities=alerts_for_no_entities,
             use_same_approach=use_same_approach,
@@ -1054,61 +1104,6 @@ class MicrosoftAzureSentinelAsyncManager(MicrosoftAzureSentinelManagerV2):
                 f"Use same approach: {use_same_approach}, "
                 f"Allow no entities: {alerts_for_no_entities}."
             )
-
-    def _is_alert_fully_fetched(
-        self,
-        alert: datamodels.IncidentAlert,
-        alerts_for_no_entities: bool,
-        use_same_approach: bool = False,
-    ) -> bool:
-        """Determine whether an alert has sufficient data for ingestion.
-
-        Args:
-            alert: IncidentAlert object.
-            alerts_for_no_entities: Create SOAR alerts for incidents without entities.
-            use_same_approach: Whether to use the same approach with event creation
-                for all alert types.
-
-        Returns:
-            True if the alert is considered fully fetched, False otherwise.
-
-        """
-        is_size_limit_exceeded = bool(
-            alert.scheduled_alert
-            and getattr(alert.scheduled_alert, "size_limit_exceeded", False)
-        )
-        allow_empty_entities = (
-            (use_same_approach or not alert.is_scheduled_or_nrt())
-            and alerts_for_no_entities
-            and alert.entities is not None
-        )
-        return bool(alert.entities or is_size_limit_exceeded or allow_empty_entities)
-
-    def _should_wait_for_scheduled_alert(
-        self,
-        wait_for_scheduled_alerts: bool,
-        alert: datamodels.IncidentAlert,
-        use_same_approach: bool = False,
-    ) -> bool:
-        """Check if we should wait for scheduled alert data.
-
-        Args:
-            wait_for_scheduled_alerts: Wait for scheduled alerts to be fully
-                fetched before creating a SOAR alert.
-            alert: IncidentAlert object.
-            use_same_approach: Whether to use the same approach with event creation
-                for all alert types.
-
-        Returns:
-            True if we should wait for scheduled alert data, False otherwise.
-
-        """
-        return (
-            not use_same_approach
-            and wait_for_scheduled_alerts
-            and alert.is_scheduled_or_nrt()
-            and not alert.scheduled_alert
-        )
 
     async def get_incident_alerts_by_id(
         self, incident_id: str, alerts_limit: int
