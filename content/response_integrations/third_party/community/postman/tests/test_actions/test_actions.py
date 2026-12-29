@@ -1,31 +1,33 @@
 from __future__ import annotations
 
 import datetime as dt
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
+from integration_testing.platform.script_output import MockActionOutput
+from integration_testing.request import MockRequest
 from TIPCommon.base.action import ExecutionState
 
-from postman.actions.search_audit_logs import SearchAuditLogs
+from ...actions import search_audit_logs
+from ..core.product import Postman
+from ..core.session import PostmanSession
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from TIPCommon.base.action import Action
-
-    from postman.tests.conftest import ProductSession
-
 NOW = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
 PARAMETERS = {"Hours Back": "24", "Max Results To Return": "50"}
 
 
-def _gets(session: ProductSession) -> list[Any]:
+def _requests(session: PostmanSession) -> list[MockRequest]:
     return [r.request for r in session.request_history if r.request.method.value == "GET"]
 
 
 def test_search_audit_logs_retries_and_reads_all_pages(
-    run: Callable[..., Action], session: ProductSession, answers: list[Any]
+    run: Callable[..., None], script_session: PostmanSession, action_output: MockActionOutput, product: Postman
 ) -> None:
-    pages = [
+    product.add_answer({}, status=429)
+    for body in [
         {
             "nextCursor": 95427046,
             "trails": [
@@ -60,17 +62,17 @@ def test_search_audit_logs_retries_and_reads_all_pages(
                 },
             ],
         },
-    ]
-    answers.extend([(429, {}), *((200, page) for page in pages)])
-    action = run(SearchAuditLogs, PARAMETERS)
-    assert action.execution_state == ExecutionState.COMPLETED
-    assert action.output_message.startswith("Found 2 audit events")
-    assert len(action.json_results) == 2
-    requests = _gets(session)
-    assert len(requests) == len(pages) + 1
+    ]:
+        product.add_answer(body)
+    run(search_audit_logs, PARAMETERS)
+    assert action_output.results.execution_state == ExecutionState.COMPLETED
+    assert action_output.results.output_message.startswith("Found 2 audit events")
+    assert len(action_output.results.json_output.json_result) == 2
+    requests = _requests(script_session)
+    assert len(requests) == 3
     assert all(r.url.path == "/audit/logs" for r in requests)
 
 
-def test_search_audit_logs_refuses_a_wrong_period(run: Callable[..., Action]) -> None:
-    action = run(SearchAuditLogs, {"Hours Back": "0", "Max Results To Return": "50"})
-    assert action.execution_state == ExecutionState.FAILED
+def test_search_audit_logs_refuses_a_wrong_period(run: Callable[..., None], action_output: MockActionOutput) -> None:
+    run(search_audit_logs, PARAMETERS | {"Hours Back": "0"})
+    assert action_output.results.execution_state == ExecutionState.FAILED
