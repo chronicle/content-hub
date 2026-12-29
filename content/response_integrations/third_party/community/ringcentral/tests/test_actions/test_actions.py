@@ -1,22 +1,22 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
+from integration_testing.platform.script_output import MockActionOutput
+from integration_testing.request import MockRequest
 from TIPCommon.base.action import ExecutionState
 
-from ringcentral.actions.search_audit_trail import SearchAuditTrail
+from ...actions import search_audit_trail
+from ..core.product import RingCentral
+from ..core.session import RingCentralSession
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from TIPCommon.base.action import Action
-
-    from ringcentral.tests.conftest import ProductSession
-
 PARAMETERS = {"Hours Back": "24", "Max Results To Return": "50"}
 
 
-def _posts(session: ProductSession) -> list[Any]:
+def _requests(session: RingCentralSession) -> list[MockRequest]:
     return [
         r.request
         for r in session.request_history
@@ -25,9 +25,10 @@ def _posts(session: ProductSession) -> list[Any]:
 
 
 def test_search_audit_trail_retries_and_reads_all_pages(
-    run: Callable[..., Action], session: ProductSession, answers: list[Any]
+    run: Callable[..., None], script_session: RingCentralSession, action_output: MockActionOutput, product: RingCentral
 ) -> None:
-    pages = [
+    product.add_answer({}, status=429)
+    for body in [
         {
             "records": [
                 {
@@ -42,17 +43,17 @@ def test_search_audit_trail_retries_and_reads_all_pages(
             ],
             "paging": {"page": 1, "perPage": 200},
         }
-    ]
-    answers.extend([(429, {}), *((200, page) for page in pages)])
-    action = run(SearchAuditTrail, PARAMETERS)
-    assert action.execution_state == ExecutionState.COMPLETED
-    assert action.output_message.startswith("Found 1 audit records")
-    assert len(action.json_results) == 1
-    requests = _posts(session)
-    assert len(requests) == len(pages) + 1
+    ]:
+        product.add_answer(body)
+    run(search_audit_trail, PARAMETERS)
+    assert action_output.results.execution_state == ExecutionState.COMPLETED
+    assert action_output.results.output_message.startswith("Found 1 audit records")
+    assert len(action_output.results.json_output.json_result) == 1
+    requests = _requests(script_session)
+    assert len(requests) == 2
     assert all(r.url.path == "/restapi/v1.0/account/~/audit-trail/search" for r in requests)
 
 
-def test_search_audit_trail_refuses_a_wrong_period(run: Callable[..., Action]) -> None:
-    action = run(SearchAuditTrail, {"Hours Back": "0", "Max Results To Return": "50"})
-    assert action.execution_state == ExecutionState.FAILED
+def test_search_audit_trail_refuses_a_wrong_period(run: Callable[..., None], action_output: MockActionOutput) -> None:
+    run(search_audit_trail, PARAMETERS | {"Hours Back": "0"})
+    assert action_output.results.execution_state == ExecutionState.FAILED

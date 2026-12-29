@@ -49,7 +49,8 @@ def validate_response(response: requests.Response, params: IntegrationParameters
             params.client_secret,
             params.jwt_credential,
         ):
-            detail = detail.replace(secret, "***")
+            if secret:
+                detail = detail.replace(secret, "***")
         raise RingCentralError(f"{error}: {detail[:MAX_ERROR_LENGTH]}") from error
 
 
