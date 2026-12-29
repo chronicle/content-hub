@@ -27,7 +27,7 @@ class ProductSession(MockSession[MockRequest, MockResponse, list[Any]]):
     def get_routed_functions(self) -> Iterable[Callable[..., Any]]:
         return [self.token, self.answer]
 
-    @router.post(r"/.*/protocol/openid-connect/token")
+    @router.post(r"/.*/token")
     def token(self, _: MockRequest) -> MockResponse:
         return MockResponse(content={"access_token": "test-token"})
 

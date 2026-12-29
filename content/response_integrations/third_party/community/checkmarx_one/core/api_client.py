@@ -11,6 +11,7 @@ from TIPCommon.base.utils import CreateSession
 
 from .constants import (
     MAX_ATTEMPTS,
+    MAX_ERROR_LENGTH,
     MAX_RETRY_DELAY,
     PAGE_SIZE,
     REQUEST_TIMEOUT,
@@ -32,22 +33,52 @@ class IntegrationParameters:
     verify_ssl: bool
 
 
-def validate_response(response: requests.Response) -> None:
-    """Raise a readable error when the server refuses the request."""
+def validate_response(response: requests.Response, params: IntegrationParameters) -> None:
+    """Raise a readable error when the server refuses the request.
+
+    Args:
+        response: Answer of the server.
+        params: Settings of the integration. Their secrets are masked in the error.
+
+    Raises:
+        CheckmarxOneError: The status code is an error.
+    """
     try:
         response.raise_for_status()
     except requests.HTTPError as error:
-        raise CheckmarxOneError(f"{error}") from error
+        detail = response.text
+        for secret in (params.client_secret,):
+            detail = detail.replace(secret, "***")
+        raise CheckmarxOneError(f"{error}: {detail[:MAX_ERROR_LENGTH]}") from error
 
 
 def create_session(params: IntegrationParameters) -> requests.Session:
+    """Create the HTTP session.
+
+    Args:
+        params: Settings of the integration.
+
+    Returns:
+        A session that follows the "Verify SSL" setting.
+    """
     session = CreateSession.create_session()
     session.verify = params.verify_ssl
     return session
 
 
 def get_headers(session: requests.Session, params: IntegrationParameters) -> dict[str, str]:
-    """Return the headers of an API call."""
+    """Build the headers of an API call.
+
+    Args:
+        session: HTTP session used to get the access token.
+        params: Settings of the integration.
+
+    Returns:
+        The headers that authenticate the call.
+
+    Raises:
+        CheckmarxOneError: The access token was refused.
+    """
     try:
         response = session.post(
             f"{params.iam_root.rstrip('/')}/auth/realms/{quote(params.tenant, safe='')}/protocol/openid-connect/token",
@@ -58,7 +89,7 @@ def get_headers(session: requests.Session, params: IntegrationParameters) -> dic
             },
             timeout=REQUEST_TIMEOUT,
         )
-        validate_response(response)
+        validate_response(response, params)
         return {
             "Authorization": f"Bearer {response.json()['access_token']}",
             "Accept": "application/json; version=1.0",
@@ -73,6 +104,7 @@ def _iso(moment: dt.datetime) -> str:
 
 class CheckmarxOneApiClient:
     def __init__(self, params: IntegrationParameters) -> None:
+        self.params: IntegrationParameters = params
         self.api_root: str = params.api_root.rstrip("/")
         self.session: requests.Session = create_session(params)
         self.headers: dict[str, str] = get_headers(self.session, params)
@@ -91,7 +123,7 @@ class CheckmarxOneApiClient:
                     break
                 delay = str(response.headers.get("Retry-After", ""))
                 time.sleep(min(int(delay) if delay.isdigit() else 2**attempt, MAX_RETRY_DELAY))
-            validate_response(response)
+            validate_response(response, self.params)
             return response.json()
         except requests.RequestException as error:
             raise CheckmarxOneError(f"HTTP request failed: {error}") from error
@@ -99,7 +131,16 @@ class CheckmarxOneApiClient:
             raise CheckmarxOneError(f"The server did not return valid JSON: {error}") from error
 
     def search_audit_events(self, start: dt.datetime, end: dt.datetime, limit: int) -> list[SingleJson]:
-        """Return the audit events between two dates."""
+        """Return the audit events between two dates.
+
+        Args:
+            start: Start of the period.
+            end: End of the period.
+            limit: Maximum number of records.
+
+        Returns:
+            The records, as the API gives them.
+        """
         results: list[SingleJson] = []
         while len(results) < limit:
             params = {
