@@ -41,6 +41,8 @@ def test_search_exposed_secrets_retries_and_reads_all_pages(
     assert action_output.results.execution_state == ExecutionState.COMPLETED
     assert action_output.results.output_message.startswith("Found 1 exposed secrets")
     assert len(action_output.results.json_output.json_result) == 1
+    # The value of a secret must never reach a case.
+    assert "exposed_value" not in str(action_output.results.json_output.json_result)
     requests = _requests(script_session)
     assert len(requests) == 2
     assert all(r.url.path == "/v1/scan/auditLogs" for r in requests)
