@@ -1,6 +1,6 @@
 from __future__ import annotations
 from soar_sdk.SiemplifyUtils import output_handler
-from mitre_attck.core.MitreAttckManager import MitreAttckManager
+from ..core.MitreAttckManager import MitreAttckManager
 from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
 from soar_sdk.SiemplifyAction import SiemplifyAction
 from TIPCommon.extraction import extract_configuration_param

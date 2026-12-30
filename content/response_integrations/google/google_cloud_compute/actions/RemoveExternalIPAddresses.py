@@ -13,7 +13,7 @@ from TIPCommon.types import SingleJson
 from TIPCommon.utils import is_empty_string_or_none
 from TIPCommon.validation import ParameterValidator
 
-from google_cloud_compute.core.GoogleCloudComputeConstants import (
+from ..core.GoogleCloudComputeConstants import (
     UNASSIGN_EXTERNAL_IP_SCRIPT_NAME,
     INSTANCE_RESOURCE_NAME,
     INTEGRATION_NAME,
@@ -21,19 +21,19 @@ from google_cloud_compute.core.GoogleCloudComputeConstants import (
     WILDCARD,
     API_URL,
 )
-from google_cloud_compute.core.GoogleCloudComputeExceptions import (
+from ..core.GoogleCloudComputeExceptions import (
     GoogleCloudComputeOperationError,
     GoogleCloudComputeInvalidInstanceID,
     GoogleCloudComputeInvalidZone,
     GoogleCloudComputeTimeoutError,
     GoogleCloudComputeValidationError,
 )
-from google_cloud_compute.core.GoogleCloudComputeUtils import (
+from ..core.GoogleCloudComputeUtils import (
     extract_instance_resource_path,
     is_async_action_global_timeout_approaching,
 )
 
-from google_cloud_compute.core.GoogleCloudComputeManager import GoogleCloudComputeManager
+from ..core.GoogleCloudComputeManager import GoogleCloudComputeManager
 
 
 class UnassignExternalAddresses(Action):

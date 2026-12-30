@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 import pytest
-import zscalerManager
+from zscaler.core import ZscalerManager
 from zscaler.core.auth import AuthenticatedSession, SessionAuthenticationParameters
 from zscaler.core.data_models import IntegrationParameters
 from zscaler.core.exceptions import ZscalerManagerError

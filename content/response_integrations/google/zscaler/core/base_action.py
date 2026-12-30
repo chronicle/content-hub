@@ -5,15 +5,15 @@ from abc import ABC
 from TIPCommon.base.action import Action
 
 from TIPCommon.transformation import string_to_multi_value
-from zscaler.core.auth import (
+from .auth import (
     AuthenticatedSession,
     SessionAuthenticationParameters,
     build_auth_params,
 )
-from zscaler.core.data_models import IntegrationParameters
-from zscaler.core.exceptions import ZscalerException
-from zscaler.core.utils import is_valid_ip
-from zscaler.core.ZscalerManager import ZscalerManager
+from .data_models import IntegrationParameters
+from .exceptions import ZscalerException
+from .utils import is_valid_ip
+from .ZscalerManager import ZscalerManager
 
 
 class ZscalerBaseAction(Action, ABC):

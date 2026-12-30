@@ -3,7 +3,7 @@ import datetime
 
 from TIPCommon import extract_configuration_param, extract_action_param, construct_csv
 
-from exabeam_advanced_analytics.core.ExabeamAdvancedAnalyticsManager import ExabeamAdvancedAnalyticsManager
+from ..core.ExabeamAdvancedAnalyticsManager import ExabeamAdvancedAnalyticsManager
 from soar_sdk.ScriptResult import (
     EXECUTION_STATE_COMPLETED,
     EXECUTION_STATE_FAILED,
@@ -20,7 +20,7 @@ from soar_sdk.SiemplifyUtils import (
     convert_datetime_to_unix_time,
     convert_dict_to_json_result_dict,
 )
-from exabeam_advanced_analytics.core.consts import (
+from ..core.consts import (
     INTEGRATION_NAME,
     INTEGRATION_DISPLAY_NAME,
     ENRICH_ENTITIES_SCRIPT_NAME,
@@ -31,7 +31,7 @@ from exabeam_advanced_analytics.core.consts import (
     ENTITY_ASSET_TYPE,
     EVENT_TIME_FRAME_BUFFER_HOURS,
 )
-from exabeam_advanced_analytics.core.utils import convert_hours_to_milliseconds, is_notable_user, is_notable_asset
+from ..core.utils import convert_hours_to_milliseconds, is_notable_user, is_notable_asset
 
 SUPPORTED_ENTITIES = [EntityTypes.USER, EntityTypes.ADDRESS, EntityTypes.HOSTNAME]
 

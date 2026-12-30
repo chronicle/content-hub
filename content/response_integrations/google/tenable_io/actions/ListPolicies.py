@@ -2,9 +2,9 @@ from __future__ import annotations
 from soar_sdk.SiemplifyUtils import output_handler
 from soar_sdk.SiemplifyAction import SiemplifyAction
 from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
-from tenable_io.core.TenableIOManager import TenableIOManager
+from ..core.TenableIOManager import TenableIOManager
 from TIPCommon import extract_configuration_param, extract_action_param, construct_csv
-from tenable_io.core.constants import (
+from ..core.constants import (
     INTEGRATION_NAME,
     LIST_POLICIES_SCRIPT_NAME,
     EQUAL_FILTER,

@@ -1,5 +1,5 @@
 from __future__ import annotations
-from rsa_net_witness_edr.core.datamodels import *
+from .datamodels import *
 
 
 class RSAParser:

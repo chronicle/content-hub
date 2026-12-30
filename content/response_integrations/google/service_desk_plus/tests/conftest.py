@@ -76,8 +76,16 @@ def service_desk_plus_product() -> ServiceDeskPlus:
 
 @pytest.fixture(autouse=True)
 def script_session(monkeypatch, product) -> ServiceDeskPlusSession:
-    session = ServiceDeskPlusSession(product)
     """Mock ServiceDeskPlus scripts' session."""
+    session = ServiceDeskPlusSession(product)
+
+    def handle_get(url, params=None, **kwargs):
+        resp = session.get(url, params=params, **kwargs)
+        return XmlMockResponse(resp)
+
+    def handle_post(url, params=None, files=None, **kwargs):
+        resp = session.post(url, params=params, files=files, **kwargs)
+        return XmlMockResponse(resp)
 
     monkeypatch.setattr(requests, "get", handle_get)
     monkeypatch.setattr(requests, "post", handle_post)

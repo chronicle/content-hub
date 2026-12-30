@@ -13,19 +13,19 @@ from urllib.parse import urljoin
 
 # ============================= IMPORTS ===================================== #
 import requests
-from exabeam_advanced_analytics.core import datamodels
-from exabeam_advanced_analytics.core.ExabeamAdvancedAnalyticsParser import ExabeamAdvancedAnalyticsParser
-from exabeam_advanced_analytics.core.consts import (
+from . import datamodels
+from .ExabeamAdvancedAnalyticsParser import ExabeamAdvancedAnalyticsParser
+from .consts import (
     INTEGRATION_DISPLAY_NAME,
     WATCHLIST_USERS_TYPE,
     DEFAULT_WATCHLIST_LIST_ITEMS_MAX_DAYS_BACKWARDS,
     ENTITY_USER_TYPE,
 )
-from exabeam_advanced_analytics.core.exceptions import (
+from .exceptions import (
     ExabeamAdvancedAnalyticsManagerError,
     ExabeamAdvancedAnalyticsUnsuccessfulOperationError,
 )
-from exabeam_advanced_analytics.core.utils import remove_empty_kwargs
+from .utils import remove_empty_kwargs
 
 
 # ============================= CONSTS ===================================== #

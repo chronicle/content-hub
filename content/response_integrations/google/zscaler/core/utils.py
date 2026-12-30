@@ -5,13 +5,13 @@ from typing import TYPE_CHECKING
 
 import requests
 
-from zscaler.core.constants import (
+from .constants import (
     GENERIC_AUTH_FAILED_ERROR,
     UNAUTHORIZED_STATUS_CODE,
     BAD_REQUEST_STATUS_CODE,
     EXCEEDED_RATE_LIMIT_STATUS_CODE,
 )
-from zscaler.core.exceptions import ZscalerManagerError
+from .exceptions import ZscalerManagerError
 
 if TYPE_CHECKING:
     from TIPCommon.base.interfaces.logger import ScriptLogger

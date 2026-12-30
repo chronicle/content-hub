@@ -3,11 +3,11 @@ import requests
 from urllib.parse import urljoin
 import json
 import copy
-from rsa_net_witness_edr.core.RSAParser import RSAParser
+from .RSAParser import RSAParser
 from soar_sdk.SiemplifyDataModel import EntityTypes
-from rsa_net_witness_edr.core.RSAExceptions import RSAError, MachineDoesntExistError
+from .RSAExceptions import RSAError, MachineDoesntExistError
 
-from rsa_net_witness_edr.core.constants import (
+from .constants import (
     REQUEST_HEADERS,
     PING_QUERY,
     ADD_IP_TO_BLOCKLIST,

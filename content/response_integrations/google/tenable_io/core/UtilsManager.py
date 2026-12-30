@@ -16,8 +16,8 @@ from soar_sdk.SiemplifyUtils import (
 from TIPCommon import validate_map_file
 
 from EnvironmentCommon import EnvironmentHandle
-from tenable_io.core.TenableIOExceptions import TenableIOException
-from tenable_io.core.constants import FINISHED_STATUS
+from .TenableIOExceptions import TenableIOException
+from .constants import FINISHED_STATUS
 
 # Move to TIPCommon
 STORED_IDS_LIMIT = 10000

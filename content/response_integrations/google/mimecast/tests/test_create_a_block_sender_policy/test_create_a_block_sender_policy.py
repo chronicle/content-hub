@@ -6,7 +6,7 @@ from mimecast.actions import CreateBlockSenderPolicy
 from mimecast.tests.common import CONFIG_PATH, MOCK_DATA
 from mimecast.tests.core.session import MimecastSession
 from mimecast.tests.core.product import Mimecast
-from crowd_strike_falcon.tests.test_constants import COMMENT
+from mimecast.tests.consts import COMMENT
 from integration_testing.platform.script_output import MockActionOutput
 from integration_testing.set_meta import set_metadata
 

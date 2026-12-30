@@ -59,7 +59,7 @@ from mitre_attck.tests.core.product import MitreAttckProduct
 from mitre_attck.tests.core.session import MitreAttckSession
 from integration_testing.common import use_live_api
 
-pytest_plugins = ("Tests.mocks.ci_fixtures",)
+pytest_plugins = ("integration_testing.conftest",)
 
 
 @pytest.fixture

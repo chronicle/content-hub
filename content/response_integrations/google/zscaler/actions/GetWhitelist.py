@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from TIPCommon.transformation import construct_csv
 
-from zscaler.core.base_action import ZscalerBaseAction
-from zscaler.core.constants import GET_WHITELIST_SCRIPT_NAME
+from ..core.base_action import ZscalerBaseAction
+from ..core.constants import GET_WHITELIST_SCRIPT_NAME
 
 
 class GetWhitelistAction(ZscalerBaseAction):

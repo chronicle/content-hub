@@ -2,7 +2,7 @@ from __future__ import annotations
 from soar_sdk.SiemplifyUtils import output_handler, unix_now
 from soar_sdk.SiemplifyConnectors import SiemplifyConnectorExecution
 from TIPCommon import extract_connector_param
-from tenable_io.core.constants import (
+from ..core.constants import (
     CONNECTOR_NAME,
     DEFAULT_SEVERITY,
     HOST_GROUPING,
@@ -15,7 +15,7 @@ from tenable_io.core.constants import (
     SEVERITIES,
     FINISHED_STATUS,
 )
-from tenable_io.core.UtilsManager import (
+from ..core.UtilsManager import (
     read_ids,
     write_ids,
     is_approaching_timeout,
@@ -29,8 +29,8 @@ from tenable_io.core.UtilsManager import (
     UNIX_FORMAT,
     write_pending_export,
 )
-from tenable_io.core.TenableIOManager import TenableIOManager
-from tenable_io.core.TenableIOExceptions import ExportNotFinishedException
+from ..core.TenableIOManager import TenableIOManager
+from ..core.TenableIOExceptions import ExportNotFinishedException
 from soar_sdk.SiemplifyConnectorsDataModel import AlertInfo
 import sys
 

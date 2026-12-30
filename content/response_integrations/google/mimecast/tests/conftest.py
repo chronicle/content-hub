@@ -26,6 +26,7 @@ import requests
 from TIPCommon.types import SingleJson
 
 from mimecast.core.MimecastManager import MimecastManager
+from mimecast.tests.common import CONFIG_PATH
 from mimecast.tests.core.product import Mimecast
 from mimecast.tests.core.session import MimecastSession
 from integration_testing.common import use_live_api
@@ -51,7 +52,7 @@ def read_config() -> IntegrationParameters:
     Returns:
         IntegrationParameters: Integration parameters
     """
-    with open("config.json", encoding="UTF-8") as f:
+    with open(CONFIG_PATH, encoding="UTF-8") as f:
         data = f.read()
 
     config: SingleJson = json.loads(data)

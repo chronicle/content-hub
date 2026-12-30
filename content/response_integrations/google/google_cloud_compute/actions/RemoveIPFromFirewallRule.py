@@ -3,13 +3,13 @@ from __future__ import annotations
 from TIPCommon.extraction import extract_action_param
 from TIPCommon.validation import ParameterValidator
 
-from google_cloud_compute.core.GoogleCloudComputeConstants import (
+from ..core.GoogleCloudComputeConstants import (
     REMOVE_IP_FROM_FIREWALL_RULE,
     INTEGRATION_NAME,
 )
-from google_cloud_compute.core.GoogleCloudComputeDatamodels import OperationResource, IPRangeType
-from google_cloud_compute.core.GoogleCloudComputeGenerics import UpdateFirewallAction
-from google_cloud_compute.core.GoogleCloudComputeManager import GoogleCloudComputeManager
+from ..core.GoogleCloudComputeDatamodels import OperationResource, IPRangeType
+from ..core.GoogleCloudComputeGenerics import UpdateFirewallAction
+from ..core.GoogleCloudComputeManager import GoogleCloudComputeManager
 
 
 class RemoveIPFromFirewallRule(UpdateFirewallAction):

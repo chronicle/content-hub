@@ -5,7 +5,7 @@ from typing import List, Optional
 from TIPCommon import dict_to_flat
 
 from soar_sdk.SiemplifyUtils import add_prefix_to_dict
-from exabeam_advanced_analytics.core.consts import (
+from .consts import (
     ENRICHMENT_PREFIX,
     ASSET_INSIGHT_HTML,
     USER_INSIGHT_HTML,
@@ -18,7 +18,7 @@ from exabeam_advanced_analytics.core.consts import (
     COMMENTS_TABLE_TITLE,
     EVENTS_TABLE_TITLE,
 )
-from exabeam_advanced_analytics.core.utils import (
+from .utils import (
     remove_empty_kwargs,
     convert_timestamp_to_iso_date_format,
     build_html_table,

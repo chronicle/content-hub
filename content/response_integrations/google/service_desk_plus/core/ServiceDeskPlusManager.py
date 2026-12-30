@@ -19,8 +19,8 @@ import xmltodict
 from xml.etree.ElementTree import Element, SubElement
 import defusedxml.ElementTree as ET
 import urllib.parse
-from service_desk_plus.core import data_parser
-from service_desk_plus.core.datamodels import WorkOrder
+from . import data_parser
+from .datamodels import WorkOrder
 
 # =====================================
 #             CONSTANTS               #

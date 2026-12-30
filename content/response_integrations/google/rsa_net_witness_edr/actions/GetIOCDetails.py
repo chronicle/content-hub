@@ -1,11 +1,11 @@
 from __future__ import annotations
 from soar_sdk.SiemplifyUtils import output_handler, convert_dict_to_json_result_dict
 from soar_sdk.SiemplifyAction import SiemplifyAction
-from rsa_net_witness_edr.core.RSAManager import RSAManager
-from rsa_net_witness_edr.core.RSAExceptions import MachineDoesntExistError
+from ..core.RSAManager import RSAManager
+from ..core.RSAExceptions import MachineDoesntExistError
 from TIPCommon import extract_configuration_param, extract_action_param
 from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
-from rsa_net_witness_edr.core.constants import (
+from ..core.constants import (
     INTEGRATION_NAME,
     GET_IOC_DETAILS_ACTION,
     ENRICHMENT_PREFIX,

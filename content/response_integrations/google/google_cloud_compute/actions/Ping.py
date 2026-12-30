@@ -6,8 +6,8 @@ from TIPCommon.extraction import extract_configuration_param
 from TIPCommon.validation import ParameterValidator
 from TIPCommon.utils import is_empty_string_or_none
 
-from google_cloud_compute.core.GoogleCloudComputeConstants import INTEGRATION_NAME, API_URL
-from google_cloud_compute.core.GoogleCloudComputeManager import GoogleCloudComputeManager
+from ..core.GoogleCloudComputeConstants import INTEGRATION_NAME, API_URL
+from ..core.GoogleCloudComputeManager import GoogleCloudComputeManager
 
 
 SCRIPT_NAME = "Ping"

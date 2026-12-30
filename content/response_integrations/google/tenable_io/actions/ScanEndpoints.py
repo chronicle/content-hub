@@ -9,21 +9,21 @@ from soar_sdk.SiemplifyDataModel import EntityTypes
 from soar_sdk.SiemplifyUtils import output_handler, unix_now
 from TIPCommon import construct_csv, extract_action_param, extract_configuration_param
 
-from tenable_io.core.TenableIOManager import TenableIOManager
+from ..core.TenableIOManager import TenableIOManager
 from soar_sdk.ScriptResult import (
     EXECUTION_STATE_COMPLETED,
     EXECUTION_STATE_FAILED,
     EXECUTION_STATE_INPROGRESS,
 )
-from tenable_io.core.constants import (
+from ..core.constants import (
     INTEGRATION_NAME,
     SCAN_ENDPOINTS_SCRIPT_NAME,
     DEFAULT_TIMEOUT,
     BAD_SCAN_STATUSES,
     COMPLETED_SCAN,
 )
-from tenable_io.core.TenableIOExceptions import WrongScanException
-from tenable_io.core.UtilsManager import (
+from ..core.TenableIOExceptions import WrongScanException
+from ..core.UtilsManager import (
     get_entity_original_identifier,
     is_approaching_timeout,
     is_async_action_global_timeout_approaching,

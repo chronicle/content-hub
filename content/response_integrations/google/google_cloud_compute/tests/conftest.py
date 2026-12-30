@@ -70,6 +70,7 @@ from TIPCommon.base.action import Action
 from google_cloud_compute.core.GoogleCloudComputeManager import (
     GoogleCloudComputeManager,
 )
+from google_cloud_compute.tests.common import CONFIG_PATH
 from google_cloud_compute.tests import factories
 from google_cloud_compute.tests.core.product import GoogleCloudCompute
 from google_cloud_compute.tests.core.session import (
@@ -77,7 +78,7 @@ from google_cloud_compute.tests.core.session import (
 )
 from integration_testing.common import use_live_api
 
-pytest_plugins = ("Tests.mocks.ci_fixtures",)
+pytest_plugins = ("integration_testing.conftest",)
 
 
 # ---------------------------------------------------------------------------
@@ -157,11 +158,11 @@ def script_session(
             lambda *_, **__: session,
         )
         monkeypatch.setattr(
-            "GoogleCloudComputeManager.build_credentials_from_sa",
+            "google_cloud_compute.core.GoogleCloudComputeManager.build_credentials_from_sa",
             lambda **__: MagicMock(),
         )
         monkeypatch.setattr(
-            "GoogleCloudComputeManager.retrieve_project_id",
+            "google_cloud_compute.core.GoogleCloudComputeManager.retrieve_project_id",
             lambda *_, **__: "test-project",
         )
         monkeypatch.setattr(
@@ -170,7 +171,7 @@ def script_session(
             lambda *_, **__: "fake_private_key",
         )
         monkeypatch.setattr(
-            "GoogleCloudComputeManager.GoogleCloudComputeManager.prepare_auth_request",
+            "google_cloud_compute.core.GoogleCloudComputeManager.GoogleCloudComputeManager.prepare_auth_request",
             staticmethod(lambda *_, **__: MagicMock()),
         )
     yield session
@@ -197,15 +198,14 @@ def _compute_product(compute_product: GoogleCloudCompute) -> GoogleCloudCompute:
 @pytest.fixture
 def compute_manager(mocker) -> GoogleCloudComputeManager:
     """Gcloud Compute Manager fixture"""
-    with open("config.json", "r", encoding="utf-8") as f:
+    with open(CONFIG_PATH, "r", encoding="utf-8") as f:
         data = f.read()
 
     config = json.loads(data)
     api_root = config["API Root"]
 
     mocker.patch(
-        "google_cloud_compute.core."
-        "GoogleCloudComputeManager.build_credentials_from_sa",
+        "google_cloud_compute.core.GoogleCloudComputeManager.build_credentials_from_sa",
         return_value=mocker.Mock()
     )
 

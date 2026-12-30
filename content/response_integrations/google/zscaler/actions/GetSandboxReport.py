@@ -7,9 +7,9 @@ from soar_sdk.SiemplifyUtils import (
     flat_dict_to_csv,
 )
 
-from zscaler.core.base_action import ZscalerBaseAction
-from zscaler.core.constants import GET_SANDBOX_REPORT_SCRIPT_NAME
-from zscaler.core.exceptions import ZscalerManagerError
+from ..core.base_action import ZscalerBaseAction
+from ..core.constants import GET_SANDBOX_REPORT_SCRIPT_NAME
+from ..core.exceptions import ZscalerManagerError
 
 
 class GetSandboxReportAction(ZscalerBaseAction):

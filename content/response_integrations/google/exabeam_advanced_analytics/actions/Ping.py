@@ -1,11 +1,11 @@
 from __future__ import annotations
 from TIPCommon import extract_configuration_param
 
-from exabeam_advanced_analytics.core.ExabeamAdvancedAnalyticsManager import ExabeamAdvancedAnalyticsManager
+from ..core.ExabeamAdvancedAnalyticsManager import ExabeamAdvancedAnalyticsManager
 from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
 from soar_sdk.SiemplifyAction import SiemplifyAction
 from soar_sdk.SiemplifyUtils import output_handler
-from exabeam_advanced_analytics.core.consts import INTEGRATION_NAME, INTEGRATION_DISPLAY_NAME, PING_SCRIPT_NAME
+from ..core.consts import INTEGRATION_NAME, INTEGRATION_DISPLAY_NAME, PING_SCRIPT_NAME
 
 
 @output_handler

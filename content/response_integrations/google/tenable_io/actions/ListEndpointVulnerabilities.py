@@ -4,8 +4,8 @@ from soar_sdk.SiemplifyUtils import output_handler, convert_dict_to_json_result_
 from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
 from soar_sdk.SiemplifyAction import SiemplifyAction
 from TIPCommon import extract_configuration_param, extract_action_param, construct_csv
-from tenable_io.core.TenableIOManager import TenableIOManager
-from tenable_io.core.constants import (
+from ..core.TenableIOManager import TenableIOManager
+from ..core.constants import (
     INTEGRATION_NAME,
     INTEGRATION_DISPLAY_NAME,
     LIST_ENDPOINT_VULNERABILITIES_SCRIPT_NAME,
@@ -14,8 +14,8 @@ from tenable_io.core.constants import (
     SEVERITIES,
 )
 from soar_sdk.SiemplifyDataModel import EntityTypes
-from tenable_io.core.TenableIOExceptions import TenableIOException, AssetExportException
-from tenable_io.core.UtilsManager import build_identifier_to_asset_map
+from ..core.TenableIOExceptions import TenableIOException, AssetExportException
+from ..core.UtilsManager import build_identifier_to_asset_map
 
 
 SUPPORTED_ENTITY_TYPES = [EntityTypes.ADDRESS, EntityTypes.HOSTNAME]

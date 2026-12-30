@@ -8,11 +8,11 @@ from typing import List, Dict, TYPE_CHECKING
 
 from TIPCommon.types import SingleJson
 
-from google_cloud_compute.core.GoogleCloudComputeExceptions import (
+from .GoogleCloudComputeExceptions import (
     GoogleCloudComputeResourceNameValidationError,
     GoogleCloudComputeValidationError,
 )
-from google_cloud_compute.core.GoogleCloudComputeConstants import (
+from .GoogleCloudComputeConstants import (
     COLON,
     GLOBAL_TIMEOUT_THRESHOLD_IN_MIN,
     INSTANCE_RESOURCE_NAME_PATTERN,
@@ -21,7 +21,7 @@ from google_cloud_compute.core.GoogleCloudComputeConstants import (
 
 
 if TYPE_CHECKING:
-    from google_cloud_compute.core import GoogleCloudComputeDatamodels as Datamodels
+    from . import GoogleCloudComputeDatamodels as Datamodels
 
 
 def load_csv_to_list(csv: str, param_name: str) -> List[str]:

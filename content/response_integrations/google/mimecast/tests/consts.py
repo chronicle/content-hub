@@ -1,1 +1,2 @@
 BAD_REQUEST_STATUS_CODE = 400
+COMMENT: str = "Comment"

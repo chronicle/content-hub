@@ -1,7 +1,7 @@
 from __future__ import annotations
 from TIPCommon import dict_to_flat, add_prefix_to_dict
-from tenable_io.core.UtilsManager import convert_list_to_comma_string, convert_list_to_semicolon_string
-from tenable_io.core.constants import (
+from .UtilsManager import convert_list_to_comma_string, convert_list_to_semicolon_string
+from .constants import (
     DEVICE_VENDOR,
     DEVICE_PRODUCT,
     SEVERITY_MAP,

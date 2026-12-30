@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from zscaler.core.base_action import ZscalerBaseAction
-from zscaler.core.constants import PING_SCRIPT_NAME
-from zscaler.core.exceptions import ZscalerManagerError
+from ..core.base_action import ZscalerBaseAction
+from ..core.constants import PING_SCRIPT_NAME
+from ..core.exceptions import ZscalerManagerError
 
 
 class PingAction(ZscalerBaseAction):

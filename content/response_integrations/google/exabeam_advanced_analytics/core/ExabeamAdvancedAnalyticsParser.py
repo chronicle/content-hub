@@ -2,7 +2,7 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import List
 
-from exabeam_advanced_analytics.core.datamodels import (
+from .datamodels import (
     Watchlist,
     EntityComment,
     AssetsWatchlistDetails,

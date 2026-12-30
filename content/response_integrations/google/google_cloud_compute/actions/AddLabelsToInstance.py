@@ -6,21 +6,21 @@ from TIPCommon.extraction import extract_configuration_param, extract_action_par
 from TIPCommon.validation import ParameterValidator
 from TIPCommon.utils import is_empty_string_or_none
 
-from google_cloud_compute.core.GoogleCloudComputeConstants import (
+from ..core.GoogleCloudComputeConstants import (
     INSTANCE_RESOURCE_NAME,
     INTEGRATION_NAME,
     ADD_LABELS_TO_INSTANCE_SCRIPT_NAME,
     API_URL,
 )
-from google_cloud_compute.core.GoogleCloudComputeExceptions import (
+from ..core.GoogleCloudComputeExceptions import (
     GoogleCloudComputeInvalidZone,
     GoogleCloudComputeInvalidInstanceID,
     GoogleCloudComputeLabelsValidationError,
     GoogleCloudComputeResourceNameValidationError,
     GoogleCloudComputeValidationError,
 )
-from google_cloud_compute.core.GoogleCloudComputeManager import GoogleCloudComputeManager
-from google_cloud_compute.core.GoogleCloudComputeUtils import (
+from ..core.GoogleCloudComputeManager import GoogleCloudComputeManager
+from ..core.GoogleCloudComputeUtils import (
     extract_instance_resource_path,
     load_dict_from_csv_kv_list,
 )

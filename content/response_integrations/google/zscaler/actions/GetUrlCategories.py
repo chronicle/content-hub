@@ -3,8 +3,8 @@ from __future__ import annotations
 from TIPCommon.extraction import extract_action_param
 from TIPCommon.transformation import construct_csv
 
-from zscaler.core.base_action import ZscalerBaseAction
-from zscaler.core.constants import GET_URL_CATEGORIES_SCRIPT_NAME
+from ..core.base_action import ZscalerBaseAction
+from ..core.constants import GET_URL_CATEGORIES_SCRIPT_NAME
 
 
 class GetUrlCategoriesAction(ZscalerBaseAction):

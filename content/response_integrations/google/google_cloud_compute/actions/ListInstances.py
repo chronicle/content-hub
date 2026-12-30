@@ -7,16 +7,16 @@ from TIPCommon.transformation import construct_csv
 from TIPCommon.validation import ParameterValidator
 from TIPCommon.utils import is_empty_string_or_none
 
-from google_cloud_compute.core.GoogleCloudComputeConstants import (
+from ..core.GoogleCloudComputeConstants import (
     DEFAULT_MIN_RESULT,
     DEFAULT_MAX_RESULT,
     INTEGRATION_NAME,
     LIST_INSTANCES_TABLE_NAME,
     API_URL,
 )
-from google_cloud_compute.core.GoogleCloudComputeExceptions import GoogleCloudComputeInvalidZone
-from google_cloud_compute.core.GoogleCloudComputeManager import GoogleCloudComputeManager
-from google_cloud_compute.core.GoogleCloudComputeUtils import load_csv_to_list, create_filter_string
+from ..core.GoogleCloudComputeExceptions import GoogleCloudComputeInvalidZone
+from ..core.GoogleCloudComputeManager import GoogleCloudComputeManager
+from ..core.GoogleCloudComputeUtils import load_csv_to_list, create_filter_string
 
 
 SCRIPT_NAME = "List Instances"

@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from google_cloud_compute.core.GoogleCloudComputeConstants import (
+from ..core.GoogleCloudComputeConstants import (
     INTEGRATION_NAME,
     ADD_NETWORK_TAGS_SCRIPT_NAME,
 )
-from google_cloud_compute.core.GoogleCloudComputeGenerics import UpdateTagsAction
+from ..core.GoogleCloudComputeGenerics import UpdateTagsAction
 
 
 class AddNetworkTags(UpdateTagsAction):

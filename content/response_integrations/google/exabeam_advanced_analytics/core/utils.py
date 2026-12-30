@@ -2,8 +2,8 @@ from __future__ import annotations
 from typing import List, Optional
 
 from soar_sdk.SiemplifyUtils import convert_unixtime_to_datetime
-from exabeam_advanced_analytics.core.consts import HTML_LINK, BOLD_TITLE
-from exabeam_advanced_analytics.core.exceptions import ExabeamAdvancedAnalyticsValidationError
+from .consts import HTML_LINK, BOLD_TITLE
+from .exceptions import ExabeamAdvancedAnalyticsValidationError
 
 
 def load_csv_to_list(csv: str, param_name: str) -> List[str]:

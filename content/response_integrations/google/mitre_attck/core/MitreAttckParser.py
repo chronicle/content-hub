@@ -1,5 +1,5 @@
 from __future__ import annotations
-from mitre_attck.core.datamodels import Attack, AttackRelationship, ExternalReference
+from .datamodels import Attack, AttackRelationship, ExternalReference
 
 OBJECT_KEY = "objects"
 RELATIONSHIP_TYPE = "relationship"

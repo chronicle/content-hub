@@ -1,5 +1,5 @@
 from __future__ import annotations
-from tenable_io.core.datamodels import *
+from .datamodels import *
 
 
 class TenableIOParser:

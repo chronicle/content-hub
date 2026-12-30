@@ -6,21 +6,21 @@ from TIPCommon.base.action.data_models import ExecutionState
 from TIPCommon.extraction import extract_action_param
 from TIPCommon.validation import ParameterValidator
 
-from google_cloud_compute.core.GoogleCloudComputeConstants import (
+from ..core.GoogleCloudComputeConstants import (
     INTEGRATION_NAME,
     EXECUTE_VM_PATCH_JOB_SCRIPT_NAME,
 )
-from google_cloud_compute.core.GoogleCloudComputeDatamodels import (
+from ..core.GoogleCloudComputeDatamodels import (
     RolloutStrategy,
     PatchJob,
 )
-from google_cloud_compute.core.GoogleCloudComputeExceptions import(
+from ..core.GoogleCloudComputeExceptions import(
     GoogleCloudComputeOperationError,
     GoogleCloudComputeTimeoutError,
 )
-from google_cloud_compute.core.GoogleCloudComputeGenerics import BaseGoogleCloudComputeAsyncAction
-from google_cloud_compute.core.GoogleCloudComputeManager import GoogleCloudComputeManager
-from google_cloud_compute.core.GoogleCloudComputeUtils import is_async_action_global_timeout_approaching
+from ..core.GoogleCloudComputeGenerics import BaseGoogleCloudComputeAsyncAction
+from ..core.GoogleCloudComputeManager import GoogleCloudComputeManager
+from ..core.GoogleCloudComputeUtils import is_async_action_global_timeout_approaching
 
 
 class ExecuteVMPatchJob(BaseGoogleCloudComputeAsyncAction):

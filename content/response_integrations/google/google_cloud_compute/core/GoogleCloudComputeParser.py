@@ -1,7 +1,7 @@
 from __future__ import annotations
 from typing import List
 
-from google_cloud_compute.core.GoogleCloudComputeDatamodels import (
+from .GoogleCloudComputeDatamodels import (
     Instance,
     InstanceNetworkInterface,
     InstanceIAMPolicy,

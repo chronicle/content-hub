@@ -30,8 +30,8 @@ from TIPCommon.rest.gcp import (
 from TIPCommon.types import SingleJson
 from TIPCommon.utils import is_empty_string_or_none
 
-from google_cloud_compute.core.GoogleCloudComputeParser import GoogleCloudComputeParser
-from google_cloud_compute.core.GoogleCloudComputeConstants import (
+from .GoogleCloudComputeParser import GoogleCloudComputeParser
+from .GoogleCloudComputeConstants import (
     SCOPES,
     INTEGRATION_NAME,
     DEFAULT_MAX_RESULT,
@@ -42,8 +42,8 @@ from google_cloud_compute.core.GoogleCloudComputeConstants import (
     NOT_FOUND_RESOURCE_ERROR,
     PROJECT_NOT_FOUND_ERROR,
 )
-from google_cloud_compute.core import GoogleCloudComputeDatamodels
-from google_cloud_compute.core.GoogleCloudComputeExceptions import (
+from . import GoogleCloudComputeDatamodels
+from .GoogleCloudComputeExceptions import (
     GoogleCloudAuthenticationError,
     GoogleCloudComputeManagerError,
     GoogleCloudComputeInvalidZone,
@@ -52,7 +52,7 @@ from google_cloud_compute.core.GoogleCloudComputeExceptions import (
     GoogleCloudComputeInvalidInstanceID,
     GoogleCloudComputeValidationError,
 )
-from google_cloud_compute.core.GoogleCloudComputeUtils import parse_string_to_dict
+from .GoogleCloudComputeUtils import parse_string_to_dict
 
 # ============================= CLASSES ===================================== #
 

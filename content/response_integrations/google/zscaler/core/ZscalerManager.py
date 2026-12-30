@@ -10,17 +10,17 @@ from TIPCommon.base.interfaces import Apiable
 from TIPCommon.base.interfaces.logger import ScriptLogger
 from TIPCommon.types import SingleJson
 
-from zscaler.core.auth import AuthenticatedSession
-from zscaler.core.constants import (
+from .auth import AuthenticatedSession
+from .constants import (
     BATCH_SIZE,
     ADD_WHITE_LIST_KEY,
     REMOVE_WHITE_LIST_KEY,
 )
-from zscaler.core.data_models import IntegrationParameters
-from zscaler.core.exceptions import (
+from .data_models import IntegrationParameters
+from .exceptions import (
     ZscalerMissingError,
 )
-from zscaler.core.utils import Logger, validate_response
+from .utils import Logger, validate_response
 
 
 class ZscalerManager(Apiable):

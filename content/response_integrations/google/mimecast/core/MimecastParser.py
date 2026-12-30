@@ -1,6 +1,6 @@
 from __future__ import annotations
 import codecs
-from mimecast.core.datamodels import *
+from .datamodels import *
 from typing import Iterable, Any
 import re
 

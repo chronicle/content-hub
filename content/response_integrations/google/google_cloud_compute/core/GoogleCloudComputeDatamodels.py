@@ -8,8 +8,8 @@ from typing import Dict, Optional
 
 from TIPCommon.types import SingleJson
 
-from google_cloud_compute.core.GoogleCloudComputeExceptions import GoogleCloudComputeOperationError
-from google_cloud_compute.core.GoogleCloudComputeUtils import (
+from .GoogleCloudComputeExceptions import GoogleCloudComputeOperationError
+from .GoogleCloudComputeUtils import (
     extract_name_from_address,
     extract_tags_values,
     fix_json_results,

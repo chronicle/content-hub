@@ -10,8 +10,8 @@ import datetime
 
 from TIPCommon.filters import filter_old_alerts
 
-from mimecast.core.constants import *
-from mimecast.core.datamodels import (
+from .constants import *
+from .datamodels import (
     Attachment,
     BlockSenderPolicy,
     BlockSenderPolicyActionParams,
@@ -19,9 +19,9 @@ from mimecast.core.datamodels import (
     Message,
     MessageDetails,
 )
-from mimecast.core.MimecastExceptions import MimecastException
-from mimecast.core.MimecastParser import MimecastParser
-from mimecast.core.UtilsManager import validate_response, lazy_chunk_iterable, filter_message
+from .MimecastExceptions import MimecastException
+from .MimecastParser import MimecastParser
+from .UtilsManager import validate_response, lazy_chunk_iterable, filter_message
 
 
 @dataclasses.dataclass

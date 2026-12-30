@@ -15,8 +15,8 @@ from TIPCommon.base.interfaces import Authable
 from TIPCommon.base.utils import CreateSession
 from TIPCommon.extraction import extract_script_param
 
-from zscaler.core.data_models import IntegrationParameters
-from zscaler.core.constants import (
+from .data_models import IntegrationParameters
+from .constants import (
     FORM_URL_ENCODED_HEADERS,
     HEADERS,
     INVALID_CREDENTIALS_ERROR,
@@ -26,8 +26,8 @@ from zscaler.core.constants import (
     OAUTH_AUTH_FAILED_ERROR,
     OAUTH_TOKEN_ENDPOINT,
 )
-from zscaler.core.exceptions import ZscalerManagerError
-from zscaler.core.utils import Logger, validate_response
+from .exceptions import ZscalerManagerError
+from .utils import Logger, validate_response
 
 if TYPE_CHECKING:
     from TIPCommon.base.interfaces.logger import ScriptLogger

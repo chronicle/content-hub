@@ -8,15 +8,15 @@ from TIPCommon import (
     extract_action_param,
     flat_dict_to_csv,
 )
-from tenable_io.core.TenableIOManager import TenableIOManager
-from tenable_io.core.constants import (
+from ..core.TenableIOManager import TenableIOManager
+from ..core.constants import (
     INTEGRATION_NAME,
     INTEGRATION_DISPLAY_NAME,
     ENRICH_ENTITIES_SCRIPT_NAME,
     ENRICHMENT_PREFIX,
 )
 from soar_sdk.SiemplifyDataModel import EntityTypes
-from tenable_io.core.UtilsManager import build_identifier_to_asset_map
+from ..core.UtilsManager import build_identifier_to_asset_map
 
 
 SUPPORTED_ENTITY_TYPES = [EntityTypes.ADDRESS, EntityTypes.HOSTNAME]

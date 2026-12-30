@@ -9,7 +9,7 @@ from TIPCommon.extraction import extract_action_param, extract_configuration_par
 from TIPCommon.utils import is_empty_string_or_none
 from TIPCommon.validation import ParameterValidator
 
-from google_cloud_compute.core.GoogleCloudComputeConstants import (
+from .GoogleCloudComputeConstants import (
     API_URL,
     INSTANCE_RESOURCE_NAME,
     INTEGRATION_NAME,
@@ -18,15 +18,15 @@ from google_cloud_compute.core.GoogleCloudComputeConstants import (
     FIREWALL_RESOURCE_NAME_PATTERN,
     OS_CONFIG_URL,
 )
-from google_cloud_compute.core.GoogleCloudComputeDatamodels import OperationResource
-from google_cloud_compute.core.GoogleCloudComputeExceptions import (
+from .GoogleCloudComputeDatamodels import OperationResource
+from .GoogleCloudComputeExceptions import (
     GoogleCloudComputeInvalidZone,
     GoogleCloudComputeInvalidInstanceID,
     GoogleCloudComputeTimeoutError,
     GoogleCloudComputeValidationError,
 )
-from google_cloud_compute.core.GoogleCloudComputeManager import GoogleCloudComputeManager
-from google_cloud_compute.core.GoogleCloudComputeUtils import (
+from .GoogleCloudComputeManager import GoogleCloudComputeManager
+from .GoogleCloudComputeUtils import (
     extract_instance_resource_path,
     is_async_action_global_timeout_approaching,
 )

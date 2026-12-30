@@ -3,7 +3,7 @@
 # =====================================
 from __future__ import annotations
 import requests
-from mitre_attck.core.MitreAttckParser import MitreAttckParser
+from .MitreAttckParser import MitreAttckParser
 
 TARGET_KEY = "target_ref"
 SOURCE_KEY = "source_ref"

@@ -5,9 +5,9 @@ from typing import TYPE_CHECKING
 from TIPCommon.base.action.data_models import EntityTypesEnum
 
 
-from zscaler.core.base_action import ZscalerBaseAction
-from zscaler.core.constants import REMOVE_FROM_WHITELIST_SCRIPT_NAME
-from zscaler.core.exceptions import ZscalerManagerError
+from ..core.base_action import ZscalerBaseAction
+from ..core.constants import REMOVE_FROM_WHITELIST_SCRIPT_NAME
+from ..core.exceptions import ZscalerManagerError
 
 if TYPE_CHECKING:
     from soar_sdk.SiemplifyDataModel import Entity

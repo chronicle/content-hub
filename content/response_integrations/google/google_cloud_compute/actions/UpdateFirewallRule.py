@@ -4,17 +4,17 @@ from TIPCommon.extraction import extract_action_param
 from TIPCommon.utils import is_empty_string_or_none
 from TIPCommon.validation import ParameterValidator
 
-from google_cloud_compute.core.GoogleCloudComputeConstants import (
+from ..core.GoogleCloudComputeConstants import (
     UPDATE_FIREWALL_RULE_SCRIPT_NAME,
     INTEGRATION_NAME,
 )
-from google_cloud_compute.core.GoogleCloudComputeDatamodels import OperationResource
-from google_cloud_compute.core.GoogleCloudComputeExceptions import (
+from ..core.GoogleCloudComputeDatamodels import OperationResource
+from ..core.GoogleCloudComputeExceptions import (
     GoogleCloudComputeValidationError,
 )
-from google_cloud_compute.core.GoogleCloudComputeGenerics import UpdateFirewallAction
+from ..core.GoogleCloudComputeGenerics import UpdateFirewallAction
 
-from google_cloud_compute.core.GoogleCloudComputeManager import GoogleCloudComputeManager
+from ..core.GoogleCloudComputeManager import GoogleCloudComputeManager
 
 
 class UpdateFirewallRule(UpdateFirewallAction):

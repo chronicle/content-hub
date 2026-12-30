@@ -1,39 +1,22 @@
 from __future__ import annotations
-pytest_plugins = ("integration_testing.conftest",)
-import sys
-import os
-import pkgutil
-import importlib
-import soar_sdk
-sdk_dir = soar_sdk.__path__[0]
-if sdk_dir not in sys.path:
-    sys.path.insert(0, sdk_dir)
-original_stdout = sys.stdout
-for _, name, _ in pkgutil.iter_modules(soar_sdk.__path__):
-    try:
-        flat_mod = importlib.import_module(name)
-        sys.modules[f'soar_sdk.{name}'] = flat_mod
-        setattr(soar_sdk, name, flat_mod)
-    except Exception:
-        pass
-sys.stdout = original_stdout
 
 import dataclasses
 import json
 import pathlib
-import auth
 from typing import Any, Generator
 from unittest.mock import MagicMock
-from TIPCommon.base.utils import CreateSession
 
 import pytest
+import soar_sdk  # noqa: F401
+from TIPCommon.base.utils import CreateSession
 
-import zscalerManager
-
-import base_action
+from zscaler.core import auth
+from zscaler.core import base_action
 from zscaler.core.data_models import IntegrationParameters
 from zscaler.tests.core.session import ZscalerSession
 from zscaler.tests.core.zscaler import Zscaler
+
+pytest_plugins = ("integration_testing.conftest",)
 
 CONFIG_PATH: pathlib.Path = pathlib.Path(__file__).parent / "config.json"
 CONFIG: dict = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
@@ -200,12 +183,12 @@ def script_session(  # pylint: disable=redefined-outer-name
     zscaler_product: Zscaler,
     mock_data: dict[str, Any],
 ) -> Generator[ZscalerSession, None, None]:
-    session = ZscalerSession(zscaler_product)
     """
     (autouse=True)
     The core fixture that patches the requests.Session used by ZscalerManager.
     """
     zscaler_product.mock_data = mock_data
+    session = ZscalerSession(zscaler_product)
 
     monkeypatch.setattr(
         base_action,
