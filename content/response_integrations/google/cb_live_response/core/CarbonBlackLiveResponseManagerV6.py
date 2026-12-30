@@ -45,7 +45,7 @@ class CarbonBlackLiveResponseManagerV6(CarbonBlackLiveResponseManager):
         cb_cloud_api_secret_key,
         lr_api_id,
         lr_api_secret_key,
-        verify_ssl=False,
+        verify_ssl=True,
         force_check_connectivity=False,
     ):
         super(CarbonBlackLiveResponseManagerV6, self).__init__(
