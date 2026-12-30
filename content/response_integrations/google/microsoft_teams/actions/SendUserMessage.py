@@ -324,7 +324,7 @@ def main(is_first_run):
         siemplify,
         provider_name=INTEGRATION_NAME,
         param_name="Verify SSL",
-        default_value=False,
+        default_value=True,
         input_type=bool,
         print_value=True,
     )
