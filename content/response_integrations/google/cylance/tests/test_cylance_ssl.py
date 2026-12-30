@@ -20,26 +20,7 @@ from unittest.mock import patch
 
 import pytest
 
-from ..core.CylanceManager import CylanceManager, parse_verify_ssl
-
-
-@pytest.mark.parametrize(
-    ("raw_value", "expected"),
-    [
-        (None, True),
-        ("", True),
-        ("   ", True),
-        (True, True),
-        (False, False),
-        ("true", True),
-        ("True", True),
-        ("false", False),
-        ("False", False),
-    ],
-)
-def test_parse_verify_ssl(raw_value: object, *, expected: bool) -> None:
-    """Verify parse_verify_ssl defaults to True when unset and parses booleans."""
-    assert parse_verify_ssl(raw_value) is expected
+from ..core.CylanceManager import CylanceManager
 
 
 def test_manager_defaults_ssl_verification_enabled() -> None:

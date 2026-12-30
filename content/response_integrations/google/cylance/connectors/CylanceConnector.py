@@ -34,7 +34,8 @@ import datetime
 from soar_sdk.SiemplifyConnectors import SiemplifyConnectorExecution
 from soar_sdk.SiemplifyConnectorsDataModel import CaseInfo
 from soar_sdk.SiemplifyUtils import convert_datetime_to_unix_time, unix_now
-from ..core.CylanceManager import CylanceManager, parse_verify_ssl
+from TIPCommon import extract_connector_param
+from ..core.CylanceManager import CylanceManager
 from soar_sdk.SiemplifyUtils import dict_to_flat
 
 # ============================== CONSTS ===================================== #
@@ -176,7 +177,14 @@ def main():
         application_secret = connector_scope.parameters.get("Application Secret")
         application_id = connector_scope.parameters.get("Application ID")
         tenant_identifier = connector_scope.parameters.get("Tenant Identifier")
-        verify_ssl = parse_verify_ssl(connector_scope.parameters.get("Verify SSL"))
+        verify_ssl = extract_connector_param(
+            connector_scope,
+            param_name="Verify SSL",
+            is_mandatory=False,
+            input_type=bool,
+            default_value=True,
+            print_value=True,
+        )
 
         # Get the current time
         now = unix_now()
@@ -219,7 +227,14 @@ def Test():
     application_secret = connector_scope.parameters.get("Application Secret")
     application_id = connector_scope.parameters.get("Application ID")
     tenant_identifier = connector_scope.parameters.get("Tenant Identifier")
-    verify_ssl = parse_verify_ssl(connector_scope.parameters.get("Verify SSL"))
+    verify_ssl = extract_connector_param(
+        connector_scope,
+        param_name="Verify SSL",
+        is_mandatory=False,
+        input_type=bool,
+        default_value=True,
+        print_value=True,
+    )
 
     connector_scope.LOGGER.info("Connecting to Cylance Protect")
     cylance_manager = CylanceManager(
