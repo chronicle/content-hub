@@ -47,24 +47,22 @@ class DotAccessibleDict:
             else:
                 setattr(self, key, val)
 
-    def get(self, index):
+    def get(self, index: str) -> object:
         target = self
         parts = index.split(".")
         for i in parts:
             if isinstance(target, list):
                 target = target[0]
-            target = getattr(target, i)
+            target = _get_field(target, i)
         return target
 
-    def set(self, index, value):
+    def set(self, index: str, value: object) -> DotAccessibleDict:
         if index:
             parts = index.split(".")
-            tmp_obj = (
-                getattr(self, parts[0])
-                if hasattr(self, parts[0])
-                else DotAccessibleDict()
-            )
             if len(parts) > 1:
+                tmp_obj = vars(self).get(parts[0])
+                if not isinstance(tmp_obj, DotAccessibleDict):
+                    tmp_obj = DotAccessibleDict()
                 tmp_obj.set(".".join(parts[1:]), value)
             else:
                 tmp_obj = value
@@ -91,6 +89,37 @@ class DotAccessibleDict:
             else:
                 obj[i] = val
         return obj
+
+
+def _get_field(target: object, name: str) -> object:
+    """Return a data field of a DotAccessibleDict or a dict key value.
+
+    Only DotAccessibleDict instance fields and plain dict keys are read, so
+    key paths cannot reach methods, class attributes, Python internals or
+    attributes of other objects placed in the data.
+
+    Args:
+        target: The DotAccessibleDict or dict to read the field from.
+        name: The name of the field or key.
+
+    Returns:
+        The value of the field.
+
+    Raises:
+        AttributeError: If the target is not a DotAccessibleDict or dict, or
+            has no field or key with this name.
+    """
+    if isinstance(target, DotAccessibleDict):
+        fields: dict[str, object] = vars(target)
+    elif isinstance(target, dict):
+        fields = target
+    else:
+        raise AttributeError(f"Field '{name}' was not found.")
+
+    if name not in fields:
+        raise AttributeError(f"Field '{name}' was not found.")
+
+    return fields[name]
 
 
 def json2tbl(json_object, build_direction="LEFT_TO_RIGHT", table_attributes=None):

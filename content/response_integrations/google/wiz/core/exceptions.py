@@ -17,6 +17,10 @@ class WizManagerError(Exception):
     """General Exception for Wiz manager."""
 
 
+class WizPermissionError(WizManagerError):
+    """Exception in case of missing permissions or OAuth scopes."""
+
+
 class IssueNotFoundError(Exception):
     """Exception incase of issue not found."""
 

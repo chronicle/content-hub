@@ -31,7 +31,9 @@ from mp.build_project.sub_commands.integration.build import (
 )
 from mp.build_project.sub_commands.repository.build import build_repository
 from mp.core.custom_types import RepositoryType
-from mp.core.data_models.integrations.action.parameter import ActionParamType
+from mp.core.data_models.common.condition.condition import MatchType
+from mp.core.data_models.common.condition.condition_group import LogicalOperator
+from mp.core.data_models.integrations.action.parameter import OPT_TYPES, ActionParamType
 from mp.core.data_models.integrations.connector.parameter import ParamMode
 from mp.core.data_models.integrations.connector.rule import ConnectorRuleType
 from mp.core.data_models.integrations.integration import Integration
@@ -363,19 +365,46 @@ _PARAM_TYPE_ALIASES: dict[str, str] = {
     "code_editor": "code",
     "close_case_reason": "close_case_reasons",
     "case_close_reason": "close_case_reasons",
+    "close_case_reason_repository": "close_case_reasons",
+    "close_case_root_cause_repository": "close_root_cause",
     "case_priority": "case_priorities",
+    "priorities_repository": "case_priorities",
+    "wfs_repository": "playbook_name",
+    "user_repository": "user",
+    "stages_repository": "stage",
+    "list": "ddl",
+    "multiple_choice_parameter": "multi_choice_parameter",
+    "int": "integer",
+    "values_list": "values",
+    "values_as_semicolon_separated_string": "values_as_semicolon_separated",
+    "values_as_semi_colon_separated_string": "values_as_semicolon_separated",
+    "multi_values_selection": "multi_value_selection",
     "allow_list": "allow_list",
     "whitelist": "allow_list",
     "disallow_list": "disallow_list",
     "blocklist": "disallow_list",
     "block_list": "disallow_list",
     "blacklist": "disallow_list",
+    "lesser_than": "less_than",
 }
+
+_ACTION_OPT_TYPE_VALUES: set[int] = {param_type.value for param_type in OPT_TYPES}
+_PYTHON_2_VERSIONS: frozenset[str | int] = frozenset({"V2_7", "2.7", "2", 2, 1})
+_PYTHON_3_7_VERSIONS: frozenset[str] = frozenset({"V3_7", "3.7"})
+_PYTHON_3_11_VERSIONS: frozenset[str | int | None] = frozenset({
+    "V3_11",
+    "3.11",
+    "3",
+    3,
+    None,
+    "PYTHON_VERSION_UNSPECIFIED",
+    0,
+})
 
 
 def _normalize_param_type(
     raw_type: str | int | None,
-    enum_cls: type[ScriptParamType | ActionParamType | ParamMode | ConnectorRuleType],
+    enum_cls: type[ScriptParamType | ActionParamType | ParamMode | ConnectorRuleType | LogicalOperator | MatchType],
     default: int,
 ) -> int:
     """Normalize a raw parameter type to its integer enum value.
@@ -519,7 +548,7 @@ def _apply_integration_def_defaults(def_data: SingleJson, identifier: str) -> No
 
     default_fields: tuple[tuple[str, Any], ...] = (
         ("MinimumSystemVersion", 5.3),
-        ("IsCustom", True),
+        ("IsCustom", bool(def_data.get("Custom", True))),
         ("IsPowerUp", False),
         ("IsCertified", bool(def_data.get("Certified", False))),
         ("ShouldInstalledInSystem", False),
@@ -535,7 +564,7 @@ def _apply_integration_def_defaults(def_data: SingleJson, identifier: str) -> No
         def_data["Version"] = 1.0
 
     python_version: Any = def_data.get("PythonVersion")
-    if python_version in {"V2_7", "2.7", "2", 2}:
+    if not isinstance(python_version, bool) and python_version in _PYTHON_2_VERSIONS:
         logger.warning(
             "Integration '%s' declares legacy Python 2 (%r); coercing PythonVersion metadata to 3 "
             "(underlying Python 2 code is not migrated).",
@@ -543,7 +572,14 @@ def _apply_integration_def_defaults(def_data: SingleJson, identifier: str) -> No
             python_version,
         )
         def_data["PythonVersion"] = 3
-    elif python_version in {"V3_11", "3.11", "3", 3, None}:
+    elif python_version in _PYTHON_3_7_VERSIONS:
+        logger.warning(
+            "Integration '%s' declares legacy Python 3.7 (%r); coercing PythonVersion metadata to 3.",
+            identifier,
+            python_version,
+        )
+        def_data["PythonVersion"] = 3
+    elif not isinstance(python_version, bool) and python_version in _PYTHON_3_11_VERSIONS:
         def_data["PythonVersion"] = 3
 
 
@@ -554,6 +590,8 @@ def _normalize_common_metadata(item_def: SingleJson) -> None:
         item_def["IsCustom"] = bool(item_def.get("Custom", True))
     if item_def.get("IsEnabled") is None:
         item_def["IsEnabled"] = bool(item_def.get("Enabled", True))
+    if not item_def.get("DocumentationLink"):
+        item_def["DocumentationLink"] = None
     try:
         item_def["Version"] = float(item_def.get("Version") or 1.0)
     except (ValueError, TypeError):
@@ -568,7 +606,7 @@ def _normalize_action_def(item_def: SingleJson, identifier: str) -> None:
         item_def["IntegrationIdentifier"] = item_def.get("Integration") or identifier
     if item_def.get("IsAsync") is None:
         item_def["IsAsync"] = bool(item_def.get("Async", False))
-    item_def["DynamicResultsMetadata"] = (
+    item_def["DynamicResultsMetadata"] = _normalize_dynamic_results(
         item_def.get("DynamicResultsMetadata") or item_def.get("DynamicResults") or []
     )
     if not item_def.get("SimulationDataJson"):
@@ -583,27 +621,38 @@ def _normalize_action_def(item_def: SingleJson, identifier: str) -> None:
     item_def["Parameters"] = params
     for ap in params:
         if isinstance(ap, dict):
-            if not ap.get("Name"):
-                ap["Name"] = ap.get("DisplayName") or ""
-            ap["Description"] = ap.get("Description") or ""
-            if ap.get("IsMandatory") is None:
-                ap["IsMandatory"] = bool(ap.get("Mandatory", False))
-            if "OptionalValues" not in ap:
-                ap["OptionalValues"] = None
-            ap["Type"] = _normalize_action_param_type(
-                ap.get("Type", 0),
-                default=ActionParamType.STRING.value,
-            )
-            ap.setdefault("DefaultValue", ap.get("DefaultValue"))
+            _normalize_single_action_param(ap)
+
+
+def _normalize_dynamic_results(dynamic_results: list[SingleJson]) -> list[SingleJson]:
+    for drm in dynamic_results:
+        if isinstance(drm, dict) and drm.get("ShowResult") is None and drm.get("DisplayResult") is not None:
+            drm["ShowResult"] = bool(drm["DisplayResult"])
+    return dynamic_results
+
+
+def _normalize_single_action_param(ap: SingleJson) -> None:
+    if not ap.get("Name"):
+        ap["Name"] = ap.get("DisplayName") or ""
+    ap["Description"] = ap.get("Description") or ""
+    if ap.get("IsMandatory") is None:
+        ap["IsMandatory"] = bool(ap.get("Mandatory", False))
+    norm_type: int = _normalize_action_param_type(ap.get("Type", 0), default=ActionParamType.STRING.value)
+    ap["Type"] = norm_type
+    if "OptionalValues" not in ap or (ap.get("OptionalValues") == [] and norm_type not in _ACTION_OPT_TYPE_VALUES):
+        ap["OptionalValues"] = None
+    ap.setdefault("DefaultValue", ap.get("DefaultValue"))
 
 
 def _normalize_connector_def(item_def: SingleJson, identifier: str) -> None:
     _normalize_common_metadata(item_def)
     item_def["Integration"] = item_def.get("Integration") or identifier
-    if item_def.get("IsConnectorRulesSupported") is None:
-        item_def["IsConnectorRulesSupported"] = bool(item_def.get("ConnectorRulesSupported", False))
     item_def["Name"] = item_def.get("Name") or item_def.get("DisplayName") or ""
-    item_def["Rules"] = _normalize_connector_rules(item_def.get("Rules") or [])
+    rules: list[Any] = _normalize_connector_rules(item_def.get("Rules") or [])
+    item_def["Rules"] = rules
+    if item_def.get("IsConnectorRulesSupported") is None:
+        raw_supported: Any = item_def.get("ConnectorRulesSupported")
+        item_def["IsConnectorRulesSupported"] = bool(raw_supported) if raw_supported is not None else bool(rules)
     params: list[Any] = item_def.get("Parameters") or []
     item_def["Parameters"] = params
     for cp in params:
@@ -614,9 +663,10 @@ def _normalize_connector_def(item_def: SingleJson, identifier: str) -> None:
 def _normalize_connector_rules(rules: list[Any]) -> list[Any]:
     for rule in rules:
         if isinstance(rule, dict):
-            rule["RuleName"] = rule.get("RuleName") or rule.get("Name") or ""
+            rule["RuleName"] = rule.get("RuleName") or rule.get("Name") or rule.get("DisplayName") or ""
+            raw_rule_type: Any = rule.get("RuleType") if rule.get("RuleType") is not None else rule.get("Type", 0)
             rule["RuleType"] = _normalize_param_type(
-                rule.get("RuleType", 0),
+                raw_rule_type,
                 ConnectorRuleType,
                 ConnectorRuleType.ALLOW_LIST.value,
             )
@@ -629,7 +679,7 @@ def _normalize_single_connector_param(cp: SingleJson) -> None:
     if cp.get("IsMandatory") is None:
         cp["IsMandatory"] = bool(cp.get("Mandatory", False))
     if cp.get("IsAdvanced") is None:
-        cp["IsAdvanced"] = False
+        cp["IsAdvanced"] = bool(cp.get("Advanced", False))
     cp.setdefault("DefaultValue", cp.get("DefaultValue"))
     cp["Mode"] = _normalize_connector_param_mode(cp.get("Mode"), default=ParamMode.REGULAR.value)
     cp["Type"] = _normalize_script_param_type(cp.get("Type", 2), default=ScriptParamType.STRING.value)
@@ -670,9 +720,24 @@ def _normalize_widget_def(item_def: SingleJson, _identifier: str) -> None:
     item_def["Description"] = item_def.get("Description") or ""
     if item_def.get("DataDefinition") is None:
         item_def["DataDefinition"] = {}
-    item_def.setdefault("ConditionsGroup", None)
+    cond_group: Any = item_def.setdefault("ConditionsGroup", None)
+    if isinstance(cond_group, dict):
+        _normalize_conditions_group(cond_group)
     if item_def.get("DefaultSize") in {None, 0, "0", ""}:
         item_def["DefaultSize"] = 1
+
+
+def _normalize_conditions_group(cond_group: SingleJson) -> None:
+    cond_group["LogicalOperator"] = _normalize_param_type(
+        cond_group.get("LogicalOperator"),
+        LogicalOperator,
+        LogicalOperator.AND.value,
+    )
+    cond_group.setdefault("Conditions", [])
+    for cond in cond_group.get("Conditions") or []:
+        if isinstance(cond, dict):
+            cond["MatchType"] = _normalize_param_type(cond.get("MatchType"), MatchType, MatchType.EQUAL.value)
+            cond.setdefault("Value", None)
 
 
 def _normalize_subfolder(dest: Path, cfg: _SubfolderConfig, identifier: str) -> None:
