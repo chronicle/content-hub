@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import requests
 from integration_testing.platform.script_output import MockActionOutput
 from integration_testing.request import MockRequest
 from TIPCommon.base.action import ExecutionState
@@ -24,6 +25,7 @@ def test_search_sign_in_attempts_retries_and_reads_all_pages(
     run: Callable[..., None], script_session: OnePasswordSession, action_output: MockActionOutput, product: OnePassword
 ) -> None:
     product.add_answer({}, status=429)
+    product.add_answer(requests.ConnectionError("reset"))
     product.add_answer({
         "cursor": "abc",
         "has_more": True,
@@ -60,9 +62,10 @@ def test_search_sign_in_attempts_retries_and_reads_all_pages(
     assert action_output.results.execution_state == ExecutionState.COMPLETED
     assert action_output.results.output_message.startswith("Found 2 sign-in attempts")
     assert len(action_output.results.json_output.json_result) == 2
-    requests = _requests(script_session)
-    assert len(requests) == 3
-    assert all(r.url.path == "/api/v2/signinattempts" for r in requests)
+    calls = _requests(script_session)
+    # The mock session does not record the lost connection.
+    assert len(calls) == 3
+    assert all(r.url.path == "/api/v2/signinattempts" for r in calls)
 
 
 def test_search_sign_in_attempts_refuses_a_wrong_period(
@@ -76,6 +79,7 @@ def test_search_item_usages_retries_and_reads_all_pages(
     run: Callable[..., None], script_session: OnePasswordSession, action_output: MockActionOutput, product: OnePassword
 ) -> None:
     product.add_answer({}, status=429)
+    product.add_answer(requests.ConnectionError("reset"))
     product.add_answer({
         "cursor": "abc",
         "has_more": False,
@@ -96,9 +100,10 @@ def test_search_item_usages_retries_and_reads_all_pages(
     assert action_output.results.execution_state == ExecutionState.COMPLETED
     assert action_output.results.output_message.startswith("Found 1 item usages")
     assert len(action_output.results.json_output.json_result) == 1
-    requests = _requests(script_session)
-    assert len(requests) == 2
-    assert all(r.url.path == "/api/v2/itemusages" for r in requests)
+    calls = _requests(script_session)
+    # The mock session does not record the lost connection.
+    assert len(calls) == 2
+    assert all(r.url.path == "/api/v2/itemusages" for r in calls)
 
 
 def test_search_item_usages_refuses_a_wrong_period(run: Callable[..., None], action_output: MockActionOutput) -> None:
@@ -110,6 +115,7 @@ def test_search_audit_events_retries_and_reads_all_pages(
     run: Callable[..., None], script_session: OnePasswordSession, action_output: MockActionOutput, product: OnePassword
 ) -> None:
     product.add_answer({}, status=429)
+    product.add_answer(requests.ConnectionError("reset"))
     product.add_answer({
         "cursor": "abc",
         "has_more": False,
@@ -130,9 +136,10 @@ def test_search_audit_events_retries_and_reads_all_pages(
     assert action_output.results.execution_state == ExecutionState.COMPLETED
     assert action_output.results.output_message.startswith("Found 1 audit events")
     assert len(action_output.results.json_output.json_result) == 1
-    requests = _requests(script_session)
-    assert len(requests) == 2
-    assert all(r.url.path == "/api/v2/auditevents" for r in requests)
+    calls = _requests(script_session)
+    # The mock session does not record the lost connection.
+    assert len(calls) == 2
+    assert all(r.url.path == "/api/v2/auditevents" for r in calls)
 
 
 def test_search_audit_events_refuses_a_wrong_period(run: Callable[..., None], action_output: MockActionOutput) -> None:
