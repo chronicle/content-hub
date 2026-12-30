@@ -71,16 +71,30 @@ class CylanceManagerException(Exception):
     pass
 
 
+def parse_verify_ssl(value: object) -> bool:
+    """Parse a Verify SSL configuration value, defaulting to True if unset."""
+    if value is None:
+        return True
+    if isinstance(value, bool):
+        return value
+    normalized = str(value).strip().lower()
+    if not normalized:
+        return True
+    return normalized == "true"
+
+
 class CylanceManager:
     """
     Cylance Manager
     """
 
-    def __init__(self, server_address, app_id, app_secret, tenant_identifier):
+    def __init__(
+        self, server_address, app_id, app_secret, tenant_identifier, verify_ssl=True
+    ):
         self.server_address = server_address
         self.session = requests.Session()
-        self.session.verify = False
-        self.session.headers = HEADERS
+        self.session.verify = verify_ssl
+        self.session.headers = HEADERS.copy()
         self.access_token = self.get_authentication_access_token(
             app_id, app_secret, tenant_identifier
         )

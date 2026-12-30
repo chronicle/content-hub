@@ -16,7 +16,7 @@ from __future__ import annotations
 from soar_sdk.SiemplifyUtils import output_handler
 from soar_sdk.SiemplifyAction import SiemplifyAction
 from soar_sdk.SiemplifyDataModel import EntityTypes
-from ..core.CylanceManager import CylanceManager
+from ..core.CylanceManager import CylanceManager, parse_verify_ssl
 from soar_sdk.SiemplifyUtils import dict_to_flat, convert_dict_to_json_result_dict
 
 SCRIPT_NAME = "Cylance - GetThreatDevices"
@@ -32,9 +32,14 @@ def main():
     application_secret = conf["Application Secret"]
     application_id = conf["Application ID"]
     tenant_identifier = conf["Tenant Identifier"]
+    verify_ssl = parse_verify_ssl(conf.get("Verify SSL"))
 
     cm = CylanceManager(
-        server_address, application_id, application_secret, tenant_identifier
+        server_address,
+        application_id,
+        application_secret,
+        tenant_identifier,
+        verify_ssl=verify_ssl,
     )
 
     affected_entities = []
