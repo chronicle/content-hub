@@ -87,23 +87,27 @@ class HoxhuntApiClient:
         self.headers: dict[str, str] = get_headers(params)
 
     def _post(self, path: str, body: SingleJson) -> SingleJson:
-        """POST with retries on rate limits and server errors."""
-        try:
-            for attempt in range(1, MAX_ATTEMPTS + 1):
+        """POST with retries on rate limits, server errors and lost connections."""
+        for attempt in range(1, MAX_ATTEMPTS + 1):
+            delay = ""
+            try:
                 response = self.session.post(
                     f"{self.api_root}{path}",
                     json=body,
                     headers=self.headers,
                     timeout=REQUEST_TIMEOUT,
                 )
+            except requests.RequestException as error:
+                if attempt == MAX_ATTEMPTS:
+                    raise HoxhuntError(f"HTTP request failed: {error}") from error
+            else:
                 if response.status_code not in RETRY_STATUS_CODES or attempt == MAX_ATTEMPTS:
                     break
                 delay = str(response.headers.get("Retry-After", ""))
-                time.sleep(min(int(delay) if delay.isdigit() else 2**attempt, MAX_RETRY_DELAY))
-            validate_response(response, self.params)
+            time.sleep(min(int(delay) if delay.isdigit() else 2**attempt, MAX_RETRY_DELAY))
+        validate_response(response, self.params)
+        try:
             return response.json()
-        except requests.RequestException as error:
-            raise HoxhuntError(f"HTTP request failed: {error}") from error
         except ValueError as error:
             raise HoxhuntError(f"The server did not return valid JSON: {error}") from error
 
