@@ -1,30 +1,24 @@
-pytest_plugins = ("integration_testing.conftest",)
-import sys
-import os
-import pkgutil
-import importlib
-import soar_sdk
-sdk_dir = soar_sdk.__path__[0]
-if sdk_dir not in sys.path:
-    sys.path.insert(0, sdk_dir)
-original_stdout = sys.stdout
-for _, name, _ in pkgutil.iter_modules(soar_sdk.__path__):
-    try:
-        flat_mod = importlib.import_module(name)
-        sys.modules[f'soar_sdk.{name}'] = flat_mod
-        setattr(soar_sdk, name, flat_mod)
-    except Exception:
-        pass
-sys.stdout = original_stdout
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+import soar_sdk  # noqa: F401
 import base64
 import json
 from typing import NamedTuple
-
 import pytest
 import requests
-
 from TIPCommon.types import SingleJson
-
 from mimecast.core.MimecastManager import MimecastManager
 from mimecast.tests.common import CONFIG_PATH
 from mimecast.tests.core.product import Mimecast
@@ -33,8 +27,8 @@ from integration_testing.common import use_live_api
 from integration_testing.request import MockRequest
 from integration_testing.requests.response import MockResponse
 
+pytest_plugins = ("integration_testing.conftest",)
 
-# pylint: disable=redefined-outer-name
 class IntegrationParameters(NamedTuple):
     app_id: str
     api_root: str
@@ -44,7 +38,6 @@ class IntegrationParameters(NamedTuple):
     client_id: str
     client_secret: str
     verify_ssl: bool
-
 
 def read_config() -> IntegrationParameters:
     """Read config.json to get the integration credentials.
@@ -82,11 +75,9 @@ def read_config() -> IntegrationParameters:
         verify_ssl=verify_ssl,
     )
 
-
 @pytest.fixture(name="mimecast")
 def mimecast_product() -> Mimecast:
     yield Mimecast()
-
 
 @pytest.fixture(name="script_session", autouse=True)
 def mimecast_script_session(
@@ -98,7 +89,6 @@ def mimecast_script_session(
     if not use_live_api():
         monkeypatch.setattr(requests, "Session", lambda: session)
     yield session
-
 
 @pytest.fixture(name="manager")
 def mimecast_manager() -> MimecastManager:
