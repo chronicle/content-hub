@@ -82,12 +82,15 @@ def pull_integration(
             deconstruct_integration,
         )
 
+    except typer.Exit:
+        raise
+
     except Exception as e:
         logger.exception("Pull failed for %s", integration)
         raise typer.Exit(1) from e
 
     finally:
-        if not keep_zip and zip_path is not None:
+        if not keep_zip and zip_path is not None and zip_path.exists():
             zip_path.unlink()
 
 

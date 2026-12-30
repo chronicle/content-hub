@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from pydantic import Base64Bytes, BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
@@ -46,6 +48,7 @@ class Integration(_ChronicleModel):
     certified: bool | None = None
     staging: bool | None = None
     internal: bool | None = None
+    feature_tags: dict[str, Any] | None = None
     update_available: bool | None = None
 
 

@@ -134,3 +134,23 @@ class DevEnvClient(abc.ABC):
     @abc.abstractmethod
     def list_integration_instances(self, integration_id: str = "-") -> list[SingleJson]:
         """List integration instances for a given integration identifier or all ('-')."""
+
+    @abc.abstractmethod
+    def get_internal_integration_identifiers(self, *, include_display_name: bool = False) -> frozenset[str]:
+        """Return normalized identifiers of internally managed integrations on the backend."""
+
+    def is_internal_integration(self, integration_name: str, *, include_display_name: bool = False) -> bool:
+        """Return True if the given integration is internally managed on the backend.
+
+        Args:
+            integration_name: Integration identifier or display name to check.
+            include_display_name: Whether to also match against integration display names.
+
+        Returns:
+            True if the integration is internally managed, False otherwise.
+
+        """
+        target: str = integration_name.strip().casefold()
+        if not target:
+            return False
+        return target in self.get_internal_integration_identifiers(include_display_name=include_display_name)
