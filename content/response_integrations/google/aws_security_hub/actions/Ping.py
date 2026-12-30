@@ -52,6 +52,16 @@ def main():
         is_mandatory=True,
     )
 
+    verify_ssl = extract_configuration_param(
+        siemplify,
+        provider_name=INTEGRATION_NAME,
+        param_name="Verify SSL",
+        is_mandatory=False,
+        input_type=bool,
+        default_value=True,
+        print_value=True,
+    )
+
     siemplify.LOGGER.info("----------------- Main - Started -----------------")
 
     try:
@@ -59,6 +69,7 @@ def main():
             aws_access_key=aws_access_key,
             aws_secret_key=aws_secret_key,
             aws_default_region=aws_default_region,
+            verify_ssl=verify_ssl,
         )
         hub_client.test_connectivity()
         status = EXECUTION_STATE_COMPLETED

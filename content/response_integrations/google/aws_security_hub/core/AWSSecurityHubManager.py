@@ -45,7 +45,7 @@ class AWSSecurityHubManager:
     VALID_STATUS_CODES = (200,)
 
     def __init__(
-        self, aws_access_key, aws_secret_key, aws_default_region, verify_ssl=False
+        self, aws_access_key, aws_secret_key, aws_default_region, verify_ssl=True
     ):
         self.aws_access_key = aws_access_key
         self.aws_secret_key = aws_secret_key
