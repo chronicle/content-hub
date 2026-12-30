@@ -120,7 +120,16 @@ class RefreshTokenJob(RefreshTokenRenewalJob):
 
 
 def _parse_verify_ssl(value: object, *, default: bool = True) -> bool:
-    """Safely coerce a Verify SSL configuration value to a boolean."""
+    """Safely coerce a Verify SSL configuration value to a boolean.
+
+    Args:
+        value (object): Raw configuration value for Verify SSL.
+        default (bool): Fallback value when unset or unparseable.
+
+    Returns:
+        bool: Parsed boolean indicating whether TLS verification is enabled.
+
+    """
     if isinstance(value, bool):
         return value
     if value is None:
