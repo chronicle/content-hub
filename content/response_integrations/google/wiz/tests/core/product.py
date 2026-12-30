@@ -42,8 +42,8 @@ class Wiz:
     def get_issues(self) -> Iterable[Issue]:
         return list(self._issues.values())
 
-    def get_comment(self, issue_id: str) -> SingleJson:
-        return self._comments[issue_id]
+    def get_comment(self, issue_id: str) -> common.Comment | None:
+        return self._comments.get(issue_id)
 
     def add_comment(self, comment: common.Comment) -> None:
         self._comments[comment.issue_id] = comment

@@ -13,19 +13,17 @@
 # limitations under the License.
 
 from __future__ import annotations
+
 import base64
 import binascii
 import re
+from typing import TYPE_CHECKING
+from urllib.parse import urljoin
 
 import requests
-
 from soar_sdk.SiemplifyDataModel import EntityTypes
-from .CybereasonParser import CybereasonParser
 from soar_sdk.SiemplifyUtils import convert_datetime_to_unix_time
 
-from .utils import get_hash_type
-from urllib.parse import urljoin
-from .exceptions import *
 from .constants import (
     CONNECTION_KEY,
     FAILURE_STATUS,
@@ -44,6 +42,13 @@ from .constants import (
     SHA1,
     STATUSES,
 )
+from .CybereasonParser import CybereasonParser
+from .exceptions import *
+from .exceptions import CybereasonManagerNotFoundError
+from .utils import get_case_variants, get_hash_type
+
+if TYPE_CHECKING:
+    from .datamodels import Sensor
 
 
 HEADERS = {"Content-Type": "application/json"}
@@ -359,21 +364,31 @@ class CybereasonManager:
         :param exact_match: {bool} Whether to search for exact match to the identifier or "contains"
         :return: {str} The GUID of the machine if found, exception otherwise.
         """
+        # Cybereason matches case-sensitively, while hostname entities are uppercase.
+        for identifier in get_case_variants(machine_identifier):
+            try:
+                return self._get_machine_guid_by_exact_name_or_fqdn(identifier, exact_match=exact_match)
+            except CybereasonManagerNotFoundError:
+                self.add_to_log(f"Machine was not found for value {identifier}.")
+
+        msg = f"Machine guid was not found neither by Element Name nor by FQDN for value {machine_identifier}"
+        raise CybereasonManagerNotFoundError(msg)
+
+    def _get_machine_guid_by_exact_name_or_fqdn(self, machine_identifier: str, *, exact_match: bool = True) -> str:
+        """Get the machine GUID by Element Name, then by FQDN, using the value as given.
+
+        Returns:
+            The GUID of the machine.
+
+        """
         try:
             self.add_to_log("Looking for machine guid by Element Name")
             return self.get_machine_guid_by_name(machine_identifier, exact_match)
-
         except CybereasonManagerNotFoundError:
             self.add_to_log(f"Machine with name {machine_identifier} was not found.")
 
-            try:
-                self.add_to_log("Looking for machine guid by FQDN")
-                return self.get_machine_guid_by_fqdn(machine_identifier)
-
-            except CybereasonManagerNotFoundError:
-                raise CybereasonManagerNotFoundError(
-                    f"Machine guid was not found neither by Element Name nor by FQDN for value {machine_identifier}"
-                )
+        self.add_to_log("Looking for machine guid by FQDN")
+        return self.get_machine_guid_by_fqdn(machine_identifier)
 
     def get_machine_pylum_id_by_name(self, machine_identifier, exact_match=True):
         """
@@ -1174,11 +1189,27 @@ class CybereasonManager:
         :param field_name: {str} The name of the field to search by.
         :return: {Sensor}
         """
+        # Cybereason "Equals" is case-sensitive, while hostname entities are uppercase.
+        for value in get_case_variants(identifier):
+            sensor = self._get_sensor_details_by_value(value, field_name)
+            if sensor:
+                return sensor
+            self.add_to_log(f"No sensor was found with {field_name} equal to {value}.")
+
+        return None
+
+    def _get_sensor_details_by_value(self, value: str, field_name: str) -> Sensor | None:
+        """Get the first sensor whose field exactly matches the value.
+
+        Returns:
+            The matching sensor, or None if there is no match.
+
+        """
         payload = {
             "limit": "100",
             "sortDirection": "ASC",
             "filters": [
-                {"fieldName": field_name, "operator": "Equals", "values": [identifier]},
+                {"fieldName": field_name, "operator": "Equals", "values": [value]},
                 {
                     "fieldName": "status",
                     "operator": "NotEquals",

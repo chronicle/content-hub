@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <link href="https://fonts.googleapis.com/css?family=Open+Sans:400,400i,700,700i" rel="stylesheet">
+    <style>
+        @import url("https://fonts.googleapis.com/css?family=Open+Sans:300,400,600");
+
+        html[data-theme="light"] {
+            --background-color: hsl(0, 0%, 100%);
+            --text-color: hsl(237, 12%, 35%);
+            --background-color-2: hsl(0, 0%, 85%);
+        }
+
+        html[data-theme="dark"] {
+            --background-color: hsl(240, 16%, 16%);
+            --text-color: hsl(240, 4%, 71%);
+            --background-color-2: hsl(221, 35%, 20%);
+        }
+
+        html[data-theme="dark-gray"] {
+            --background-color: hsl(221, 35%, 20%);
+            --text-color: hsl(216, 45%, 84%);
+            --background-color-2: hsl(240, 16%, 16%);
+        }
+
+        body {
+            float: left;
+            width: 100%;
+            padding: 0;
+            margin: 0;
+            box-sizing: border-box;
+            background: var(--background-color);
+            color: var(--text-color);
+            font-family: open sans;
+        }
+
+        ::-webkit-scrollbar {
+            width: 0;
+        }
+        ::-webkit-scrollbar{height:12px;height:var(--scrollbar-size);width:12px;width:var(--scrollbar-size)}::-webkit-scrollbar-thumb{background:#3a4a6c;background-clip:content-box;border:3px solid #0000;border-radius:10px}
+        ::-webkit-scrollbar-track{background-color:#202c44}
+        ::-webkit-scrollbar-corner {
+          background: #202c44;
+            background-color:#202c44;
+        }
+        .mainContainer {
+            display: flex;
+            align-items: center;
+            width: 100%;
+        }
+
+        .hidden {
+            display: none;
+        }
+
+        .alertScore {
+            font-size: 40px;
+            font-weight: 500;
+            padding-right: 50px;
+            padding-left: 15px;
+        }
+
+        .scoreInfo {
+            color: hsl(0, 0%, 62%);
+        }
+
+        .scoreLow {
+            color: hsl(187, 100%, 42%)
+        }
+
+        .scoreMedium {
+            color: hsl(66, 70%, 54%)
+        }
+
+        .scoreHigh {
+            color: hsl(45, 100%, 51%)
+        }
+
+        .scoreCritical {
+            color: hsl(4, 90%, 58%)
+        }
+
+        .description {
+            vertical-align: middle;
+            height: fit-content;
+            margin-right: 25px;
+            text-justify: distribute;
+            flex:1;
+            word-wrap: break-word;
+            width: 0;
+        }
+
+        table {
+            width: 95%;
+            margin: 0 auto;
+            border-collapse: collapse;
+        }
+
+        .headerRow {
+            text-align: left;
+            background-color: var(--background-color-2);
+        }
+
+        th,
+        td {
+            padding: 10px;
+        }
+
+        .dataRow {
+            border-bottom: 1pt solid black;
+        }
+
+        .filter {
+            padding-left: 15px;
+            padding-bottom: 15px;
+            font-weight: bold;
+        }
+
+        #toggle-table {
+            padding-left: 15px;
+            padding-top: 25px;
+            padding-bottom: 15px;
+            font-style: italic;
+            cursor: pointer;
+        }
+
+        input{
+            width: 75%;
+            background-color:  90%;
+            padding-left: 30px;
+            height: 16px;
+        }
+    </style>
+    <script type="text/javascript">
+        const dataTheme = "dark-gray";
+        document.documentElement.setAttribute("data-theme", dataTheme);
+        document.documentElement.classList.add("smp-theme-" + dataTheme);
+    </script>
+</head>
+
+<body>
+    <div class="cardContainer" style="font-family: Open Sans, serif; font-size: 12px;">
+        <div class="mainContainer" id="main-container">
+            <div class="alertScore" id="alert-score"></div>
+            <div class="description" id="description"></div>
+        </div>
+        <div class="scoreDetails" id="score-details">
+            <div id="toggle-table">Hide Details</div>
+            <div id="table-container">
+                <div class="dataTable" id="data-table"></div>
+            </div>
+        </div>
+    </div>
+    <textarea id="alert-severity-data" style="display:none !important;">[Alert.ALERT_SEVERITY]</textarea>
+    <textarea id="alert-score-info-json" style="display:none !important;">[Alert.ALERT_SCORE_INFO]</textarea>
+    <textarea id="alert-summary-data" style="display:none !important;">[Alert.SUMMARY]</textarea>
+    <script>
+        document.addEventListener("DOMContentLoaded", () => {
+            const alertScore = document.getElementById("alert-severity-data")?.value.trim() || "";
+            const alertSummary = document.getElementById("alert-summary-data")?.value.trim() || "";
+            let scoreInfo = [];
+            try {
+                const rawScoreInfo = document.getElementById("alert-score-info-json")?.value.trim() || "";
+                if (rawScoreInfo) {
+                    const parsed = JSON.parse(rawScoreInfo);
+                    if (Array.isArray(parsed)) {
+                        scoreInfo = parsed;
+                    }
+                }
+            } catch (error) {
+                console.error("Error parsing score info widget data:", error);
+            }
+
+            const scoreClassMapping = new Map([
+                ["Info", "scoreInfo"],
+                ["Low", "scoreLow"],
+                ["Medium", "scoreMedium"],
+                ["High", "scoreHigh"],
+                ["Critical", "scoreCritical"]
+            ]);
+
+            function createScoreTable() {
+                const tableContainer = document.getElementById("data-table");
+                tableContainer.textContent = "";
+
+                const table = document.createElement("table");
+                const thead = document.createElement("thead");
+                const headerRow = document.createElement("tr");
+                headerRow.className = "headerRow";
+
+                ["Category", "Name", "Value", "Severity", "Description"].forEach(label => {
+                    const th = document.createElement("th");
+                    th.textContent = label;
+                    headerRow.appendChild(th);
+                });
+                thead.appendChild(headerRow);
+                table.appendChild(thead);
+
+                const tbody = document.createElement("tbody");
+                scoreInfo.forEach(entry => {
+                    const scoreRows = Array.isArray(entry.score_data) ? entry.score_data : [];
+                    if (!scoreRows.length) {
+                        return;
+                    }
+
+                    scoreRows.forEach((el, idx) => {
+                        const tr = document.createElement("tr");
+                        tr.className = "dataRow";
+
+                        if (idx === 0) {
+                            const categoryTd = document.createElement("td");
+                            categoryTd.rowSpan = scoreRows.length;
+                            categoryTd.textContent = entry.category ?? "";
+                            tr.appendChild(categoryTd);
+                        }
+
+                        const sourceTd = document.createElement("td");
+                        sourceTd.textContent = el.source ?? "";
+                        tr.appendChild(sourceTd);
+
+                        const nameTd = document.createElement("td");
+                        nameTd.textContent = el.score_name ?? "";
+                        tr.appendChild(nameTd);
+
+                        const severityTd = document.createElement("td");
+                        const sevClass = scoreClassMapping.get(el.severity);
+                        if (sevClass) {
+                            severityTd.className = sevClass;
+                        }
+                        severityTd.textContent = el.severity ?? "";
+                        tr.appendChild(severityTd);
+
+                        const descTd = document.createElement("td");
+                        descTd.textContent = el.description ?? "";
+                        tr.appendChild(descTd);
+
+                        tbody.appendChild(tr);
+                    });
+                });
+
+                table.appendChild(tbody);
+                tableContainer.appendChild(table);
+            }
+
+            const alertScoreEl = document.getElementById("alert-score");
+            alertScoreEl.textContent = alertScore.toUpperCase();
+            const scoreClass = scoreClassMapping.get(alertScore);
+            if (scoreClass) {
+                alertScoreEl.classList.add(scoreClass);
+            }
+
+            const descriptionEl = document.getElementById("description");
+            descriptionEl.textContent = scoreClassMapping.has(alertScore) ? alertSummary : "";
+
+            createScoreTable();
+
+            const toggleBtn = document.getElementById("toggle-table");
+            const tableContainer = document.getElementById("table-container");
+            toggleBtn.addEventListener("click", () => {
+                const isHidden = tableContainer.classList.toggle("hidden");
+                toggleBtn.textContent = isHidden ? "Show Details" : "Hide Details";
+            });
+        });
+    </script>
+</body>
+
+</html>
