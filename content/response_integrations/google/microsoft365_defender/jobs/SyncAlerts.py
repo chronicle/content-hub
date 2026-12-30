@@ -49,10 +49,117 @@ from ..core.UtilsManager import (
 
 if TYPE_CHECKING:
     from typing import NoReturn, TypeAlias
+
+    from TIPCommon.base.interfaces import ScriptLogger
     from TIPCommon.types import SingleJson
 
 
 CaseIdModifiedTimeList: TypeAlias = list[tuple[str, int]]
+
+
+def _split_comment_to_max_chars(comment: str, max_chars: int) -> list[str]:
+    """Split a single comment into chunks of at most max_chars characters.
+
+    Preserves whole words when possible by splitting at the last whitespace
+    boundary before ``max_chars``, falling back to a character-limit split only
+    when a single token exceeds the available chunk length. Preserves a leading
+    SecOps comment header (``Google SecOps <id>: ``) on each continuation chunk
+    so bidirectional sync does not echo split chunks back into Google SecOps.
+
+    Args:
+        comment: Comment string to split.
+        max_chars: Maximum allowed length for each returned chunk.
+
+    Returns:
+        List of non-empty comment chunks within ``max_chars``.
+    """
+    if len(comment) <= max_chars:
+        return [comment]
+
+    prefix = ""
+    body = comment
+    if comment.startswith(constants.SECOPS_COMMENT_PREFIX):
+        header, separator, _ = comment.partition(": ")
+        candidate_prefix = f"{header}{separator}" if separator else constants.SECOPS_COMMENT_PREFIX
+        if len(candidate_prefix) >= max_chars:
+            candidate_prefix = constants.SECOPS_COMMENT_PREFIX
+        if len(candidate_prefix) < max_chars:
+            prefix = candidate_prefix
+            body = comment[len(prefix) :]
+
+    body_limit = max_chars - len(prefix)
+    return [f"{prefix}{chunk}" for chunk in _split_body_to_max_chars(body, body_limit)]
+
+
+def _split_body_to_max_chars(body: str, max_chars: int) -> list[str]:
+    """Split comment body text into chunks within max_chars on word boundaries.
+
+    Args:
+        body: Comment body text without the repeated prefix.
+        max_chars: Maximum allowed length for each body chunk.
+
+    Returns:
+        List of non-empty body chunks within ``max_chars``.
+    """
+    chunks: list[str] = []
+    start = 0
+    body_len = len(body)
+
+    while start < body_len:
+        while start < body_len and body[start].isspace():
+            start += 1
+        if start >= body_len:
+            break
+
+        if body_len - start <= max_chars:
+            chunks.append(body[start:].rstrip())
+            break
+
+        max_end = start + max_chars
+        split_end = max_end if body[max_end].isspace() else _find_last_whitespace_index(body, start, max_end)
+        chunks.append(body[start:split_end].rstrip())
+        start = split_end
+
+    return chunks
+
+
+def _find_last_whitespace_index(text: str, start: int, end: int) -> int:
+    """Return the last whitespace index in ``text[start:end]``, or ``end`` if none."""
+    for idx in range(end - 1, start - 1, -1):
+        if text[idx].isspace():
+            return idx
+    return end
+
+
+def _push_closure_comment(
+    manager: Microsoft365DefenderManager,
+    logger: ScriptLogger,
+    alert_id: str,
+    comment: str,
+) -> None:
+    """Split and post a closure comment to a Microsoft Defender alert.
+
+    Args:
+        manager: Microsoft 365 Defender API manager instance.
+        logger: Job logger for warning and error reporting.
+        alert_id: Defender alert identifier.
+        comment: Prefixed closure comment text to send.
+    """
+    for chunk in _split_comment_to_max_chars(comment, constants.MAX_CHARS):
+        try:
+            manager.add_comment_to_alert(alert_id, chunk)
+        except Exception as err:
+            is_not_found = (
+                isinstance(err, NotFoundItemException)
+                or err.__class__.__name__ == "NotFoundItemException"
+            )
+            if is_not_found:
+                logger.warn(
+                    f"Alert {alert_id} wasn't found in Microsoft 365 Defender "
+                    f"when adding closure comment: {err}"
+                )
+                break
+            logger.error(f"Failed to add closure comment to Defender alert {alert_id}: {err}")
 
 
 class SyncAlerts(BaseSyncJob[Microsoft365DefenderManager]):
@@ -1013,6 +1120,7 @@ class SyncAlerts(BaseSyncJob[Microsoft365DefenderManager]):
                 f"{comment}"
             )
             alert_id = req["meta"].incident_number
+            status_updated = False
             try:
                 self.manager.update_alert(
                     alert_id,
@@ -1020,7 +1128,7 @@ class SyncAlerts(BaseSyncJob[Microsoft365DefenderManager]):
                     classification,
                     determination,
                 )
-                self.manager.add_comment_to_alert(alert_id, comment)
+                status_updated = True
                 self.logger.info(
                     "Successfully updated alert status "
                     f"'{constants.M365_STATUS_RESOLVED}' for alert "
@@ -1050,7 +1158,7 @@ class SyncAlerts(BaseSyncJob[Microsoft365DefenderManager]):
                             fb_class,
                             fb_det,
                         )
-                        self.manager.add_comment_to_alert(alert_id, comment)
+                        status_updated = True
                         self.logger.info(
                             "Successfully updated alert status "
                             f"'{constants.M365_STATUS_RESOLVED}' for alert "
@@ -1062,6 +1170,8 @@ class SyncAlerts(BaseSyncJob[Microsoft365DefenderManager]):
                             f"Failed to update alert {alert_id} status using "
                             f"Fallback mapping: {fb_err}"
                         )
+            if status_updated:
+                _push_closure_comment(self.manager, self.logger, alert_id, comment)
             self._remove_synced_entries(
                 synced_list=[(job_case.case_detail.id_, f"{alert_id}")],
             )
@@ -1277,10 +1387,9 @@ class SyncAlerts(BaseSyncJob[Microsoft365DefenderManager]):
             list[str]: A list of case comments to sync to the product.
         """
         case_comments_sync_to_product = []
-        for case_comment in job_case.case_comments:
-            comment_text = case_comment["comment"]
-
-            if product_comment_prefix in comment_text:
+        for case_comment in job_case.case_comments or []:
+            comment_text = case_comment.get("comment") if isinstance(case_comment, dict) else None
+            if not isinstance(comment_text, str) or not comment_text.strip() or product_comment_prefix in comment_text:
                 continue
 
             comment_with_case_prefix = self._format_case_comment(
@@ -1410,24 +1519,31 @@ class SyncAlerts(BaseSyncJob[Microsoft365DefenderManager]):
         return unique_alerts
 
     def _chunk_comments(self, comments: list[str]) -> list[str]:
-        """Chunks comments into blocks of maximum allowed characters.
+        """Chunk comments into non-empty blocks within the maximum character limit.
 
         Args:
-            comments (list[str]): A list of comments to chunk.
+            comments: Comment strings to chunk.
 
         Returns:
-            list[str]: A list of comment blocks, each within the character limit.
+            Non-empty comment blocks, each within ``constants.MAX_CHARS`` characters.
         """
-        blocks, current, length = [], [], 0
+        blocks: list[str] = []
+        current: list[str] = []
+        length = 0
 
         for comment in comments:
-            extra_length = len(comment) + (1 if current else 0)
-            if length + extra_length > constants.MAX_CHARS:
-                blocks.append("\n".join(current))
-                current, length = [comment], len(comment)
-            else:
-                current.append(comment)
-                length += extra_length
+            if not comment:
+                continue
+
+            for part in _split_comment_to_max_chars(comment, constants.MAX_CHARS):
+                extra_length = len(part) + (1 if current else 0)
+                if length + extra_length > constants.MAX_CHARS:
+                    if current:
+                        blocks.append("\n".join(current))
+                    current, length = [part], len(part)
+                else:
+                    current.append(part)
+                    length += extra_length
 
         if current:
             blocks.append("\n".join(current))
