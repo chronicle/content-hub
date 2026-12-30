@@ -39,6 +39,9 @@ class Product(abc.ABC):
 
     def __init__(self) -> None:
         self._users: dict[str, User] = {}
+        self._bad_request_users: set[str] = set()
+        self._non_json_bad_request_users: set[str] = set()
+        self._server_error_users: set[str] = set()
         self._user_activity_events: list[UserActivityEvent] = []
         self._host_browser_details: list[Browser] = []
         self._extension_details: list[ExtensionDetails] = []
@@ -67,6 +70,42 @@ class Product(abc.ABC):
 
     def get_user(self, username: str) -> User:
         return self._users[username]
+
+    def add_bad_request_user(self, username: str) -> None:
+        """Mark a username to trigger an HTTP 400 validation error on sign-out."""
+        self._bad_request_users.add(username)
+
+    def is_bad_request_user(self, username: str) -> bool:
+        """Return whether the username should trigger an HTTP 400 error.
+
+        Returns:
+            True if the username is marked for an HTTP 400 response.
+        """
+        return username in self._bad_request_users
+
+    def add_non_json_bad_request_user(self, username: str) -> None:
+        """Mark a username to trigger a non-JSON HTTP 400 error on sign-out."""
+        self._non_json_bad_request_users.add(username)
+
+    def is_non_json_bad_request_user(self, username: str) -> bool:
+        """Return whether the username should trigger a non-JSON HTTP 400 error.
+
+        Returns:
+            True if the username is marked for a non-JSON HTTP 400 response.
+        """
+        return username in self._non_json_bad_request_users
+
+    def add_server_error_user(self, username: str) -> None:
+        """Mark a username to trigger an HTTP 500 error on sign-out."""
+        self._server_error_users.add(username)
+
+    def is_server_error_user(self, username: str) -> bool:
+        """Return whether the username should trigger an HTTP 500 error.
+
+        Returns:
+            True if the username is marked for an HTTP 500 response.
+        """
+        return username in self._server_error_users
 
     # --- user activity events ---
 

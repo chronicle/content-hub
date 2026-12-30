@@ -66,6 +66,23 @@ from .exceptions import (
 )
 
 
+def _extract_error_detail(response: requests.Response) -> str:
+    """Extract an error message from a GSuite API error response.
+
+    Returns:
+        The JSON error message if present, otherwise the raw response text.
+    """
+    try:
+        payload: object = response.json()
+    except json.JSONDecodeError:
+        return response.text
+    if isinstance(payload, dict):
+        error: object = payload.get("error")
+        if isinstance(error, dict) and error.get("message"):
+            return str(error["message"])
+    return response.text
+
+
 # ============================= CLASSES ===================================== #
 
 
@@ -875,28 +892,14 @@ class GSuiteManager(Apiable):
         """
         try:
             if response.status_code == consts.API_CONFLICT_STATUS_CODE:
-                raise GSuiteEntityExistsException(
-                    f"{error_msg}: {response.json().get('error', {}).get('message')}"
-                )
+                raise GSuiteEntityExistsException(f"{error_msg}: {_extract_error_detail(response)}")
             if response.status_code == consts.API_NOT_FOUND_STATUS_CODE:
-                raise GSuiteNotFoundException(
-                    f"{error_msg}: {response.json().get('error', {}).get('message')}"
-                )
+                raise GSuiteNotFoundException(f"{error_msg}: {_extract_error_detail(response)}")
             if response.status_code == consts.API_BAD_REQUEST_STATUS_CODE:
-                raise GSuiteValidationException(
-                    f"{error_msg}: {response.json().get('error', {}).get('message')}"
-                )
+                raise GSuiteValidationException(f"{error_msg}: {_extract_error_detail(response)}")
             response.raise_for_status()
         except requests.HTTPError as error:
-            try:
-                response.json()
-            except json.JSONDecodeError as err:
-                # Not a JSON - return content
-                error_message = f"{error_msg}: {error.response.content}"
-                raise GSuiteManagerError(error_message) from err
-            raise GSuiteManagerError(
-                f"{error_msg}: {response.json().get('error', {}).get('message')}"
-            )
+            raise GSuiteManagerError(f"{error_msg}: {_extract_error_detail(response)}") from error
 
     def list_user_activity_events(
         self,

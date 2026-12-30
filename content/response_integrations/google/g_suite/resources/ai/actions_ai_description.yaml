@@ -3222,15 +3222,22 @@ Revoke User Session:
     2. **Entity Filtering**: Identifies all `USER` entities within the current Google
     SecOps context.
 
-    3. **Validation**: Validates the format of all collected email addresses (from
-    both parameters and entities).
+    3. **Validation**: Strictly validates non-empty email addresses from the 'User
+    Email Addresses' parameter (ignoring blank comma-separated segments). Validates
+    `USER` entity identifiers as email addresses, skipping non-email `USER` entities
+    with a warning when at least one valid email address is provided from either
+    source. Fails with a validation error if only non-email `USER` entities are
+    provided with no valid email addresses. Valid email addresses are deduplicated
+    case-insensitively.
 
-    4. **API Interaction**: For each unique email address, it calls the Google Workspace
-    Admin SDK's `signOut` endpoint via a POST request.
+    4. **API Interaction**: For each unique validated email address (in sorted order),
+    it calls the Google Workspace Admin SDK's `signOut` endpoint via a POST request.
 
-    5. **Result Processing**: Tracks successful sign-outs and failures (e.g., user
-    not found). It then generates a summary message and populates the JSON results
-    with the status of each processed user.
+    5. **Result Processing**: Tracks successful sign-outs (`done`), not-found users
+    (`not found`, HTTP 404), and per-user validation errors (`failed`, HTTP 400)
+    without aborting remaining users. It then generates a summary message (including
+    any skipped non-email entities) and populates the JSON results with the status
+    and any error message for each processed user.
 
 
     ### Additional Notes
@@ -3238,8 +3245,12 @@ Revoke User Session:
     - The action targets both explicitly provided email addresses and `USER` entities
     present in the Google SecOps case.
 
-    - If no users are found or provided, the action will return a 'None of the provided
-    users were found' message.
+    - Non-email `USER` entities are skipped and reported in the output message and
+    warning logs when valid email addresses are available.
+
+    - If no valid users are found or provided, the action returns a 'None of the
+    provided users were found' message (or the failed-users message when API validation
+    errors occurred).
   ai_short_description: >-
     Revokes user web and device sessions and resets sign-in cookies for specified
     users using Google Workspace.
