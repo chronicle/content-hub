@@ -20,6 +20,7 @@ from unittest.mock import patch
 
 import pytest
 
+from ..core import CarbonBlackProtectionManager
 from ..core.CarbonBlackProtectionManager import (
     CBProtectionManager,
     parse_verify_ssl,
@@ -48,8 +49,9 @@ def test_parse_verify_ssl(raw_value: object, *, expected: bool) -> None:
 def test_manager_defaults_ssl_verification_enabled() -> None:
     """Verify CBProtectionManager enables TLS verification on both clients by default."""
     dummy_key = "placeholder"
-    with patch(
-        "cb_protection.core.CarbonBlackProtectionManager.CbEnterpriseProtectionAPI"
+    with patch.object(
+        CarbonBlackProtectionManager,
+        "CbEnterpriseProtectionAPI",
     ) as mock_cbapi:
         manager = CBProtectionManager("https://cbp.example.com", dummy_key)
 
@@ -65,8 +67,9 @@ def test_manager_defaults_ssl_verification_enabled() -> None:
 def test_manager_honors_explicit_verify_ssl(*, verify_ssl: bool) -> None:
     """Verify CBProtectionManager honors explicit verify_ssl on both clients."""
     dummy_key = "placeholder"
-    with patch(
-        "cb_protection.core.CarbonBlackProtectionManager.CbEnterpriseProtectionAPI"
+    with patch.object(
+        CarbonBlackProtectionManager,
+        "CbEnterpriseProtectionAPI",
     ) as mock_cbapi:
         manager = CBProtectionManager(
             "https://cbp.example.com",

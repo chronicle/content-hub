@@ -51,7 +51,15 @@ class CBProtectionManagerException(Exception):
 
 
 def parse_verify_ssl(value: object) -> bool:
-    """Parse a Verify SSL configuration value, defaulting to True if unset."""
+    """Parse a Verify SSL configuration value, defaulting to True if unset.
+
+    Args:
+        value: Raw configuration parameter value.
+
+    Returns:
+        Boolean indicating whether SSL certificates should be verified.
+
+    """
     if value is None:
         return True
     if isinstance(value, bool):
@@ -64,7 +72,13 @@ def parse_verify_ssl(value: object) -> bool:
 
 class CBProtectionManager:
 
-    def __init__(self, server_address, api_key, verify_ssl=True):
+    def __init__(
+        self,
+        server_address: str,
+        api_key: str,
+        *,
+        verify_ssl: bool = True,
+    ) -> None:
         self.server_address = server_address
 
         # For Rest Api Calls
