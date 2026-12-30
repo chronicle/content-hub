@@ -15,7 +15,7 @@
 from __future__ import annotations
 from soar_sdk.SiemplifyUtils import output_handler
 from soar_sdk.SiemplifyAction import SiemplifyAction
-from ..core.NSMManager import NsmManager
+from ..core.NSMManager import NsmManager, parse_verify_ssl
 
 # Consts
 # Provider Sign.
@@ -27,6 +27,7 @@ def main():
     # configurations.
     siemplify = SiemplifyAction()
     conf = siemplify.get_configuration(NSM_PROVIDER)
+    verify_ssl = parse_verify_ssl(conf.get("Verify SSL"))
     nsm_manager = NsmManager(
         conf["API Root"],
         conf["Username"],
@@ -34,6 +35,7 @@ def main():
         conf["Domain ID"],
         conf["Siemplify Policy Name"],
         conf["Sensors Names List Comma Separated"],
+        ignore_ssl=not verify_ssl,
     )
 
     # End session.
