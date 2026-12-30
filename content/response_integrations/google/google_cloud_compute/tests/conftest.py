@@ -1,3 +1,42 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+from __future__ import annotations
+
+import json
+from typing import Any
+from unittest.mock import MagicMock
+import cryptography.hazmat.primitives.serialization
+import google.auth.compute_engine
+import google.auth.transport.requests
+import pytest
+from pytest_factoryboy import register
+from soar_sdk import Siemplify
+from TIPCommon.base.action import Action
+from google_cloud_compute.core.GoogleCloudComputeManager import (
+    GoogleCloudComputeManager,
+)
+from google_cloud_compute.tests.common import CONFIG_PATH
+from google_cloud_compute.tests import factories
+from google_cloud_compute.tests.core.product import GoogleCloudCompute
+from google_cloud_compute.tests.core.session import (
+    GoogleCloudComputeSession,
+)
+from integration_testing.common import use_live_api
+
+pytest_plugins = ("integration_testing.conftest",)
+
 """Pytest fixtures for GoogleCloudCompute action tests.
 
 Key responsibilities:
@@ -35,105 +74,33 @@ Key responsibilities:
 #      perform_action_fn to inject manager as first arg (1.x call convention).
 #   4. is_first_run: property replaced with one that has a setter.
 """
-from __future__ import annotations
-import sys
-import os
-import pkgutil
-import importlib
-import soar_sdk
-sdk_dir = soar_sdk.__path__[0]
-if sdk_dir not in sys.path:
-    sys.path.insert(0, sdk_dir)
-original_stdout = sys.stdout
-for _, name, _ in pkgutil.iter_modules(soar_sdk.__path__):
-    try:
-        flat_mod = importlib.import_module(name)
-        sys.modules[f'soar_sdk.{name}'] = flat_mod
-        setattr(soar_sdk, name, flat_mod)
-    except Exception:
-        pass
-sys.stdout = original_stdout
 
-import json
-from typing import Any
-from unittest.mock import MagicMock
-
-import cryptography.hazmat.primitives.serialization
-import google.auth.transport.requests
-import pytest
-from pytest_factoryboy import register
-
-from soar_sdk import Siemplify
-
-from TIPCommon.base.action import Action
-
-from google_cloud_compute.core.GoogleCloudComputeManager import (
-    GoogleCloudComputeManager,
-)
-from google_cloud_compute.tests.common import CONFIG_PATH
-from google_cloud_compute.tests import factories
-from google_cloud_compute.tests.core.product import GoogleCloudCompute
-from google_cloud_compute.tests.core.session import (
-    GoogleCloudComputeSession,
-)
-from integration_testing.common import use_live_api
-
-pytest_plugins = ("integration_testing.conftest",)
-
-
-# ---------------------------------------------------------------------------
-# TIPCommon 1.x -> 2.x backward-compatibility shim
-#
-# ISSUE FINDER: Four incompatibilities between TIPCommon 1.1.5.2 (production)
-# and TIPCommon 2.3.7 (test venv) that prevent tests from running:
-#
-# 1. ABSTRACT METHOD RENAME: _init_managers() -> _init_api_clients()
-#    Production defines _init_managers; 2.x marks _init_api_clients @abstractmethod.
-#    Without the shim: TypeError("Can't instantiate abstract class X with abstract
-#    method _init_api_clients") for every action class.
-#
-# 2. PARAM-EXTRACTION RENAME: _extract_parameters() -> _extract_action_parameters()
-#    Production calls _extract_parameters(); 2.x run() invokes _extract_action_parameters().
-#    Without the shim: parameter extraction is silently skipped, all params are None.
-#
-# 3. CALL-CONVENTION CHANGE: _perform_action(manager, entity) -> _perform_action(entity)
-#    1.x passed the manager object as first arg; 2.x passes only the entity (None for
-#    non-entity actions). Production code uses manager.get_firewall_rule(), etc.
-#    Without the shim: AttributeError('NoneType' has no attribute 'get_firewall_rule').
-#
-# 4. PROPERTY SETTER MISSING: is_first_run is a read-only @property in 2.x.
-#    Production __init__ methods do self.is_first_run = is_first_run(sys.argv).
-#    Without the shim: AttributeError("property 'is_first_run' has no setter").
-# ---------------------------------------------------------------------------
-
-
-
-
-
-# Shim 4: add setter to is_first_run property
 _is_first_run_prop = property(
     fget=lambda self: self._is_first_run,
     fset=lambda self, value: setattr(self, "_is_first_run", value),
 )
+
 Action.is_first_run = _is_first_run_prop  # type: ignore[method-assign]
 
-# ---------------------------------------------------------------------------
-# Register factory fixtures
-# ---------------------------------------------------------------------------
 register(factories.OperationFactory)
+
 register(factories.FirewallRuleFactory)
+
 register(factories.PatchJobFactory)
 
 
-# ---------------------------------------------------------------------------
-# Test fixtures
-# ---------------------------------------------------------------------------
+@pytest.fixture(autouse=True)
+def mock_google_adc(mocker):
+    """Mock the ADC to prevent DefaultCredentialsError in CI environments."""
+    mock_creds = mocker.Mock()
+    mock_creds.universe_domain = "googleapis.com"
+    mocker.patch("google.auth.default", return_value=(mock_creds, "test-project"))
+    mocker.patch("TIPCommon.rest.auth.get_adc", return_value=(mock_creds, "test-project"))
 
 @pytest.fixture
 def compute_product() -> GoogleCloudCompute:
     """Provides the fake GCP Compute product instance for a test."""
     return GoogleCloudCompute()
-
 
 @pytest.fixture(autouse=True)
 def script_session(
@@ -176,24 +143,20 @@ def script_session(
         )
     yield session
 
-
 @pytest.fixture(autouse=True)
 def _stub_siemplify_update_entities(monkeypatch: pytest.MonkeyPatch) -> None:
     """Stub out the platform entity-update call."""
     monkeypatch.setattr(Siemplify.Siemplify, "update_entities", lambda *_, **__: None)
-
 
 @pytest.fixture
 def _script_session(script_session: GoogleCloudComputeSession) -> GoogleCloudComputeSession:
     """Alias for script_session."""
     return script_session
 
-
 @pytest.fixture
 def _compute_product(compute_product: GoogleCloudCompute) -> GoogleCloudCompute:
     """Alias for compute_product."""
     return compute_product
-
 
 @pytest.fixture
 def compute_manager(mocker) -> GoogleCloudComputeManager:
