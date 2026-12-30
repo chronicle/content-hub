@@ -163,7 +163,7 @@ def get_access_token_behalf_user(
     redirect_url: str,
     api_root: str,
     login_api_root: str,
-    verify_ssl: bool = False,
+    verify_ssl: bool = True,
 ) -> str:
     """Uses the authorization code to request an access token.
 
@@ -283,7 +283,7 @@ class MicrosoftTeamsManager:
         redirect_url,
         api_root,
         login_api_root,
-        verify_ssl=False,
+        verify_ssl: bool = True,
     ):
         self.client_id = client_id
         self.client_secret = client_secret

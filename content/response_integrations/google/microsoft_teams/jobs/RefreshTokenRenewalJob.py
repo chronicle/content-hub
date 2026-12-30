@@ -90,17 +90,20 @@ class RefreshTokenJob(RefreshTokenRenewalJob):
 
     def _build_manager_for_instance(
         self,
-        instance_settings: dict[str, str],
+        instance_settings: dict[str, object],
     ) -> MicrosoftTeamsManager:
         """Build Manager object to get the refresh token for integration instances.
 
         Args:
-            instance_settings (dict[str, str]): instance configuration settings.
+            instance_settings (dict[str, object]): instance configuration settings.
 
         Returns:
-            MicrosoftTeamsManager: exception while creating
-                MicrosoftTeamsManager object.
+            MicrosoftTeamsManager: Configured MicrosoftTeamsManager instance.
         """
+        verify_ssl = _parse_verify_ssl(
+            instance_settings.get("Verify SSL"),
+            default=True,
+        )
         return MicrosoftTeamsManager(
             client_id=instance_settings.get("Client ID"),
             client_secret=instance_settings.get("Secret ID"),
@@ -112,7 +115,22 @@ class RefreshTokenJob(RefreshTokenRenewalJob):
                 "Login API Root",
                 DEFAULT_LOGIN_API_ROOT
             ),
+            verify_ssl=verify_ssl,
         )
+
+
+def _parse_verify_ssl(value: object, *, default: bool = True) -> bool:
+    """Safely coerce a Verify SSL configuration value to a boolean."""
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    lowered = str(value).strip().lower()
+    if lowered == "true":
+        return True
+    if lowered == "false":
+        return False
+    return default
 
 
 def main() -> None:
