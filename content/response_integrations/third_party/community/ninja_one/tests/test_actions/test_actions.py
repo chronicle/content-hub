@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import requests
 from integration_testing.platform.script_output import MockActionOutput
 from integration_testing.request import MockRequest
 from TIPCommon.base.action import ExecutionState
@@ -24,6 +25,7 @@ def test_search_activities_retries_and_reads_all_pages(
     run: Callable[..., None], script_session: NinjaOneSession, action_output: MockActionOutput, product: NinjaOne
 ) -> None:
     product.add_answer({}, status=429)
+    product.add_answer(requests.ConnectionError("reset"))
     product.add_answer({
         "lastActivityId": 11,
         "activities": [
@@ -47,9 +49,10 @@ def test_search_activities_retries_and_reads_all_pages(
     assert action_output.results.execution_state == ExecutionState.COMPLETED
     assert action_output.results.output_message.startswith("Found 1 activities")
     assert len(action_output.results.json_output.json_result) == 1
-    requests = _requests(script_session)
-    assert len(requests) == 2
-    assert all(r.url.path == "/v2/activities" for r in requests)
+    calls = _requests(script_session)
+    # The mock session does not record the lost connection.
+    assert len(calls) == 2
+    assert all(r.url.path == "/v2/activities" for r in calls)
 
 
 def test_search_activities_refuses_a_wrong_period(run: Callable[..., None], action_output: MockActionOutput) -> None:
