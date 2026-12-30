@@ -2128,7 +2128,7 @@ def install_integration(
     integration_name: str = "",
     version: str = "",
     is_certified: str = "true",
-    override_mapping: bool = True,
+    override_mapping: bool = False,
     stage: bool = False,
 ) -> SingleJson:
     """Install integration"""

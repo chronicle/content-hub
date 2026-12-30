@@ -423,6 +423,30 @@ def test_install_integration(
     assert params.stage is False
 
 
+def test_install_integration_default_override_mapping_is_false(
+    mocker: MockerFixture,
+    mock_get_soar_client_one_platform: MagicMock,
+    mock_chronicle_soar: MagicMock,
+    mock_oneplatform_client: "OnePlatformSoarApi",
+) -> None:
+    """Test install_integration defaults override_mapping to False."""
+    mock_response = mocker.MagicMock()
+    mock_response.status_code = 200
+    mock_response.json.return_value = {"status": "installed"}
+    mock_oneplatform_client.install_integration = mocker.MagicMock(return_value=mock_response)
+
+    res = install_integration(
+        mock_chronicle_soar,
+        integration_identifier="custom_integ",
+    )
+
+    assert res == {"status": "installed"}
+    params: Any = mock_oneplatform_client.params
+    assert params.integration_identifier == "custom_integ"
+    assert params.override_mapping is False
+    assert params.stage is False
+
+
 def test_export_package(
     mocker: MockerFixture,
     mock_get_soar_client_one_platform: MagicMock,
