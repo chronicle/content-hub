@@ -1,31 +1,31 @@
-from __future__ import annotations
-import sys
-import os
-import pkgutil
-import importlib
-import soar_sdk
-sdk_dir = soar_sdk.__path__[0]
-if sdk_dir not in sys.path:
-    sys.path.insert(0, sdk_dir)
-original_stdout = sys.stdout
-for _, name, _ in pkgutil.iter_modules(soar_sdk.__path__):
-    try:
-        flat_mod = importlib.import_module(name)
-        sys.modules[f'soar_sdk.{name}'] = flat_mod
-        setattr(soar_sdk, name, flat_mod)
-    except Exception:
-        pass
-sys.stdout = original_stdout
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
 
-# ---------------------------------------------------------------------------
-# TIPCommon 1.x compatibility shim
-# ---------------------------------------------------------------------------
-# The integration action scripts (Integrations/MitreAttck/ActionsScripts/*.py)
-# were written against TIPCommon 1.x and use flat imports such as:
-#   from TIPCommon import extract_configuration_param
-# TIPCommon 2.x only exposes submodules at the top level. This block re-exports
-# the needed symbols at the TIPCommon package level so the legacy imports work.
+from __future__ import annotations
+
+import soar_sdk
 import TIPCommon
+import requests
+import pytest
+from mitre_attck.core.MitreAttckManager import MitreAttckManager
+from mitre_attck.tests.common import ENTERPRISE_ATTACK
+from mitre_attck.tests.core.product import MitreAttckProduct
+from mitre_attck.tests.core.session import MitreAttckSession
+from integration_testing.common import use_live_api
+
+pytest_plugins = ("integration_testing.conftest",)
+
 try:
     import TIPCommon.extraction
     import TIPCommon.transformation
@@ -48,19 +48,6 @@ try:
             setattr(TIPCommon, _name, getattr(TIPCommon.transformation, _name))
 except ImportError:
     pass  # TIPCommon 1.x — flat imports already work
-# ---------------------------------------------------------------------------
-
-import requests
-import pytest
-
-from mitre_attck.core.MitreAttckManager import MitreAttckManager
-from mitre_attck.tests.common import ENTERPRISE_ATTACK
-from mitre_attck.tests.core.product import MitreAttckProduct
-from mitre_attck.tests.core.session import MitreAttckSession
-from integration_testing.common import use_live_api
-
-pytest_plugins = ("integration_testing.conftest",)
-
 
 @pytest.fixture
 def mitre_product() -> MitreAttckProduct:
@@ -68,7 +55,6 @@ def mitre_product() -> MitreAttckProduct:
     product = MitreAttckProduct()
     product.set_attack_data(ENTERPRISE_ATTACK)
     return product
-
 
 @pytest.fixture(autouse=True)
 def script_session(
@@ -82,7 +68,6 @@ def script_session(
         monkeypatch.setattr(requests, "Session", lambda: session)
     yield session
 
-
 @pytest.fixture
 def mock_connectivity_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     """Force MitreAttckManager.test_connectivity to raise an exception."""
@@ -91,7 +76,6 @@ def mock_connectivity_failure(monkeypatch: pytest.MonkeyPatch) -> None:
         raise RuntimeError("Simulated connectivity failure")
 
     monkeypatch.setattr(MitreAttckManager, "test_connectivity", _raise)
-
 
 @pytest.fixture
 def _script_session(script_session: MitreAttckSession) -> MitreAttckSession:
