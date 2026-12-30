@@ -95,15 +95,13 @@ class RefreshTokenJob(RefreshTokenRenewalJob):
         """Build Manager object to get the refresh token for integration instances.
 
         Args:
-            instance_settings (dict[str, object]): instance configuration settings.
+            instance_settings: Instance configuration settings.
 
         Returns:
-            MicrosoftTeamsManager: Configured MicrosoftTeamsManager instance.
+            Configured MicrosoftTeamsManager instance.
+
         """
-        verify_ssl = _parse_verify_ssl(
-            instance_settings.get("Verify SSL"),
-            default=True,
-        )
+        verify_ssl = _parse_verify_ssl(instance_settings.get("Verify SSL"))
         return MicrosoftTeamsManager(
             client_id=instance_settings.get("Client ID"),
             client_secret=instance_settings.get("Secret ID"),
@@ -123,11 +121,11 @@ def _parse_verify_ssl(value: object, *, default: bool = True) -> bool:
     """Safely coerce a Verify SSL configuration value to a boolean.
 
     Args:
-        value (object): Raw configuration value for Verify SSL.
-        default (bool): Fallback value when unset or unparseable.
+        value: Raw configuration value for Verify SSL.
+        default: Fallback value when unset or unparseable.
 
     Returns:
-        bool: Parsed boolean indicating whether TLS verification is enabled.
+        Parsed boolean indicating whether TLS verification is enabled.
 
     """
     if isinstance(value, bool):

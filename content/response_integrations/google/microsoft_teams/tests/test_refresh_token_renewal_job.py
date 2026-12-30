@@ -50,10 +50,7 @@ def test_parse_verify_ssl_coerces_values(raw_value: object, expected: bool) -> N
         (None, True),
     ],
 )
-def test_build_manager_for_instance_passes_verify_ssl(
-    setting_value: object,
-    expected_verify_ssl: bool,
-) -> None:
+def test_build_manager_for_instance_passes_verify_ssl(setting_value: object, expected_verify_ssl: bool) -> None:
     """Verify RefreshTokenJob forwards Verify SSL from instance_settings."""
     job = object.__new__(RefreshTokenJob)
     instance_settings: dict[str, object] = {
@@ -66,9 +63,7 @@ def test_build_manager_for_instance_passes_verify_ssl(
     if setting_value is not None:
         instance_settings["Verify SSL"] = setting_value
 
-    with patch(
-        "microsoft_teams.jobs.RefreshTokenRenewalJob.MicrosoftTeamsManager"
-    ) as mock_manager_cls:
+    with patch("microsoft_teams.jobs.RefreshTokenRenewalJob.MicrosoftTeamsManager") as mock_manager_cls:
         job._build_manager_for_instance(instance_settings)
 
     mock_manager_cls.assert_called_once()
