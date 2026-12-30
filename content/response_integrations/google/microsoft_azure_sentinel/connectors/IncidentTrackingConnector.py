@@ -1202,7 +1202,7 @@ class IncidentTrackingConnector(AsyncConnector):
         )
 
         if incident_number not in self.context.backlog_ids:
-            reason = self._get_backlog_reason(alert)
+            reason = self._get_backlog_reason(alert, incomplete_alerts)
             self.logger.info(
                 f"Sending incident {alert.name} ({incident_number}) "
                 f"to backlog. Reason: {reason}"
@@ -1247,20 +1247,31 @@ class IncidentTrackingConnector(AsyncConnector):
 
         return False
 
-    def _get_backlog_reason(self, alert: Incident) -> str:
+    def _get_backlog_reason(
+        self,
+        alert: Incident,
+        incomplete_alerts: list[IncidentAlert] | None = None,
+    ) -> str:
         """Get the reason why an incident is not fully fetched.
 
         Args:
-            alert (Incident): Incident data model.
+            alert: Incident data model.
+            incomplete_alerts: List of incomplete alerts identified for the incident.
 
         Returns:
-            str: Semicolon-separated string of reasons.
+            Semicolon-separated string of reasons.
+
         """
-        if not alert.properties.alerts:
+        alerts_to_inspect = (
+            incomplete_alerts
+            if incomplete_alerts is not None
+            else alert.properties.alerts
+        )
+        if not alerts_to_inspect:
             return "No alerts found or fetched for this incident"
 
         reasons = []
-        for a in alert.properties.alerts:
+        for a in alerts_to_inspect:
             if a.fully_fetched:
                 continue
 
@@ -1269,7 +1280,7 @@ class IncidentTrackingConnector(AsyncConnector):
             is_scheduled = a.is_scheduled_or_nrt()
             sched_alert = a.scheduled_alert
 
-            if is_scheduled:
+            if is_scheduled and not self.params.use_same_approach:
                 if not sched_alert:
                     r += " (Waiting for Scheduled Alert data)"
                 elif not sched_alert.events:
