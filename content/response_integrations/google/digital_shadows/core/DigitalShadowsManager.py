@@ -73,7 +73,7 @@ class DigitalShadowsResponseError(Exception):
 
 class DigitalShadowsManager:
 
-    def __init__(self, api_key, api_secret, verify_ssl=False, siemplify_logger=None):
+    def __init__(self, api_key, api_secret, verify_ssl=True, siemplify_logger=None):
         self.api_key = api_key
         self.api_secret = api_secret
         self.siemplify_logger = siemplify_logger
