@@ -61,7 +61,7 @@ class AutoFocusManager:
     Responsible for all Auto Focus operations functionality
     """
 
-    def __init__(self, api_key, verify_ssl=True):
+    def __init__(self, api_key: str, verify_ssl: bool = True) -> None:
         # Initialize AF API object
         try:
             self.afapi = pan.afapi.PanAFapi(
