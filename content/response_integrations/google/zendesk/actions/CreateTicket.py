@@ -52,6 +52,15 @@ def main():
         is_mandatory=True,
         print_value=True,
     )
+    verify_ssl = extract_configuration_param(
+        siemplify,
+        provider_name=INTEGRATION_NAME,
+        param_name="Verify SSL",
+        is_mandatory=False,
+        input_type=bool,
+        default_value=True,
+        print_value=True,
+    )
 
     subject = extract_action_param(
         siemplify,
@@ -134,7 +143,9 @@ def main():
     result_value = True
 
     try:
-        zendesk = ZendeskManager(user_email, api_token, server_address)
+        zendesk = ZendeskManager(
+            user_email, api_token, server_address, verify_ssl=verify_ssl
+        )
         invalid_emails = []
         for email in email_ccs:
             if not bool(re.search(VALID_EMAIL_REGEXP, email)):
