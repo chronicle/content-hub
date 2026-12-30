@@ -13,9 +13,20 @@
 # limitations under the License.
 
 from __future__ import annotations
-from .datamodels import User, Group, Host, Manager
+
+from typing import TYPE_CHECKING
+
+from .constants import (
+    GROUP_MEMBERS_FILTER_USER_DISPLAY_NAME,
+    GROUP_MEMBERS_FILTER_USER_MAIL_NAME,
+    GROUP_MEMBERS_FILTER_USER_PRINCIPAL_NAME,
+)
+from .datamodels import Group, Host, Manager, User
 from .exceptions import AzureADError
-from .constants import GROUP_MEMBERS_FILTER_USER_DISPLAY_NAME, GROUP_MEMBERS_FILTER_USER_MAIL_NAME, GROUP_MEMBERS_FILTER_USER_PRINCIPAL_NAME
+from .utils import filter_items
+
+if TYPE_CHECKING:
+    from TIPCommon.types import SingleJson
 
 
 class AzureADParser:
@@ -172,6 +183,36 @@ class AzureADParser:
             else:
                 list_of_groups.append(self.build_siemplify_group_object(group))
         return list_of_groups
+
+    def build_user_groups_membership_list(
+        self,
+        raw_data: SingleJson,
+        filter_value: str | None = None,
+        filter_logic: str | None = None,
+        filter_key: str | None = None,
+    ) -> list[Group]:
+        """Build a filtered list of Group objects from a user's transitiveMemberOf page.
+
+        Args:
+            raw_data: Raw Graph API response dictionary containing a ``value`` list.
+            filter_value: Optional filter value applied against ``filter_key``.
+            filter_logic: Optional filter logic (``Equal`` or ``Contains``).
+            filter_key: Optional Group attribute name (``name`` or ``description``).
+
+        Returns:
+            Filtered Group objects for the page.
+        """
+        raw_items = raw_data.get("value") or []
+        groups: list[Group] = []
+        for item in raw_items:
+            groups.append(self.build_siemplify_group_object(item))
+
+        return filter_items(
+            groups,
+            filter_key=filter_key,
+            filter_value=filter_value,
+            filter_logic=filter_logic,
+        )
 
     @staticmethod
     def check_is_user_member_of(raw_data):

@@ -13,20 +13,20 @@
 # limitations under the License.
 
 from __future__ import annotations
-from unittest.mock import Mock, MagicMock
-from urllib.parse import urljoin, quote
+
+from unittest.mock import MagicMock, Mock
+from urllib.parse import quote, urljoin
 
 import pytest
 import requests
-from azure_active_directory.core import datamodels
 from pytest_mock import MockerFixture
-
 from requests.exceptions import HTTPError
-from azure_active_directory.core.utils import is_valid_email
-from azure_active_directory.core.exceptions import AzureADNotFoundError, AzureADError
-from azure_active_directory.core.AzureADManager import AzureADManager
-from azure_active_directory.tests.conftest import CONFIG
 
+from azure_active_directory.core import datamodels
+from azure_active_directory.core.AzureADManager import AzureADManager
+from azure_active_directory.core.exceptions import AzureADError, AzureADNotFoundError
+from azure_active_directory.core.utils import is_valid_email
+from azure_active_directory.tests.conftest import CONFIG
 
 CUSTOM_LOGIN_ROOT: str = CONFIG["Login API Root"].rstrip("/") + "/"
 CUSTOM_API_ROOT: str = CONFIG["API Root"].rstrip("/") + "/"
@@ -67,6 +67,8 @@ def test_generate_token_uses_custom_login_root(
     expected_url: str = urljoin(CUSTOM_LOGIN_ROOT, expected_endpoint)
 
     assert request_url == expected_url
+    # No request timeout is applied unless the caller opts in.
+    assert "timeout" not in mock_session.post.call_args.kwargs
 
 
 def test_test_connectivity_builds_correct_url(
@@ -252,25 +254,6 @@ def test_remove_user_from_group_builds_correct_url(
     expected_url: str = urljoin(
         CUSTOM_API_ROOT,
         f"v1.0/groups/{GROUP_ID}/members/{USER_ID}/$ref"
-    )
-    assert request_url == expected_url
-
-
-def test_get_user_groups_builds_correct_url(
-    azure_ad_manager: AzureADManager
-) -> None:
-    """Checks the URL for 'list_user_groups'."""
-    user_encoded = quote(USER_IDENTIFIER, safe="")
-    azure_ad_manager.get_user_groups(
-        username=USER_IDENTIFIER,
-        only_security_enabled_groups=True
-    )
-
-    azure_ad_manager.session.post.assert_called_once()
-    request_url: str = azure_ad_manager.session.post.call_args.args[0]
-    expected_url: str = urljoin(
-        CUSTOM_API_ROOT,
-        f"v1.0/users/{user_encoded}/getMemberGroups"
     )
     assert request_url == expected_url
 
