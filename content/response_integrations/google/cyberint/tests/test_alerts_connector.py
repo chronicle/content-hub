@@ -18,14 +18,16 @@ import unittest
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, patch
 
-if TYPE_CHECKING:
-    from collections.abc import Callable
-
 from soar_sdk.SiemplifyConnectors import SiemplifyConnectorExecution
-from TIPCommon.smp_io import read_ids as tip_read_ids, write_ids as tip_write_ids
+from TIPCommon.envcommon import EnvironmentHandleForDBSystem
+from TIPCommon.smp_io import read_ids as tip_read_ids
+from TIPCommon.smp_io import write_ids as tip_write_ids
 
 from cyberint.connectors import AlertsConnector
 from cyberint.core import UtilsManager
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 
 class TestCyberintAlertsConnector(unittest.TestCase):
@@ -216,3 +218,17 @@ class TestCyberintDbBackedIdPersistence(unittest.TestCase):
         assert UtilsManager.read_ids(siemplify) == []
         assert UtilsManager.write_ids(siemplify, ["SII2-1325", "SII2-1326"]) is True
         assert UtilsManager.read_ids(siemplify) == ["SII2-1325", "SII2-1326"]
+
+    def test_get_environment_common_uses_tipcommon_db_handle(self) -> None:
+        """UtilsManager.get_environment_common uses TIPCommon without local map.json on DB platforms."""
+        siemplify = MagicMock(spec=SiemplifyConnectorExecution)
+        siemplify.LOGGER = MagicMock()
+        siemplify.run_folder = "/nonexistent/pod-env"
+        siemplify.context = MagicMock()
+        siemplify.context.connector_info.environment = "Default Environment"
+
+        env_common = UtilsManager.get_environment_common(siemplify, "env_field", ".*")
+
+        assert isinstance(env_common, EnvironmentHandleForDBSystem)
+        assert env_common.get_environment({"env_field": "Prod"}) == "Prod"
+        assert env_common.get_environment({}) == "Default Environment"
