@@ -155,8 +155,20 @@ class AlienVaultManagerError(Exception):
     pass
 
 
+def parse_verify_ssl(value: object) -> bool:
+    """Parse a Verify SSL configuration value, defaulting to True if unset."""
+    if value is None:
+        return True
+    if isinstance(value, bool):
+        return value
+    normalized = str(value).strip().lower()
+    if not normalized:
+        return True
+    return normalized == "true"
+
+
 class AlienVaultManager:
-    def __init__(self, server_address, username, password, use_ssl=False):
+    def __init__(self, server_address, username, password, use_ssl=True):
         """
         Connect to AlienVault SIEM
         """

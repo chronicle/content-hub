@@ -21,7 +21,7 @@ from soar_sdk.SiemplifyUtils import (
     add_prefix_to_dict,
     convert_dict_to_json_result_dict,
 )
-from ..core.AlienVaultManager import AlienVaultManager
+from ..core.AlienVaultManager import AlienVaultManager, parse_verify_ssl
 
 
 @output_handler
@@ -31,8 +31,11 @@ def main():
     server_address = configurations["Api Root"]
     username = configurations["Username"]
     password = configurations["Password"]
+    verify_ssl = parse_verify_ssl(configurations.get("Verify SSL"))
 
-    alienvault_manager = AlienVaultManager(server_address, username, password)
+    alienvault_manager = AlienVaultManager(
+        server_address, username, password, use_ssl=verify_ssl
+    )
 
     enriched_entities = []
     json_result = {}

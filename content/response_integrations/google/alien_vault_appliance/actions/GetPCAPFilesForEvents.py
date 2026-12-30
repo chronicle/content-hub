@@ -19,7 +19,7 @@ from enum import Enum
 from soar_sdk.SiemplifyAction import SiemplifyAction
 from soar_sdk.SiemplifyUtils import output_handler
 
-from ..core.AlienVaultManager import AlienVaultManager
+from ..core.AlienVaultManager import AlienVaultManager, parse_verify_ssl
 
 
 PROVIDER = "AlienVaultAppliance"
@@ -42,8 +42,11 @@ def main():
     server_address = configurations["Api Root"]
     username = configurations["Username"]
     password = configurations["Password"]
+    verify_ssl = parse_verify_ssl(configurations.get("Verify SSL"))
 
-    alienvault_manager = AlienVaultManager(server_address, username, password)
+    alienvault_manager = AlienVaultManager(
+        server_address, username, password, use_ssl=verify_ssl
+    )
 
     result_value = False
     errors = []
