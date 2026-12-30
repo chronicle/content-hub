@@ -75,7 +75,7 @@ class HaveIBeenPwnedManager:
     Responsible for all Have I Been Pwned system operations functionality
     """
 
-    def __init__(self, api_key, use_ssl=True):
+    def __init__(self, api_key: str, use_ssl: bool = True) -> None:
         self.session = requests.Session()
         self.session.verify = use_ssl
         self.session.headers.update({"hibp-api-key": api_key})
