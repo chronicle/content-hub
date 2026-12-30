@@ -14,7 +14,7 @@
 
 from __future__ import annotations
 from soar_sdk.SiemplifyUtils import output_handler
-from ..core.JoeSandboxManager import JoeSandboxManager
+from ..core.JoeSandboxManager import JoeSandboxManager, parse_use_ssl
 from soar_sdk.SiemplifyAction import SiemplifyAction
 
 
@@ -26,7 +26,7 @@ def main():
     conf = siemplify.get_configuration("JoeSandbox")
     api_root = conf["Api Root"]
     api_key = conf["Api Key"]
-    use_ssl = conf["Use SSL"].lower() == "true"
+    use_ssl = parse_use_ssl(conf.get("Use SSL"))
     joe = JoeSandboxManager(api_root, api_key, use_ssl)
 
     if joe.test_connectivity():

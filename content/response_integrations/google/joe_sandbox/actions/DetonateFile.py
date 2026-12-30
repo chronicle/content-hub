@@ -15,6 +15,7 @@
 from __future__ import annotations
 from soar_sdk.SiemplifyUtils import output_handler
 from ..core.JoeSandboxManager import (
+    parse_use_ssl,
     JoeSandboxManager,
     REPORT_WEB_LINK,
     JoeSandboxLimitManagerError,
@@ -38,7 +39,7 @@ def main():
     conf = siemplify.get_configuration("JoeSandbox")
     api_root = conf["Api Root"]
     api_key = conf["Api Key"]
-    use_ssl = conf["Use SSL"].lower() == "true"
+    use_ssl = parse_use_ssl(conf.get("Use SSL"))
     joe = JoeSandboxManager(api_root, api_key, use_ssl)
 
     file_paths = (
@@ -106,7 +107,7 @@ def fetch_scan_report_async():
         conf = siemplify.get_configuration("JoeSandbox")
         api_root = conf["Api Root"]
         api_key = conf["Api Key"]
-        use_ssl = conf["Use SSL"].lower() == "true"
+        use_ssl = parse_use_ssl(conf.get("Use SSL"))
         joe = JoeSandboxManager(api_root, api_key, use_ssl)
 
         download_resource = siemplify.parameters.get("Report Format", "html")
