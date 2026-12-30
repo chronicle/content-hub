@@ -24,7 +24,7 @@ def main():
 
     conf = siemplify.get_configuration("HaveIBeenPwned")
     api_key = conf.get("Api Key")
-    verify_ssl = str(conf.get("Verify SSL", "False")).lower() == "true"
+    verify_ssl = str(conf.get("Verify SSL", "True")).lower() == "true"
     hibp_manager = HaveIBeenPwnedManager(api_key, use_ssl=verify_ssl)
 
     hibp_manager.test_connectivity()
