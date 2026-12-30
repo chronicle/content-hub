@@ -100,6 +100,12 @@ class Git:
 
         self.modify_dulwich_client(logger, git_server_fingerprint)
 
+        parsed = urlparse(self.repo_url)
+        hostname = (parsed.hostname or "").lower()
+        is_bitbucket_host = hostname == "bitbucket.org" or hostname.endswith(
+            ".bitbucket.org"
+        )
+
         if self.repo_url.startswith("ssh://") or self.repo_url.startswith("git@"):
             # When using ssh - the username is ignored
             self.connection_args = {
@@ -107,9 +113,11 @@ class Git:
                 "git_server_fingerprint": git_server_fingerprint,
                 "siemplify_logger": self.logger,
             }
-        elif "bitbucket.org" in self.repo_url and "x-token-auth" not in self.repo_url:
-            parsed = urlparse(self.repo_url)
-            netloc = f"x-token-auth:{self.password}@{parsed.hostname}"
+        elif is_bitbucket_host and parsed.username != "x-token-auth":
+            host_port = (
+                f"{parsed.hostname}:{parsed.port}" if parsed.port else parsed.hostname
+            )
+            netloc = f"x-token-auth:{self.password}@{host_port}"
             self.repo_url = urlunparse(parsed._replace(netloc=netloc))
             self.connection_args = {
                 "siemplify_logger": self.logger,
