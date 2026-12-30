@@ -145,7 +145,6 @@ class SiemplifyApiClient:
         res = self.session.post(
             "settings/AddOrUpdateEnvironmentRecords",
             json=env_payload,
-            verify=False,
         )
         self.validate_response(res)
         return True
@@ -231,7 +230,7 @@ class SiemplifyApiClient:
         return True
 
     def get_ide_cards(self, include_staging=False):
-        res = self.session.get("ide/GetIdeItemCards", verify=False)
+        res = self.session.get("ide/GetIdeItemCards")
         self.validate_response(res)
         if include_staging:
             return res.json()
@@ -239,7 +238,7 @@ class SiemplifyApiClient:
 
     def get_ide_item(self, item_id, item_type):
         query = {"itemId": item_id, "ideItemType": item_type}
-        res = self.session.post("ide/GetIdeItem", json=query, verify=False)
+        res = self.session.post("ide/GetIdeItem", json=query)
         self.validate_response(res)
         return res.json()
 
