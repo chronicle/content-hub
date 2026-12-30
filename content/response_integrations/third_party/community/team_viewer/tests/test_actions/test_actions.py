@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import requests
 from integration_testing.platform.script_output import MockActionOutput
 from integration_testing.request import MockRequest
 from TIPCommon.base.action import ExecutionState
@@ -24,6 +25,7 @@ def test_search_event_log_retries_and_reads_all_pages(
     run: Callable[..., None], script_session: TeamViewerSession, action_output: MockActionOutput, product: TeamViewer
 ) -> None:
     product.add_answer({}, status=429)
+    product.add_answer(requests.ConnectionError("reset"))
     product.add_answer({
         "AuditEvents": [
             {
@@ -54,9 +56,10 @@ def test_search_event_log_retries_and_reads_all_pages(
     assert action_output.results.execution_state == ExecutionState.COMPLETED
     assert action_output.results.output_message.startswith("Found 2 events")
     assert len(action_output.results.json_output.json_result) == 2
-    requests = _requests(script_session)
-    assert len(requests) == 3
-    assert all(r.url.path == "/api/v1/EventLogging" for r in requests)
+    calls = _requests(script_session)
+    # The mock session does not record the lost connection.
+    assert len(calls) == 3
+    assert all(r.url.path == "/api/v1/EventLogging" for r in calls)
 
 
 def test_search_event_log_refuses_a_wrong_period(run: Callable[..., None], action_output: MockActionOutput) -> None:
