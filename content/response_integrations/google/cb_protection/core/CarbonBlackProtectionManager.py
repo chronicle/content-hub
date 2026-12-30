@@ -50,14 +50,26 @@ class CBProtectionManagerException(Exception):
     pass
 
 
+def parse_verify_ssl(value: object) -> bool:
+    """Parse a Verify SSL configuration value, defaulting to True if unset."""
+    if value is None:
+        return True
+    if isinstance(value, bool):
+        return value
+    normalized = str(value).strip().lower()
+    if not normalized:
+        return True
+    return normalized == "true"
+
+
 class CBProtectionManager:
 
-    def __init__(self, server_address, api_key):
+    def __init__(self, server_address, api_key, verify_ssl=True):
         self.server_address = server_address
 
         # For Rest Api Calls
         self.session = requests.Session()
-        self.session.verify = False
+        self.session.verify = verify_ssl
         self.session.headers = {
             "X-Auth-Token": api_key,
             "Content-Type": "application/json",
@@ -65,7 +77,7 @@ class CBProtectionManager:
 
         # For CbApi calls
         self.cb_protection = CbEnterpriseProtectionAPI(
-            url=server_address, token=api_key, ssl_verify=False
+            url=server_address, token=api_key, ssl_verify=verify_ssl
         )
 
     def get_computer_by_ip(self, ip_address):
