@@ -391,13 +391,19 @@ class MicrosoftIntuneManager:
             response.raise_for_status()
 
         except requests.HTTPError as error:
-            if (
-                response.status_code == API_BAD_REQUEST
-                or response.status_code == API_SERVER_ERROR
-            ):
+            if response.status_code == API_BAD_REQUEST:
                 raise MicrosoftIntuneBadRequestError(
                     self.get_api_error_message(error)
                 ) from error
+
+            if response.status_code == API_SERVER_ERROR:
+                api_error_msg = self.get_api_error_message(error)
+                if self.logger is not None:
+                    self.logger.error(
+                        f"Microsoft Intune server error (HTTP {API_SERVER_ERROR}): "
+                        f"{api_error_msg}"
+                    )
+                raise MicrosoftIntuneManagerError(api_error_msg) from error
 
             if response.status_code == API_UNAUTHORIZED_ERROR:
                 raise MicrosoftIntuneManagerError(error)

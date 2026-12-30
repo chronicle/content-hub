@@ -318,9 +318,10 @@ class TestPagination:
             ),
         ]
 
-        with pytest.raises(MicrosoftIntuneBadRequestError):
+        with pytest.raises(MicrosoftIntuneManagerError) as error:
             manager.get_managed_devices_by_name("HOST-1")
 
+        assert not isinstance(error.value, MicrosoftIntuneBadRequestError)
         assert manager.session.request.call_count == 2
 
     def test_duplicates_on_later_pages_are_returned(
@@ -395,6 +396,25 @@ class TestNotFoundHandling:
 
         with pytest.raises(MicrosoftIntuneBadRequestError):
             manager.get_managed_device("not-a-guid")
+
+    def test_get_managed_device_500_raises_manager_error_and_logs(
+        self, manager: MicrosoftIntuneManager
+    ) -> None:
+        # Server errors (500) must raise MicrosoftIntuneManagerError (not
+        # BadRequest/NotFound) so GetManagedDevice fails instead of skipping.
+        manager.logger = Mock()
+        manager.session.get.return_value = build_response(
+            500, {"message": "Internal server error"}
+        )
+
+        with pytest.raises(MicrosoftIntuneManagerError) as error:
+            manager.get_managed_device(HOST_ID)
+
+        assert not isinstance(error.value, MicrosoftIntuneBadRequestError)
+        assert not isinstance(error.value, MicrosoftIntuneNotFoundError)
+        assert "Internal server error" in str(error.value)
+        manager.logger.error.assert_called_once()
+        assert "HTTP 500" in manager.logger.error.call_args[0][0]
 
     def test_other_error_with_non_json_body_raises_manager_error(
         self, manager: MicrosoftIntuneManager
