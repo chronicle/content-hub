@@ -3,6 +3,11 @@ from __future__ import annotations
 import copy
 import json
 
+from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
+from soar_sdk.SiemplifyAction import SiemplifyAction
+from soar_sdk.SiemplifyUtils import output_handler
+from TIPCommon.transformation import construct_csv
+
 from ..core.constants import (
     COMMON_ACTION_ERROR_MESSAGE,
     ENTITY_ID,
@@ -10,10 +15,6 @@ from ..core.constants import (
     RESULT_VALUE_FALSE,
     RESULT_VALUE_TRUE,
 )
-from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
-from soar_sdk.SiemplifyAction import SiemplifyAction
-from soar_sdk.SiemplifyUtils import output_handler
-from TIPCommon.transformation import construct_csv
 from ..core.UtilsManager import get_integration_params, validate_integer
 from ..core.VectraRUXExceptions import (
     ItemNotFoundException,
@@ -113,11 +114,20 @@ def main() -> None:
         )
 
         if successfully_removed_tags and failed_remove_tags:
-            output_message = f'Successfully removed tag(s):"{", ".join(successfully_removed_tags)}".Unable to remove tag(s):"{", ".join(failed_remove_tags)}" from {entity_type}: "{entity_id}". Check logs for details.'
+            output_message = (
+                f'Successfully removed tag(s):"{", ".join(successfully_removed_tags)}".'
+                f'Unable to remove tag(s):"{", ".join(failed_remove_tags)}" '
+                f'from {entity_type}: "{entity_id}". Check logs for details.'
+            )
         elif not successfully_removed_tags and failed_remove_tags:
-            output_message = f'Failed to remove tag(s):"{", ".join(failed_remove_tags)}" from {entity_type}: "{entity_id}"'
+            output_message = (
+                f'Failed to remove tag(s):"{", ".join(failed_remove_tags)}" from {entity_type}: "{entity_id}"'
+            )
         else:
-            output_message = f'Successfully removed tag(s): "{", ".join(successfully_removed_tags)}" from {entity_type}: "{entity_id}"'
+            output_message = (
+                f'Successfully removed tag(s): "{", ".join(successfully_removed_tags)}" from {entity_type}: '
+                f'"{entity_id}"'
+            )
 
         # Logging
         siemplify.LOGGER.info(output_message)

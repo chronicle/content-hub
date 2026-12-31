@@ -1,5 +1,12 @@
 from __future__ import annotations
 
+from soar_sdk.SiemplifyJob import SiemplifyJob
+from soar_sdk.SiemplifyUtils import unix_now
+
+from ..core.case_utils import (
+    get_last_success_time_for_job,
+    save_timestamp_for_job,
+)
 from ..core.constants import (
     CLEAN_UP_PREVIOUS_ALERTS_JOB_SCRIPT_NAME,
     DEFAULT_HOURS_BACKWARDS,
@@ -8,11 +15,7 @@ from ..core.constants import (
     UNIX_FORMAT,
 )
 from ..core.job_utils import close_previous_alerts_for_expired_detections
-from soar_sdk.SiemplifyJob import SiemplifyJob
-from soar_sdk.SiemplifyUtils import unix_now
 from ..core.UtilsManager import (
-    get_last_success_time_for_job,
-    save_timestamp_for_job,
     validate_integer,
 )
 from ..core.VectraRUXExceptions import InvalidIntegerException, VectraRUXException

@@ -4,9 +4,9 @@ import json
 from typing import Any
 
 import pytest
+
 from vectra_rux.core.constants import PREVIOUS_ALERTS_TIMESTAMP_DB_KEY
 from vectra_rux.core.VectraRUXExceptions import InvalidIntegerException, VectraRUXException
-
 from vectra_rux.tests.common import load_job
 from vectra_rux.tests.core.case import cyber_alert, soar_case
 from vectra_rux.tests.test_jobs.conftest import run_job

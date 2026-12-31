@@ -2,6 +2,11 @@ from __future__ import annotations
 
 import json
 
+from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
+from soar_sdk.SiemplifyAction import SiemplifyAction
+from soar_sdk.SiemplifyUtils import output_handler
+from TIPCommon.transformation import construct_csv
+
 from ..core.constants import (
     ADD_TAGS_SCRIPT_NAME,
     COMMON_ACTION_ERROR_MESSAGE,
@@ -10,10 +15,6 @@ from ..core.constants import (
     RESULT_VALUE_FALSE,
     RESULT_VALUE_TRUE,
 )
-from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
-from soar_sdk.SiemplifyAction import SiemplifyAction
-from soar_sdk.SiemplifyUtils import output_handler
-from TIPCommon.transformation import construct_csv
 from ..core.UtilsManager import get_integration_params, validate_integer
 from ..core.VectraRUXExceptions import (
     InvalidIntegerException,
@@ -144,7 +145,10 @@ def main() -> None:
         if success_ids:
             output_message = f'Successfully added tag(s) to {entity_type}(s): "{", ".join(success_ids)}".'
             if failure_ids:
-                output_message += f' Failed to add tag(s) to {entity_type}(s): "{", ".join(failure_ids)}". Check logs for more details.'
+                output_message += (
+                    f' Failed to add tag(s) to {entity_type}(s): "{", ".join(failure_ids)}". '
+                    "Check logs for more details."
+                )
             siemplify.result.add_result_json(json.dumps(result_table))
             siemplify.result.add_data_table(
                 title="Tag Update Status",

@@ -2,16 +2,17 @@ from __future__ import annotations
 
 import json
 
+from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
+from soar_sdk.SiemplifyAction import SiemplifyAction
+from soar_sdk.SiemplifyUtils import output_handler
+from TIPCommon.transformation import flat_dict_to_csv
+
 from ..core.constants import (
     COMMON_ACTION_ERROR_MESSAGE,
     DESCRIBE_ASSIGNMENT_SCRIPT_NAME,
     RESULT_VALUE_FALSE,
     RESULT_VALUE_TRUE,
 )
-from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
-from soar_sdk.SiemplifyAction import SiemplifyAction
-from soar_sdk.SiemplifyUtils import output_handler
-from TIPCommon.transformation import flat_dict_to_csv
 from ..core.UtilsManager import get_integration_params, validate_integer
 from ..core.VectraRUXExceptions import InvalidIntegerException, ItemNotFoundException
 from ..core.VectraRUXManager import VectraRUXManager
@@ -68,7 +69,9 @@ def main() -> None:
         siemplify.LOGGER.exception(e)
     except ItemNotFoundException as e:
         status = EXECUTION_STATE_FAILED
-        output_message = f"Assignment not found for the given ID: '{assignment_id}'. Please verify the ID and try again."
+        output_message = (
+            f"Assignment not found for the given ID: '{assignment_id}'. Please verify the ID and try again."
+        )
         result_value = RESULT_VALUE_FALSE
         siemplify.LOGGER.error(output_message)
         siemplify.LOGGER.exception(e)

@@ -8,7 +8,6 @@ from __future__ import annotations
 import urllib.parse
 
 import requests
-from .constants import DEFAULT_REQUEST_TIMEOUT, ENDPOINTS, PING
 from TIPCommon.oauth import (
     DB_TOKEN_KEY,
     AuthorizedOauthClient,
@@ -20,6 +19,8 @@ from TIPCommon.oauth import (
 )
 from TIPCommon.smp_time import unix_now
 from TIPCommon.types import SingleJson
+
+from .constants import DEFAULT_REQUEST_TIMEOUT, ENDPOINTS, PING
 from .UtilsManager import compute_expiry
 from .VectraRUXExceptions import RefreshTokenException, UnauthorizeException
 

@@ -4,8 +4,9 @@ import types
 from typing import Any
 
 import pytest
-from vectra_rux.tests._logger import StubLogger
 from SiemplifyJob import SiemplifyJob
+
+from vectra_rux.tests._logger import StubLogger
 
 
 @pytest.fixture
@@ -19,7 +20,7 @@ def job() -> SiemplifyJob:
     in-memory double.
 
     - `get/set_scoped_job_context_property` back both the checkpoint
-      timestamp (UtilsManager.save_timestamp_for_job/get_last_success_time_for_job)
+      timestamp (case_utils.save_timestamp_for_job/get_last_success_time_for_job)
       and the OAuth token cache (TIPCommon.oauth.JobCredStorage, selected by
       VectraRUXManager because this attribute is present).
     - `get_cases_ids_by_filter`/`_get_case_by_id` back the open-case lookup;

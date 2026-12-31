@@ -4,6 +4,10 @@ import re
 import uuid
 from typing import Any
 
+from soar_sdk.SiemplifyUtils import convert_string_to_unix_time
+from TIPCommon.transformation import add_prefix_to_dict, dict_to_flat, flat_dict_to_csv
+from TIPCommon.types import SingleJson
+
 from .constants import (
     DEFAULT_DEVICE_PRODUCT,
     DEFAULT_DEVICE_VENDOR,
@@ -12,9 +16,6 @@ from .constants import (
     URL_API_VERSION,
     VECTRA_RUX,
 )
-from soar_sdk.SiemplifyUtils import convert_string_to_unix_time
-from TIPCommon.transformation import add_prefix_to_dict, dict_to_flat, flat_dict_to_csv
-from TIPCommon.types import SingleJson
 from .UtilsManager import get_alert_id, get_detection_alert_id
 
 

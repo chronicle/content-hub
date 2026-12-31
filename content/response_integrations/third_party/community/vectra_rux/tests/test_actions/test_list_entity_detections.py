@@ -32,7 +32,6 @@ class TestListEntityDetections:
         mock_session: MockVectraSession,
         product: VectraProduct,
     ) -> None:
-        entity = product.describe_entity_response
         no_detections_entity = {
             "id": 68599,
             "name": "csoarqa-12",

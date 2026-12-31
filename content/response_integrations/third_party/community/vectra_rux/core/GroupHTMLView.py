@@ -2,10 +2,12 @@ from __future__ import annotations
 
 from typing import Any
 
+from TIPCommon.types import SingleJson
+
 from .constants import GROUP_TYPE_FIELD_MAPPING
 
 
-def render_group_object_as_html(group_obj: dict[str, Any], group_type: str) -> str:
+def render_group_object_as_html(group_obj: SingleJson, group_type: str) -> str:
     """Renders a given group object as an HTML string.
 
     Args:

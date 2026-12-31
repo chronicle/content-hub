@@ -2,16 +2,17 @@ from __future__ import annotations
 
 import json
 
+from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
+from soar_sdk.SiemplifyAction import SiemplifyAction
+from soar_sdk.SiemplifyUtils import output_handler
+from TIPCommon.transformation import construct_csv
+
 from ..core.constants import (
     COMMON_ACTION_ERROR_MESSAGE,
     LIST_ASSIGNMENTS_SCRIPT_NAME,
     RESULT_VALUE_FALSE,
     RESULT_VALUE_TRUE,
 )
-from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
-from soar_sdk.SiemplifyAction import SiemplifyAction
-from soar_sdk.SiemplifyUtils import output_handler
-from TIPCommon.transformation import construct_csv
 from ..core.UtilsManager import (
     get_integration_params,
     process_action_parameter_integer,

@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from .datamodels import Assignment, Detection, DetectionEvent, Entity, Group, InvestigationResult, Note, User
 from TIPCommon.types import SingleJson
+
+from .datamodels import Assignment, Detection, DetectionEvent, Entity, Group, InvestigationResult, Note, User
 
 
 class VectraRUXParser:

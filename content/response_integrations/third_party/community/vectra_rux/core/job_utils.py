@@ -8,6 +8,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from soar_sdk.SiemplifyUtils import convert_unixtime_to_datetime
+from TIPCommon.types import SingleJson
+
+from .case_utils import (
+    get_all_open_cases,
+    get_case_entities,
+)
 from .constants import (
     CASE_ALERT_REASON,
     CASE_DEFAULT_ENVIRONMENT,
@@ -19,8 +26,6 @@ from .constants import (
     MAX_RELATED_CASES_TO_INSPECT,
     OUTDATED_ALERT_ROOT_CAUSE,
 )
-from soar_sdk.SiemplifyUtils import convert_unixtime_to_datetime
-from .UtilsManager import get_all_open_cases, get_case_entities
 
 
 def expire_inactive_detections(
@@ -120,11 +125,11 @@ def expire_inactive_detections(
 
 def get_case_alerts_by_detection_id(
     siemplify: Any,
-    entities: dict[str, Any],
+    entities: SingleJson,
     o_case: str | int,
     environments: list[str],
     product_names: list[str],
-) -> dict[str, list[dict[str, Any]]]:
+) -> dict[str, list[SingleJson]]:
     """Maps each Vectra detection ID referenced by a case to the alert(s) the Detection
     Events Connector created for it.
 
@@ -180,11 +185,11 @@ def get_case_alerts_by_detection_id(
 
 def get_case_detection_alerts(
     siemplify: Any,
-    entities: dict[str, Any],
+    entities: SingleJson,
     o_case: str | int,
     environments: list[str],
     product_names: list[str],
-) -> dict[str, list[dict[str, Any]]]:
+) -> dict[str, list[SingleJson]]:
     """Maps each Vectra detection_id referenced by a case to the alert(s) tied
     to it, carrying enough info to compare alerts for the same detection_id
     across different cases.
@@ -278,7 +283,7 @@ def get_open_cases_by_case_name(
     case_name: str,
     environments: list[str],
     exclude_case_ids: set[str],
-) -> list[dict[str, Any]]:
+) -> list[SingleJson]:
     """Fetch every OPEN case sharing `case_name` - regardless of when it was
     created - so a detection_id's alert history sitting outside this job's
     configured time window is not missed when deciding whether its previous
@@ -398,13 +403,13 @@ class CaseCleanupContext:
     siemplify: Any
     environments: list[str]
     product_names: list[str]
-    detection_alerts_map: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    detection_alerts_map: dict[str, list[SingleJson]] = field(default_factory=dict)
     processed_case_ids: set[str] = field(default_factory=set)
-    historical_cases_cache: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    historical_cases_cache: dict[str, list[SingleJson]] = field(default_factory=dict)
     related_cases_inspected: int = 0
     budget_exhausted_logged: bool = False
 
-    def add_alerts(self, case_alerts: dict[str, list[dict[str, Any]]]) -> None:
+    def add_alerts(self, case_alerts: dict[str, list[SingleJson]]) -> None:
         """Fold one case's detection_id -> alerts into `detection_alerts_map`."""
         for detection_id, alerts in case_alerts.items():
             self.detection_alerts_map.setdefault(detection_id, []).extend(alerts)

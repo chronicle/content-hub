@@ -2,6 +2,10 @@ from __future__ import annotations
 
 import json
 
+from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
+from soar_sdk.SiemplifyAction import SiemplifyAction
+from soar_sdk.SiemplifyUtils import output_handler
+
 from ..core.constants import (
     ASSIGN_GROUP_SCRIPT_NAME,
     COMMON_ACTION_ERROR_MESSAGE,
@@ -10,9 +14,6 @@ from ..core.constants import (
     RESULT_VALUE_TRUE,
 )
 from ..core.GroupHTMLView import render_group_object_as_html
-from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
-from soar_sdk.SiemplifyAction import SiemplifyAction
-from soar_sdk.SiemplifyUtils import output_handler
 from ..core.UtilsManager import get_integration_params, process_action_parameter, validate_integer
 from ..core.VectraRUXExceptions import (
     BadRequestException,
@@ -82,14 +83,23 @@ def main() -> None:
                 members_assigned.append(member)
 
         if members == members_not_assigned:
-            output_message = f"No members were assigned to the {group_assigned.get('name')} group. Please provide valid members of type {group_type} that exists."
+            output_message = (
+                f"No members were assigned to the {group_assigned.get('name')} group. Please provide valid members "
+                f"of type {group_type} that exists."
+            )
             result_value = RESULT_VALUE_FALSE
             status = EXECUTION_STATE_FAILED
         else:
             if members_not_assigned:
-                output_message = f"Successfully assigned '{len(members_assigned)}' members to the {group_assigned.get('name')} group. However, the following members were not assigned: {', '.join(members_not_assigned)}. Please provide valid members of type {group_type} that exists."
+                output_message = (
+                    f"Successfully assigned '{len(members_assigned)}' members to the {group_assigned.get('name')} "
+                    f"group. However, the following members were not assigned: {', '.join(members_not_assigned)}. "
+                    f"Please provide valid members of type {group_type} that exists."
+                )
             else:
-                output_message = f"Successfully assigned {len(members)} members to the {group_assigned.get('name')} group."
+                output_message = (
+                    f"Successfully assigned {len(members)} members to the {group_assigned.get('name')} group."
+                )
 
             group_html_view = render_group_object_as_html(group_assigned, group_type)
             siemplify.result.add_html(

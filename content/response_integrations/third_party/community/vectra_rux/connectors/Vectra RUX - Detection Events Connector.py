@@ -2,13 +2,6 @@ from __future__ import annotations
 
 import sys
 
-from ..core.constants import (
-    DEFAULT_DETECTION_EVENTS_ENTITY_TYPES,
-    DEFAULT_TIME_FRAME,
-    DETECTIONS_CONNECTOR_NAME,
-    MAX_DETECTION_EVENTS_HOURS_BACKWARDS,
-    MAX_IDS,
-)
 from EnvironmentCommon import GetEnvironmentCommonFactory
 from soar_sdk.SiemplifyConnectors import SiemplifyConnectorExecution
 from soar_sdk.SiemplifyConnectorsDataModel import AlertInfo
@@ -22,6 +15,14 @@ from TIPCommon.smp_time import (
     save_timestamp,
 )
 from TIPCommon.utils import is_overflowed
+
+from ..core.constants import (
+    DEFAULT_DETECTION_EVENTS_ENTITY_TYPES,
+    DEFAULT_TIME_FRAME,
+    DETECTIONS_CONNECTOR_NAME,
+    MAX_DETECTION_EVENTS_HOURS_BACKWARDS,
+    MAX_IDS,
+)
 from ..core.UtilsManager import validate_integer, validate_limit_param
 from ..core.VectraRUXExceptions import VectraRUXException
 from ..core.VectraRUXManager import VectraRUXManager

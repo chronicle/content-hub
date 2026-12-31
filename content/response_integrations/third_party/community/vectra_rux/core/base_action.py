@@ -14,9 +14,10 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from .constants import COMMON_ACTION_ERROR_MESSAGE
 from TIPCommon.base.action import Action, ExecutionState
 from TIPCommon.exceptions import ActionSetupError
+
+from .constants import COMMON_ACTION_ERROR_MESSAGE
 from .UtilsManager import get_integration_params
 from .VectraRUXExceptions import ItemNotFoundException, VectraRUXException
 from .VectraRUXManager import VectraRUXManager

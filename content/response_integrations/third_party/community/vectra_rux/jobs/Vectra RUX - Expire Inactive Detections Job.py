@@ -1,5 +1,12 @@
 from __future__ import annotations
 
+from soar_sdk.SiemplifyJob import SiemplifyJob
+from soar_sdk.SiemplifyUtils import unix_now
+
+from ..core.case_utils import (
+    get_last_success_time_for_job,
+    save_timestamp_for_job,
+)
 from ..core.constants import (
     CASES_TIMESTAMP_DB_KEY,
     DEFAULT_HOURS_BACKWARDS,
@@ -9,11 +16,7 @@ from ..core.constants import (
     UNIX_FORMAT,
 )
 from ..core.job_utils import expire_inactive_detections
-from soar_sdk.SiemplifyJob import SiemplifyJob
-from soar_sdk.SiemplifyUtils import unix_now
 from ..core.UtilsManager import (
-    get_last_success_time_for_job,
-    save_timestamp_for_job,
     validate_integer,
     validate_limit_param,
 )

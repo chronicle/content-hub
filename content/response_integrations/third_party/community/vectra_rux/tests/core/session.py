@@ -172,7 +172,9 @@ class MockVectraSession(requests.Session):
         status = p.status_for("DESCRIBE_DETECTION")
         if status != 200:
             return MockResponse(json_data=p.body_for("DESCRIBE_DETECTION", mock("error_not_found")), status_code=status)
-        results = p.describe_detection_response if p.describe_detection_response is not None else [mock("describe_detection")]
+        results = (
+            p.describe_detection_response if p.describe_detection_response is not None else [mock("describe_detection")]
+        )
         return MockResponse(json_data={"results": results, "next": None, "count": len(results)}, status_code=200)
 
     def _handle_list_detections(
@@ -215,7 +217,9 @@ class MockVectraSession(requests.Session):
         p = self._product
         status = p.status_for("LIST_ENTITY_DETECTIONS")
         if status != 200:
-            return MockResponse(json_data=p.body_for("LIST_ENTITY_DETECTIONS", mock("error_bad_request")), status_code=status)
+            return MockResponse(
+                json_data=p.body_for("LIST_ENTITY_DETECTIONS", mock("error_bad_request")), status_code=status
+            )
         results = p.list_detections_response if p.list_detections_response is not None else mock("list_detections")
         return MockResponse(json_data={"results": results, "next": None, "count": len(results)}, status_code=200)
 
@@ -231,7 +235,9 @@ class MockVectraSession(requests.Session):
         p = self._product
         status = p.status_for("SET_DETECTION_STATUS")
         if status != 200:
-            return MockResponse(json_data=p.body_for("SET_DETECTION_STATUS", mock("error_bad_request")), status_code=status)
+            return MockResponse(
+                json_data=p.body_for("SET_DETECTION_STATUS", mock("error_bad_request")), status_code=status
+            )
         return MockResponse(json_data=p.set_detection_status_response or mock("set_detection_status"), status_code=200)
 
     def _handle_set_detection_ticket(
@@ -246,7 +252,9 @@ class MockVectraSession(requests.Session):
         p = self._product
         status = p.status_for("SET_DETECTION_TICKET")
         if status != 200:
-            return MockResponse(json_data=p.body_for("SET_DETECTION_TICKET", mock("error_bad_request")), status_code=status)
+            return MockResponse(
+                json_data=p.body_for("SET_DETECTION_TICKET", mock("error_bad_request")), status_code=status
+            )
         return MockResponse(json_data=p.set_detection_ticket_response or mock("set_detection_ticket"), status_code=200)
 
     def _handle_close_detections(
@@ -296,8 +304,13 @@ class MockVectraSession(requests.Session):
         p = self._product
         status = p.status_for("SET_ENTITY_UNRESOLVED_PRIORITY")
         if status != 200:
-            return MockResponse(json_data=p.body_for("SET_ENTITY_UNRESOLVED_PRIORITY", mock("error_not_found")), status_code=status)
-        return MockResponse(json_data=p.set_entity_unresolved_priority_response or mock("set_entity_unresolved_priority"), status_code=200)
+            return MockResponse(
+                json_data=p.body_for("SET_ENTITY_UNRESOLVED_PRIORITY", mock("error_not_found")), status_code=status
+            )
+        return MockResponse(
+            json_data=p.set_entity_unresolved_priority_response or mock("set_entity_unresolved_priority"),
+            status_code=200,
+        )
 
     def _handle_set_entity_ticket(
         self,
@@ -403,12 +416,16 @@ class MockVectraSession(requests.Session):
         if method == "GET":
             status = p.status_for("UPDATE_GROUP_MEMBERS_GET")
             if status != 200:
-                return MockResponse(json_data=p.body_for("UPDATE_GROUP_MEMBERS_GET", mock("error_not_found")), status_code=status)
+                return MockResponse(
+                    json_data=p.body_for("UPDATE_GROUP_MEMBERS_GET", mock("error_not_found")), status_code=status
+                )
             return MockResponse(json_data=p.group_members_response or mock("group_members"), status_code=200)
 
         status = p.status_for("UPDATE_GROUP_MEMBERS")
         if status != 200:
-            return MockResponse(json_data=p.body_for("UPDATE_GROUP_MEMBERS", mock("error_not_found")), status_code=status)
+            return MockResponse(
+                json_data=p.body_for("UPDATE_GROUP_MEMBERS", mock("error_not_found")), status_code=status
+            )
         membership_action = (params or {}).get("membership_action")
         default = mock("group_assign_result") if membership_action == "append" else mock("group_remove_result")
         return MockResponse(json_data=p.group_update_response or default, status_code=200)
@@ -443,7 +460,9 @@ class MockVectraSession(requests.Session):
         status = p.status_for("LIST_ENTITY_NOTES")
         if status != 200:
             return MockResponse(json_data=p.body_for("LIST_ENTITY_NOTES", mock("error_not_found")), status_code=status)
-        results = p.list_entity_notes_response if p.list_entity_notes_response is not None else mock("list_entity_notes")
+        results = (
+            p.list_entity_notes_response if p.list_entity_notes_response is not None else mock("list_entity_notes")
+        )
         return MockResponse(json_data=results, status_code=200)
 
     def _handle_remove_note(
@@ -585,7 +604,9 @@ class MockVectraSession(requests.Session):
         p = self._product
         status = p.status_for("QUERY_INVESTIGATION")
         if status != 200:
-            return MockResponse(json_data=p.body_for("QUERY_INVESTIGATION", mock("error_bad_request")), status_code=status)
+            return MockResponse(
+                json_data=p.body_for("QUERY_INVESTIGATION", mock("error_bad_request")), status_code=status
+            )
         return MockResponse(json_data=p.query_investigation_response or mock("query_investigation"), status_code=200)
 
     def _handle_get_investigation_results(
@@ -600,8 +621,14 @@ class MockVectraSession(requests.Session):
         p = self._product
         status = p.status_for("GET_INVESTIGATION_RESULTS")
         if status != 200:
-            return MockResponse(json_data=p.body_for("GET_INVESTIGATION_RESULTS", mock("error_not_found")), status_code=status)
-        results = p.investigation_results_response if p.investigation_results_response is not None else mock("investigation_results")
+            return MockResponse(
+                json_data=p.body_for("GET_INVESTIGATION_RESULTS", mock("error_not_found")), status_code=status
+            )
+        results = (
+            p.investigation_results_response
+            if p.investigation_results_response is not None
+            else mock("investigation_results")
+        )
         body = {"data": results, "next": None, "count": len(results)}
         if p.investigation_results_meta is not None:
             body["meta"] = p.investigation_results_meta
@@ -630,5 +657,9 @@ class MockVectraSession(requests.Session):
         p = self._product
         status = p.status_for("LIST_DETECTION_EVENTS")
         if status != 200:
-            return MockResponse(json_data=p.body_for("LIST_DETECTION_EVENTS", mock("error_bad_request")), status_code=status)
-        return MockResponse(json_data=p.list_detection_events_response or mock("list_detection_events"), status_code=200)
+            return MockResponse(
+                json_data=p.body_for("LIST_DETECTION_EVENTS", mock("error_bad_request")), status_code=status
+            )
+        return MockResponse(
+            json_data=p.list_detection_events_response or mock("list_detection_events"), status_code=200
+        )

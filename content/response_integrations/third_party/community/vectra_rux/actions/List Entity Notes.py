@@ -2,9 +2,10 @@ from __future__ import annotations
 
 from typing import NoReturn
 
+from TIPCommon.transformation import construct_csv
+
 from ..core.base_action import VectraRUXBaseAction
 from ..core.constants import LIST_ENTITY_NOTES_SCRIPT_NAME
-from TIPCommon.transformation import construct_csv
 from ..core.UtilsManager import validate_integer
 
 

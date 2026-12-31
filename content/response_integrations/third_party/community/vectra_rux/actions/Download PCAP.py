@@ -2,15 +2,16 @@ from __future__ import annotations
 
 import base64
 
+from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
+from soar_sdk.SiemplifyAction import SiemplifyAction
+from soar_sdk.SiemplifyUtils import output_handler
+
 from ..core.constants import (
     COMMON_ACTION_ERROR_MESSAGE,
     DOWNLOAD_PCAP_SCRIPT_NAME,
     RESULT_VALUE_FALSE,
     RESULT_VALUE_TRUE,
 )
-from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
-from soar_sdk.SiemplifyAction import SiemplifyAction
-from soar_sdk.SiemplifyUtils import output_handler
 from ..core.UtilsManager import get_integration_params, validate_integer
 from ..core.VectraRUXExceptions import (
     FileNotFoundException,
@@ -81,7 +82,9 @@ def main() -> None:
         siemplify.LOGGER.exception(e)
     except ItemNotFoundException as e:
         status = EXECUTION_STATE_FAILED
-        output_message = f"File not found for detection ID - {detection_id}. Please provide valid detection ID. Error - {e}"
+        output_message = (
+            f"File not found for detection ID - {detection_id}. Please provide valid detection ID. Error - {e}"
+        )
         result_value = RESULT_VALUE_FALSE
         siemplify.LOGGER.error(output_message)
         siemplify.LOGGER.exception(e)

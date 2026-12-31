@@ -1,16 +1,19 @@
 from __future__ import annotations
 
+from soar_sdk.SiemplifyJob import SiemplifyJob
+
+from ..core.case_utils import (
+    clear_empty_cases,
+    get_last_success_time_for_job,
+    save_timestamp_for_job,
+)
 from ..core.constants import (
     CASES_TIMESTAMP_DB_KEY,
     DEFAULT_HOURS_BACKWARDS,
     JOB_SCRIPT_NAME,
     UNIX_FORMAT,
 )
-from soar_sdk.SiemplifyJob import SiemplifyJob
 from ..core.UtilsManager import (
-    clear_empty_cases,
-    get_last_success_time_for_job,
-    save_timestamp_for_job,
     validate_integer,
 )
 from ..core.VectraRUXExceptions import InvalidIntegerException, VectraRUXException

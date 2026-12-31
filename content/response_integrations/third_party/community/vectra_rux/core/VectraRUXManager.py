@@ -7,6 +7,9 @@ from datetime import datetime
 from typing import Any
 
 import requests
+from TIPCommon.oauth import CredStorage
+from TIPCommon.types import SingleJson
+
 from .constants import (
     ADD_NOTE_API_NAME,
     ASSIGN_ENTITY_API_NAME,
@@ -62,8 +65,6 @@ from .datamodels import (
     Note,
     User,
 )
-from TIPCommon.oauth import CredStorage
-from TIPCommon.types import SingleJson
 from .UtilsManager import (
     HandleExceptions,
     generate_encryption_key,

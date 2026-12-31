@@ -4,13 +4,13 @@ import types
 from typing import Any
 
 import pytest
+from TIPCommon.smp_io import write_ids
+
 from vectra_rux.core.constants import DEFAULT_DEVICE_PRODUCT, RULE_GENERATOR, SEVERITY_MAP
 from vectra_rux.core.datamodels import DetectionEvent
-from TIPCommon.smp_io import write_ids
 from vectra_rux.core.UtilsManager import get_detection_alert_id
 from vectra_rux.core.VectraRUXExceptions import InvalidIntegerException, VectraRUXException
 from vectra_rux.core.VectraRUXParser import VectraRUXParser
-
 from vectra_rux.tests.common import load_connector
 from vectra_rux.tests.core.product import VectraProduct, detection_event
 from vectra_rux.tests.core.session import MockVectraSession
