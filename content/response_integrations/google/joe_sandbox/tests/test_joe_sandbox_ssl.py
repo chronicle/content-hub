@@ -51,9 +51,5 @@ def test_manager_defaults_ssl_verification_enabled() -> None:
 def test_manager_honors_explicit_use_ssl(*, use_ssl: bool) -> None:
     """Verify JoeSandboxManager honors explicit use_ssl values."""
     dummy_key = "placeholder"
-    manager = JoeSandboxManager(
-        "https://jbxcloud.joesecurity.org",
-        dummy_key,
-        use_ssl=use_ssl,
-    )
+    manager = JoeSandboxManager("https://jbxcloud.joesecurity.org", dummy_key, use_ssl=use_ssl)
     assert manager.session.verify is use_ssl
