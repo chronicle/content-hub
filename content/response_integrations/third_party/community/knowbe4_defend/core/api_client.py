@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 @dataclasses.dataclass(slots=True)
 class IntegrationParameters:
     api_root: str
-    domain: str
+    domain_name: str
     api_key: str
     verify_ssl: bool
 
@@ -84,30 +84,34 @@ class KnowBe4DefendApiClient:
         self.headers: dict[str, str] = get_headers(params)
 
     def _get(self, path: str, params: SingleJson | None = None) -> SingleJson:
-        """GET with retries on rate limits and server errors."""
-        try:
-            for attempt in range(1, MAX_ATTEMPTS + 1):
+        """GET with retries on rate limits, server errors and lost connections."""
+        for attempt in range(1, MAX_ATTEMPTS + 1):
+            delay = ""
+            try:
                 response = self.session.get(
                     f"{self.api_root}{path}",
                     params=params,
                     headers=self.headers,
                     timeout=REQUEST_TIMEOUT,
                 )
+            except requests.RequestException as error:
+                if attempt == MAX_ATTEMPTS:
+                    raise KnowBe4DefendError(f"HTTP request failed: {error}") from error
+            else:
                 if response.status_code not in RETRY_STATUS_CODES or attempt == MAX_ATTEMPTS:
                     break
                 delay = str(response.headers.get("Retry-After", ""))
-                time.sleep(min(int(delay) if delay.isdigit() else 2**attempt, MAX_RETRY_DELAY))
-            validate_response(response, self.params)
-            return response.json()
-        except requests.RequestException as error:
-            raise KnowBe4DefendError(f"HTTP request failed: {error}") from error
+            time.sleep(min(int(delay) if delay.isdigit() else 2**attempt, MAX_RETRY_DELAY))
+        validate_response(response, self.params)
+        try:
+            return response.json() or {}
         except ValueError as error:
             raise KnowBe4DefendError(f"The server did not return valid JSON: {error}") from error
 
     def _search_rows(self, path: str, start: dt.datetime, end: dt.datetime, limit: int) -> list[SingleJson]:
         # The Defend API expects UTC times without a zone.
         params = {
-            "domain": self.params.domain,
+            "domain": self.params.domain_name,
             "startTime": start.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S"),
             "endTime": end.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S"),
             "pagingMode": "Offset",
