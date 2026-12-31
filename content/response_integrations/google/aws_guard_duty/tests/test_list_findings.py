@@ -47,9 +47,7 @@ def _make_ops(finding_ids: list[str] | None = None) -> tuple[_DummyFindingOps, M
 
 
 @pytest.mark.parametrize("sort_by", [None, "", "   "])
-def test_get_findings_ids_for_detector_omits_sort_criteria_when_empty(
-    sort_by: str | None,
-) -> None:
+def test_get_findings_ids_for_detector_omits_sort_criteria_when_empty(sort_by: str | None) -> None:
     """Omits SortCriteria from ListFindings paginate call when Sort By is empty."""
     ops, paginator = _make_ops()
 
@@ -75,10 +73,7 @@ def test_get_findings_ids_for_detector_omits_sort_criteria_when_empty(
         ("", consts.ASC),
     ],
 )
-def test_get_findings_ids_for_detector_passes_sort_criteria_when_provided(
-    order_by: str,
-    expected_order: str,
-) -> None:
+def test_get_findings_ids_for_detector_passes_sort_criteria_when_provided(order_by: str, expected_order: str) -> None:
     """Passes SortCriteria when Sort By is provided and defaults OrderBy to ASC."""
     ops, paginator = _make_ops()
 
@@ -97,14 +92,30 @@ def test_get_findings_ids_for_detector_passes_sort_criteria_when_provided(
     }
 
 
-def test_get_findings_page_defaults_empty_sort_by_to_updated_at() -> None:
-    """Falls back to updatedAt in get_findings_page if query.sort_by is empty."""
+@pytest.mark.parametrize("sort_by", [None, "", "   "])
+def test_get_findings_page_defaults_empty_sort_by_to_updated_at(sort_by: str | None) -> None:
+    """Falls back to updatedAt in get_findings_page if query.sort_by is empty or whitespace."""
     ops, paginator = _make_ops(finding_ids=[])
-    query = FindingsQuery(detector_id="det-123", sort_by="")
+    query = FindingsQuery(detector_id="det-123", sort_by=sort_by)
 
     ops.get_findings_page(query)
 
     call_kwargs = paginator.paginate.call_args.kwargs
+    assert call_kwargs["SortCriteria"] == {
+        "AttributeName": "updatedAt",
+        "OrderBy": consts.ASC,
+    }
+
+
+@pytest.mark.parametrize("sort_by", [None, "", "   "])
+def test_get_findings_by_ids_defaults_empty_sort_by_to_updated_at(sort_by: str | None) -> None:
+    """Falls back to updatedAt in get_findings_by_ids if sort_by is empty or whitespace."""
+    ops, _ = _make_ops()
+
+    ops.get_findings_by_ids(detector_id="det-123", findings_ids=["finding-1"], sort_by=sort_by)
+
+    ops.client.get_findings.assert_called_once()
+    call_kwargs = ops.client.get_findings.call_args.kwargs
     assert call_kwargs["SortCriteria"] == {
         "AttributeName": "updatedAt",
         "OrderBy": consts.ASC,

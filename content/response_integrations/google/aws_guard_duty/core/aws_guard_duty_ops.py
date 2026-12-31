@@ -28,6 +28,7 @@ from .exceptions import (
 
 if TYPE_CHECKING:
     import boto3
+    from TIPCommon.types import SingleJson
 
     from .datamodels import Detector, Finding, FindingsQuery, IpSet, TISet
 
@@ -532,7 +533,7 @@ class FindingsOperationsMixin(AWSGuardDutyBaseOperations):
 
         findings_ids = []
 
-        paginate_kwargs: dict[str, Any] = {
+        paginate_kwargs: SingleJson = {
             "DetectorId": detector_id,
             "PaginationConfig": pagination_config,
         }
