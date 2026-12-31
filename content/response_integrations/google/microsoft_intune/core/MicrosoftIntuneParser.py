@@ -113,19 +113,13 @@ def extract_error_message(error_json: dict) -> str:
 
     error_obj = error_json.get("error")
     if isinstance(error_obj, dict):
-        code = error_obj.get("code")
-        nested_msg = error_obj.get("message")
-        if (
-            isinstance(code, str)
-            and code
-            and isinstance(nested_msg, str)
-            and nested_msg
-        ):
-            return f"{code}: {nested_msg}"
-        if isinstance(nested_msg, str) and nested_msg:
-            return nested_msg
-        if isinstance(code, str) and code:
-            return code
+        parts = [
+            value
+            for value in (error_obj.get("code"), error_obj.get("message"))
+            if isinstance(value, str) and value
+        ]
+        if parts:
+            return ": ".join(parts)
 
     error_desc = error_json.get("error_description")
     if isinstance(error_desc, str) and error_desc:

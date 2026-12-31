@@ -34,7 +34,7 @@ HOST_ID_2 = "f83f9138-0000-0000-0000-000000000002"
 def _make_siemplify(
     host_name: str = "",
     host_id: str = "",
-    target_entities: list | None = None,
+    target_entities: list[MagicMock] | None = None,
 ) -> MagicMock:
     """Create a mocked SiemplifyAction instance for GetManagedDevice."""
     siemplify = MagicMock()

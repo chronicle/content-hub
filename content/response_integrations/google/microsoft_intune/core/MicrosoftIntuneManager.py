@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import re
+from typing import TYPE_CHECKING
 from urllib.parse import quote, urljoin
 
 import requests
@@ -43,7 +44,35 @@ from .exceptions import (
 )
 from .UtilsManager import filter_list_data
 
-_VALID_HOST_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
+if TYPE_CHECKING:
+    from TIPCommon.types import SingleJson
+
+DEFAULT_REQUEST_TIMEOUT: int = 60
+_VALID_HOST_ID_PATTERN: re.Pattern[str] = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def _validate_host_id(host_id: str) -> str:
+    """Validate and URL-encode a host ID before embedding it in a URL path.
+
+    Args:
+        host_id: Raw host ID provided by the caller.
+
+    Returns:
+        The stripped, URL-safe host ID.
+
+    Raises:
+        MicrosoftIntuneBadRequestError: If the host ID is empty or contains
+            characters that could cause URL path traversal or injection.
+    """
+    cleaned_host_id = host_id.strip()
+    if not cleaned_host_id or not _VALID_HOST_ID_PATTERN.fullmatch(
+        cleaned_host_id
+    ):
+        raise MicrosoftIntuneBadRequestError(
+            f"Invalid host ID '{host_id}'. Host ID must be a non-empty "
+            "alphanumeric identifier."
+        )
+    return quote(cleaned_host_id, safe="")
 
 
 class MicrosoftIntuneManager:
@@ -119,29 +148,6 @@ class MicrosoftIntuneManager:
         self.validate_response(response)
         return response.json().get("access_token")
 
-    def _validate_host_id(self, host_id: str) -> str:
-        """Validate and URL-encode a host ID before embedding it in a URL path.
-
-        Args:
-            host_id: Raw host ID provided by the caller.
-
-        Returns:
-            The stripped, URL-safe host ID.
-
-        Raises:
-            MicrosoftIntuneBadRequestError: If the host ID is empty or contains
-                characters that could cause URL path traversal or injection.
-        """
-        cleaned_host_id = host_id.strip()
-        if not cleaned_host_id or not _VALID_HOST_ID_PATTERN.fullmatch(
-            cleaned_host_id
-        ):
-            raise MicrosoftIntuneBadRequestError(
-                f"Invalid host ID '{host_id}'. Host ID must be a non-empty "
-                "alphanumeric identifier."
-            )
-        return quote(cleaned_host_id, safe="")
-
     def get_managed_device(self, host_id: str) -> GetManageDeviceData:
         """Get managed device in MS Intune.
 
@@ -151,7 +157,7 @@ class MicrosoftIntuneManager:
         Returns:
             GetManageDeviceData object for the requested device.
         """
-        safe_host_id = self._validate_host_id(host_id)
+        safe_host_id = _validate_host_id(host_id)
         url = self._get_full_url(
             "get_managed_device",
             base_url=self.microsoft_graph_endpoint,
@@ -178,13 +184,15 @@ class MicrosoftIntuneManager:
         params: dict[str, str] | None = {
             "$filter": f"deviceName eq '{escaped_name}'"
         }
-        results = []
+        results: list[SingleJson] = []
         seen_urls: set[str] = set()
         while url and url not in seen_urls:
             seen_urls.add(url)
-            response = self.session.request("GET", url, params=params)
+            response = self.session.request(
+                "GET", url, params=params, timeout=DEFAULT_REQUEST_TIMEOUT
+            )
             self.validate_response(response)
-            json_result = response.json()
+            json_result: object = response.json()
             if not isinstance(json_result, dict):
                 break
             results.extend(json_result.get("value") or [])

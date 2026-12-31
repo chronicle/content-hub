@@ -15,7 +15,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import TYPE_CHECKING
 from unittest.mock import Mock
 
 import pytest
@@ -29,12 +29,18 @@ from microsoft_intune.core.exceptions import (
     MicrosoftIntuneNotFoundError,
     MicrosoftIntuneServerError,
 )
-from microsoft_intune.core.MicrosoftIntuneManager import MicrosoftIntuneManager
+from microsoft_intune.core.MicrosoftIntuneManager import (
+    DEFAULT_REQUEST_TIMEOUT,
+    MicrosoftIntuneManager,
+)
 from microsoft_intune.core.UtilsManager import (
     check_multiple_host_id_exists,
     get_valid_host_id_by_name,
     is_valid_host,
 )
+
+if TYPE_CHECKING:
+    from TIPCommon.types import SingleJson
 
 GRAPH_ENDPOINT = "https://graph.microsoft.com"
 MANAGED_DEVICES_URL = f"{GRAPH_ENDPOINT}/v1.0/deviceManagement/managedDevices"
@@ -44,7 +50,7 @@ HOST_ID = "f83f9138-0000-0000-0000-000000000000"
 
 def build_response(
     status_code: int,
-    payload: dict[str, Any] | None = None,
+    payload: SingleJson | None = None,
     url: str = MANAGED_DEVICES_URL,
 ) -> requests.Response:
     """Build a real requests.Response so validate_response runs unmocked."""
@@ -60,7 +66,7 @@ def device_item(
     device_id: str,
     device_name: str,
     last_sync: str = "2026-12-01T10:00:00Z",
-) -> dict[str, Any]:
+) -> SingleJson:
     return {
         "id": device_id,
         "deviceName": device_name,
@@ -85,7 +91,8 @@ def manager() -> MicrosoftIntuneManager:
 
 class TestGetManagedDevicesByName:
     def test_single_page_returns_devices_and_sends_filter(
-        self, manager: MicrosoftIntuneManager
+        self,
+        manager: MicrosoftIntuneManager,
     ) -> None:
         manager.session.request.return_value = build_response(
             200, {"value": [device_item("id-1", "HOST-1")]}
@@ -101,10 +108,12 @@ class TestGetManagedDevicesByName:
             "GET",
             MANAGED_DEVICES_URL,
             params={"$filter": "deviceName eq 'HOST-1'"},
+            timeout=DEFAULT_REQUEST_TIMEOUT,
         )
 
     def test_follows_next_link_across_pages(
-        self, manager: MicrosoftIntuneManager
+        self,
+        manager: MicrosoftIntuneManager,
     ) -> None:
         manager.session.request.side_effect = [
             build_response(
@@ -128,11 +137,15 @@ class TestGetManagedDevicesByName:
         first_call, second_call = manager.session.request.call_args_list
         assert first_call.args == ("GET", MANAGED_DEVICES_URL)
         assert first_call.kwargs == {
-            "params": {"$filter": "deviceName eq 'HOST-1'"}
+            "params": {"$filter": "deviceName eq 'HOST-1'"},
+            "timeout": DEFAULT_REQUEST_TIMEOUT,
         }
         # The nextLink already carries the query, so params must not be resent.
         assert second_call.args == ("GET", NEXT_PAGE_URL)
-        assert second_call.kwargs == {"params": None}
+        assert second_call.kwargs == {
+            "params": None,
+            "timeout": DEFAULT_REQUEST_TIMEOUT,
+        }
 
     @pytest.mark.parametrize(
         "payload",
@@ -140,14 +153,17 @@ class TestGetManagedDevicesByName:
         ids=["null_value", "missing_value", "empty_value"],
     )
     def test_null_or_missing_value_returns_empty_list(
-        self, manager: MicrosoftIntuneManager, payload: dict[str, Any]
+        self,
+        manager: MicrosoftIntuneManager,
+        payload: SingleJson,
     ) -> None:
         manager.session.request.return_value = build_response(200, payload)
 
         assert manager.get_managed_devices_by_name("HOST-1") == []
 
     def test_single_quote_in_name_is_escaped(
-        self, manager: MicrosoftIntuneManager
+        self,
+        manager: MicrosoftIntuneManager,
     ) -> None:
         manager.session.request.return_value = build_response(
             200, {"value": [device_item("id-1", "O'Brien's PC")]}
@@ -160,10 +176,12 @@ class TestGetManagedDevicesByName:
             "GET",
             MANAGED_DEVICES_URL,
             params={"$filter": "deviceName eq 'O''Brien''s PC'"},
+            timeout=DEFAULT_REQUEST_TIMEOUT,
         )
 
     def test_name_is_stripped_before_filtering(
-        self, manager: MicrosoftIntuneManager
+        self,
+        manager: MicrosoftIntuneManager,
     ) -> None:
         manager.session.request.return_value = build_response(
             200, {"value": []}
@@ -175,10 +193,12 @@ class TestGetManagedDevicesByName:
             "GET",
             MANAGED_DEVICES_URL,
             params={"$filter": "deviceName eq 'HOST-1'"},
+            timeout=DEFAULT_REQUEST_TIMEOUT,
         )
 
     def test_error_response_raises(
-        self, manager: MicrosoftIntuneManager
+        self,
+        manager: MicrosoftIntuneManager,
     ) -> None:
         manager.session.request.return_value = build_response(
             400, {"message": "Invalid filter clause"}
@@ -192,7 +212,8 @@ class TestPagination:
     """Paging through @odata.nextLink in get_managed_devices_by_name."""
 
     def test_three_pages_are_combined_in_order(
-        self, manager: MicrosoftIntuneManager
+        self,
+        manager: MicrosoftIntuneManager,
     ) -> None:
         manager.session.request.side_effect = [
             build_response(
@@ -244,7 +265,8 @@ class TestPagination:
         ]
 
     def test_no_next_link_makes_a_single_request(
-        self, manager: MicrosoftIntuneManager
+        self,
+        manager: MicrosoftIntuneManager,
     ) -> None:
         manager.session.request.return_value = build_response(
             200, {"value": [device_item("id-1", "HOST-1")]}
@@ -255,7 +277,8 @@ class TestPagination:
         assert manager.session.request.call_count == 1
 
     def test_null_next_link_stops_paging(
-        self, manager: MicrosoftIntuneManager
+        self,
+        manager: MicrosoftIntuneManager,
     ) -> None:
         manager.session.request.return_value = build_response(
             200,
@@ -276,7 +299,9 @@ class TestPagination:
         ids=["empty_value", "null_value", "missing_value"],
     )
     def test_empty_middle_page_continues_to_next_page(
-        self, manager: MicrosoftIntuneManager, middle_page: dict[str, Any]
+        self,
+        manager: MicrosoftIntuneManager,
+        middle_page: SingleJson,
     ) -> None:
         manager.session.request.side_effect = [
             build_response(
@@ -304,7 +329,8 @@ class TestPagination:
         assert manager.session.request.call_count == 3
 
     def test_error_on_later_page_raises(
-        self, manager: MicrosoftIntuneManager
+        self,
+        manager: MicrosoftIntuneManager,
     ) -> None:
         manager.session.request.side_effect = [
             build_response(
@@ -328,7 +354,8 @@ class TestPagination:
         assert manager.session.request.call_count == 2
 
     def test_duplicates_on_later_pages_are_returned(
-        self, manager: MicrosoftIntuneManager
+        self,
+        manager: MicrosoftIntuneManager,
     ) -> None:
         # Old full-scan logic stopped early and could miss later duplicates.
         manager.session.request.side_effect = [
@@ -358,7 +385,8 @@ class TestPagination:
         assert get_valid_host_id_by_name(devices, "HOST-1") == "new"
 
     def test_repeated_next_link_stops_pagination_cycle(
-        self, manager: MicrosoftIntuneManager
+        self,
+        manager: MicrosoftIntuneManager,
     ) -> None:
         manager.session.request.side_effect = [
             build_response(
@@ -384,7 +412,8 @@ class TestPagination:
         assert manager.session.request.call_count == 2
 
     def test_non_dict_json_response_stops_safely(
-        self, manager: MicrosoftIntuneManager
+        self,
+        manager: MicrosoftIntuneManager,
     ) -> None:
         response = build_response(200)
         response._content = b'["unexpected"]'
@@ -395,7 +424,8 @@ class TestPagination:
 
 class TestNotFoundHandling:
     def test_get_managed_device_404_raises_not_found_error(
-        self, manager: MicrosoftIntuneManager
+        self,
+        manager: MicrosoftIntuneManager,
     ) -> None:
         manager.session.get.return_value = build_response(
             404, {"message": "Resource not found"}
@@ -413,7 +443,8 @@ class TestNotFoundHandling:
         )
 
     def test_404_with_non_json_body_still_raises_not_found_error(
-        self, manager: MicrosoftIntuneManager
+        self,
+        manager: MicrosoftIntuneManager,
     ) -> None:
         response = build_response(404)
         response._content = b"Not Found"
@@ -425,7 +456,8 @@ class TestNotFoundHandling:
         assert "Not Found" in str(error.value)
 
     def test_get_managed_device_400_raises_bad_request_error(
-        self, manager: MicrosoftIntuneManager
+        self,
+        manager: MicrosoftIntuneManager,
     ) -> None:
         # Malformed Host IDs return 400; the action catches this and skips.
         manager.session.get.return_value = build_response(
@@ -436,7 +468,8 @@ class TestNotFoundHandling:
             manager.get_managed_device("not-a-guid")
 
     def test_get_managed_device_500_raises_server_error(
-        self, manager: MicrosoftIntuneManager
+        self,
+        manager: MicrosoftIntuneManager,
     ) -> None:
         # Server errors (500) must raise MicrosoftIntuneServerError so
         # GetManagedDevice fails instead of skipping while other actions
@@ -475,7 +508,9 @@ class TestNotFoundHandling:
         ],
     )
     def test_get_managed_device_rejects_unsafe_host_id(
-        self, manager: MicrosoftIntuneManager, invalid_host_id: str
+        self,
+        manager: MicrosoftIntuneManager,
+        invalid_host_id: str,
     ) -> None:
         with pytest.raises(MicrosoftIntuneBadRequestError):
             manager.get_managed_device(invalid_host_id)
@@ -483,7 +518,8 @@ class TestNotFoundHandling:
         manager.session.get.assert_not_called()
 
     def test_other_error_with_non_json_body_raises_manager_error(
-        self, manager: MicrosoftIntuneManager
+        self,
+        manager: MicrosoftIntuneManager,
     ) -> None:
         response = build_response(403)
         response._content = b"<html>Forbidden</html>"
@@ -506,7 +542,9 @@ class TestDeviceNameCaseSensitivity:
 
     @pytest.mark.parametrize("host_name", ["host-1", "HOST-1", "Host-1"])
     def test_name_case_is_preserved_in_filter(
-        self, manager: MicrosoftIntuneManager, host_name: str
+        self,
+        manager: MicrosoftIntuneManager,
+        host_name: str,
     ) -> None:
         manager.session.request.return_value = build_response(
             200, {"value": []}
@@ -518,10 +556,12 @@ class TestDeviceNameCaseSensitivity:
             "GET",
             MANAGED_DEVICES_URL,
             params={"$filter": f"deviceName eq '{host_name}'"},
+            timeout=DEFAULT_REQUEST_TIMEOUT,
         )
 
     def test_results_with_different_case_are_not_dropped(
-        self, manager: MicrosoftIntuneManager
+        self,
+        manager: MicrosoftIntuneManager,
     ) -> None:
         manager.session.request.return_value = build_response(
             200,
@@ -568,7 +608,8 @@ class TestDeviceNameCaseSensitivity:
         assert get_valid_host_id_by_name(devices, queried_name) == "id-1"
 
     def test_is_valid_host_rejects_different_name(
-        self, manager: MicrosoftIntuneManager
+        self,
+        manager: MicrosoftIntuneManager,
     ) -> None:
         manager.session.request.return_value = build_response(
             200, {"value": [device_item("id-1", "HOST-10")]}
@@ -580,7 +621,8 @@ class TestDeviceNameCaseSensitivity:
         assert get_valid_host_id_by_name(devices, "host-1") is None
 
     def test_case_variants_count_as_duplicates_and_newest_wins(
-        self, manager: MicrosoftIntuneManager
+        self,
+        manager: MicrosoftIntuneManager,
     ) -> None:
         manager.session.request.return_value = build_response(
             200,
@@ -658,12 +700,15 @@ class TestExtractErrorMessage:
         ],
     )
     def test_extract_error_message_schemas(
-        self, payload: dict[str, Any], expected: str
+        self,
+        payload: SingleJson,
+        expected: str,
     ) -> None:
         assert parser.extract_error_message(payload) == expected
 
     def test_graph_500_error_message_propagates_through_manager(
-        self, manager: MicrosoftIntuneManager
+        self,
+        manager: MicrosoftIntuneManager,
     ) -> None:
         manager.session.get.return_value = build_response(
             500,
@@ -684,7 +729,8 @@ class TestExtractErrorMessage:
         )
 
     def test_graph_429_error_message_propagates_through_manager(
-        self, manager: MicrosoftIntuneManager
+        self,
+        manager: MicrosoftIntuneManager,
     ) -> None:
         manager.session.get.return_value = build_response(
             429,
