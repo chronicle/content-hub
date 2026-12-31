@@ -63,11 +63,31 @@ class JoeSandboxLimitManagerError(Exception):
     pass
 
 
+def parse_use_ssl(value: object) -> bool:
+    """Parse a Use SSL configuration value, defaulting to True if unset.
+
+    Args:
+        value: Raw configuration parameter value.
+
+    Returns:
+        Boolean indicating whether SSL certificates should be verified.
+
+    """
+    if value is None:
+        return True
+    if isinstance(value, bool):
+        return value
+    normalized = str(value).strip().lower()
+    if not normalized:
+        return True
+    return normalized == "true"
+
+
 class JoeSandboxManager:
     """
     Responsible for all Joe Sandbox operations functionality
     """
-    def __init__(self, api_root, api_key, use_ssl=False):
+    def __init__(self, api_root: str, api_key: str, use_ssl: bool = True) -> None:
         """
         JoeSandboxManager constructor.
 
@@ -75,7 +95,7 @@ class JoeSandboxManager:
             api_root (str): JoeSandbox api root.
             api_key (str): JoeSandbox api key.
             use_ssl (bool): Enable or disable checking SSL certificates.
-                            Defaults to False.
+                            Defaults to True.
         """
         self.api_root = api_root + '/' if not api_root.endswith('/') else api_root
         self.api_key = api_key
