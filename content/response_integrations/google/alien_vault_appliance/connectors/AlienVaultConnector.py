@@ -36,7 +36,7 @@ import urllib.parse
 from soar_sdk.SiemplifyUtils import dict_to_flat
 from soar_sdk.SiemplifyConnectors import SiemplifyConnectorExecution
 from soar_sdk.SiemplifyConnectorsDataModel import CaseInfo
-from ..core.AlienVaultManager import AlienVaultManager
+from ..core.AlienVaultManager import AlienVaultManager, parse_verify_ssl
 
 # ============================== CONSTS ===================================== #
 DEFAULT_PRODUCT = DEFAULT_VENDOR = "AlienVault USM"
@@ -386,8 +386,9 @@ def test():
     offset = int(connector_scope.parameters["Max Days Backwards"])
     timezone = connector_scope.parameters.get("Server Timezone")
     environment_field_name = connector_scope.parameters["Environment Field Name"]
+    verify_ssl = parse_verify_ssl(connector_scope.parameters.get("Verify SSL"))
 
-    alienvault_manager = AlienVaultManager(api_root, username, password)
+    alienvault_manager = AlienVaultManager(api_root, username, password, use_ssl=verify_ssl)
 
     connector_scope.LOGGER.info("Connection is successful.")
     result_params["Connection"] = "Successful"
@@ -489,8 +490,9 @@ def main():
         environment_field_name = connector_scope.parameters.get(
             "Environment Field Name"
         )
+        verify_ssl = parse_verify_ssl(connector_scope.parameters.get("Verify SSL"))
 
-        alienvault_manager = AlienVaultManager(api_root, username, password)
+        alienvault_manager = AlienVaultManager(api_root, username, password, use_ssl=verify_ssl)
         alienvault_connector = AlienVaultConnector(
             connector_scope, alienvault_manager, environment_field_name, timezone
         )

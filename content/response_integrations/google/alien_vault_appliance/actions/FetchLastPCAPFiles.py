@@ -16,7 +16,7 @@ from __future__ import annotations
 from soar_sdk.SiemplifyUtils import output_handler
 from soar_sdk.SiemplifyAction import SiemplifyAction
 from soar_sdk.SiemplifyUtils import construct_csv
-from ..core.AlienVaultManager import AlienVaultManager
+from ..core.AlienVaultManager import AlienVaultManager, parse_verify_ssl
 import base64
 
 PROVIDER = "AlienVaultAppliance"
@@ -30,6 +30,7 @@ def main():
     server_address = configurations["Api Root"]
     username = configurations["Username"]
     password = configurations["Password"]
+    verify_ssl = parse_verify_ssl(configurations.get("Verify SSL"))
 
     result_value = False
 
@@ -38,7 +39,7 @@ def main():
         siemplify.parameters.get("Number Of Files To Fetch", 1)
     )
 
-    alienvault_manager = AlienVaultManager(server_address, username, password)
+    alienvault_manager = AlienVaultManager(server_address, username, password, use_ssl=verify_ssl)
 
     # Get pcap files records.
     pcap_records = alienvault_manager.get_last_pcap_files()

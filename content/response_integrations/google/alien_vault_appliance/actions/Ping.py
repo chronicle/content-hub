@@ -15,7 +15,7 @@
 from __future__ import annotations
 from soar_sdk.SiemplifyUtils import output_handler
 from soar_sdk.SiemplifyAction import SiemplifyAction
-from ..core.AlienVaultManager import AlienVaultManager
+from ..core.AlienVaultManager import AlienVaultManager, parse_verify_ssl
 
 
 @output_handler
@@ -25,8 +25,9 @@ def main():
     server_address = configurations["Api Root"]
     username = configurations["Username"]
     password = configurations["Password"]
+    verify_ssl = parse_verify_ssl(configurations.get("Verify SSL"))
 
-    alienvault_manager = AlienVaultManager(server_address, username, password)
+    AlienVaultManager(server_address, username, password, use_ssl=verify_ssl)
 
     # If no exception occur - then connection is successful
     output_message = "Connected successfully."
