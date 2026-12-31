@@ -185,13 +185,13 @@ def _make_db_backed_siemplify(
     return siemplify
 
 
-class TestCyberintDbBackedIdPersistence(unittest.TestCase):
+class TestCyberintDbBackedIdPersistence:
     """Tests for DB-backed alert ID persistence across multi-replica pods (b/597377971)."""
 
     def test_alerts_connector_imports_tipcommon_smp_io(self) -> None:
         """AlertsConnector must use TIPCommon.smp_io read_ids and write_ids."""
-        self.assertIs(AlertsConnector.read_ids, tip_read_ids)
-        self.assertIs(AlertsConnector.write_ids, tip_write_ids)
+        assert AlertsConnector.read_ids is tip_read_ids
+        assert AlertsConnector.write_ids is tip_write_ids
 
     def test_db_backed_ids_prevent_duplicates_across_pods_without_shared_fs(self) -> None:
         """Two pods with isolated local disks share processed alert IDs via DB context."""
@@ -201,26 +201,26 @@ class TestCyberintDbBackedIdPersistence(unittest.TestCase):
 
         # Pod A: first run has no stored IDs; processes alert ALERT-001 and persists to DB
         existing_ids_a = tip_read_ids(pod_a)
-        self.assertEqual(existing_ids_a, [])
+        assert existing_ids_a == []
         tip_write_ids(pod_a, [*existing_ids_a, "ALERT-001"])
 
         # Pod B: different pod with no shared filesystem reads ALERT-001 from DB and skips it
         existing_ids_b = tip_read_ids(pod_b)
-        self.assertEqual(existing_ids_b, ["ALERT-001"])
+        assert existing_ids_b == ["ALERT-001"]
 
         alert = MagicMock()
         alert.id = "ALERT-001"
         filtered = UtilsManager.filter_old_alerts(pod_b.LOGGER, [alert], existing_ids_b)
-        self.assertEqual(filtered, [])
+        assert filtered == []
 
     def test_utils_manager_read_write_ids_delegate_to_db_backed_tipcommon(self) -> None:
         """UtilsManager.read_ids/write_ids stay backward-compatible for custom connectors."""
         shared_db: dict[tuple[str, str], str] = {}
         siemplify = _make_db_backed_siemplify(shared_db, "/nonexistent/custom-pod", connector_id="custom-connector-id")
 
-        self.assertEqual(UtilsManager.read_ids(siemplify), [])
-        self.assertTrue(UtilsManager.write_ids(siemplify, ["ALERT-002", "ALERT-003"]))
-        self.assertEqual(UtilsManager.read_ids(siemplify), ["ALERT-002", "ALERT-003"])
+        assert UtilsManager.read_ids(siemplify) == []
+        assert UtilsManager.write_ids(siemplify, ["ALERT-002", "ALERT-003"]) is True
+        assert UtilsManager.read_ids(siemplify) == ["ALERT-002", "ALERT-003"]
 
     def test_utils_manager_write_ids_returns_false_and_logs_on_db_failure(self) -> None:
         """UtilsManager.write_ids logs the error and returns False when the DB write fails."""
@@ -230,7 +230,7 @@ class TestCyberintDbBackedIdPersistence(unittest.TestCase):
         with patch("cyberint.core.UtilsManager.tip_write_ids", side_effect=db_error) as mock_tip_write_ids:
             result = UtilsManager.write_ids(siemplify, ["ALERT-004"])
 
-        self.assertFalse(result)
+        assert result is False
         mock_tip_write_ids.assert_called_once()
         siemplify.LOGGER.exception.assert_called_once_with("Failed writing IDs to DataStream.")
         siemplify.LOGGER.info.assert_not_called()
@@ -304,7 +304,7 @@ class TestCyberintDbBackedIdPersistence(unittest.TestCase):
         pod_a.LOGGER.info.assert_any_call("Alert ALERT-001 was created.")
         pod_b.LOGGER.info.assert_any_call("Successfully loaded 1 existing alerts from ids file")
         observer = _make_db_backed_siemplify(shared_db, "/nonexistent/observer-pod")
-        self.assertEqual(tip_read_ids(observer), ["ALERT-001"])
+        assert tip_read_ids(observer) == ["ALERT-001"]
 
     def test_get_environment_common_uses_tipcommon_db_handle(self) -> None:
         """UtilsManager.get_environment_common uses TIPCommon without local map.json on DB platforms."""
@@ -316,6 +316,6 @@ class TestCyberintDbBackedIdPersistence(unittest.TestCase):
 
         env_common = UtilsManager.get_environment_common(siemplify, "env_field", ".*")
 
-        self.assertIsInstance(env_common, EnvironmentHandleForDBSystem)
-        self.assertEqual(env_common.get_environment({"env_field": "Prod"}), "Prod")
-        self.assertEqual(env_common.get_environment({}), "Default Environment")
+        assert isinstance(env_common, EnvironmentHandleForDBSystem)
+        assert env_common.get_environment({"env_field": "Prod"}) == "Prod"
+        assert env_common.get_environment({}) == "Default Environment"
