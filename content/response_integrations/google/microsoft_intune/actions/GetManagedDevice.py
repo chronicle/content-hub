@@ -13,6 +13,7 @@
 # limitations under the License.
 
 from __future__ import annotations
+
 from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
 from soar_sdk.SiemplifyAction import SiemplifyAction
 from soar_sdk.SiemplifyDataModel import EntityTypes
@@ -30,7 +31,12 @@ from ..core.constants import (
     INTEGRATION_NAME,
     MICROSOFT_GRAPH_ENDPOINT_DEFAULT_VALUE,
 )
-from ..core.exceptions import MissingHostNameIDEntitiesError
+from ..core.exceptions import (
+    MicrosoftIntuneBadRequestError,
+    MicrosoftIntuneNotFoundError,
+    MicrosoftIntuneServerError,
+    MissingHostNameIDEntitiesError,
+)
 from ..core.MicrosoftIntuneManager import MicrosoftIntuneManager
 from ..core.UtilsManager import (
     check_multiple_host_id_exists,
@@ -142,27 +148,24 @@ def main() -> None:
             logger=siemplify.LOGGER,
         )
 
-        siemplify.LOGGER.info("Fetching all devices")
-        action_result = manager.list_all_managed_devices(
-            host_ids=host_ids, host_names=host_names
-        )
-        devices = action_result.devices
-
         if host_ids:
             siemplify.LOGGER.info(f"Found {len(host_ids)} host IDs")
             for host_id in host_ids:
-                if not is_valid_host(devices, host_id, is_host_id=True):
+                siemplify.LOGGER.info(
+                    f'Getting managed device info for host ID "{host_id}"'
+                )
+                try:
+                    response = manager.get_managed_device(host_id)
+                except MicrosoftIntuneServerError:
+                    raise
+                except (MicrosoftIntuneNotFoundError, MicrosoftIntuneBadRequestError):
                     siemplify.LOGGER.info(
-                        f"Host ID '{host_id}' doesn't belong to any of the "
-                        "fetched devices. Skipping..."
+                        f"Host ID '{host_id}' was not found in Microsoft Intune. "
+                        "Skipping..."
                     )
                     failed_hosts.append(host_id)
                     continue
 
-                siemplify.LOGGER.info(
-                    f'Getting managed device info for host ID "{host_id}"'
-                )
-                response = manager.get_managed_device(host_id)
                 get_devices.append(response.to_json())
                 successful_hosts.append(host_id)
 
@@ -177,7 +180,6 @@ def main() -> None:
                     "\nThe following host id was not found in the "
                     f"Microsoft Intune: {', '.join(failed_hosts)}"
                 )
-                result_value = False
 
             if get_devices:
                 json_result = convert_dict_to_json_result_dict(
@@ -190,10 +192,14 @@ def main() -> None:
 
             multiple_intune_agents = []
             for host_name in host_names:
+                siemplify.LOGGER.info(
+                    f'Querying managed devices for host name "{host_name}"'
+                )
+                devices = manager.get_managed_devices_by_name(host_name)
                 if not is_valid_host(devices, host_name, is_host_id=False):
                     siemplify.LOGGER.info(
-                        f"Host name '{host_name}' doesn't belong to any of the "
-                        "fetched devices. Skipping..."
+                        f"Host name '{host_name}' was not found in Microsoft Intune. "
+                        "Skipping..."
                     )
                     failed_hosts.append(host_name)
                     continue
@@ -209,7 +215,15 @@ def main() -> None:
                 siemplify.LOGGER.info(
                     f'Getting managed device info for host ID "{host_id}"'
                 )
-                response = manager.get_managed_device(host_id)
+                try:
+                    response = manager.get_managed_device(host_id)
+                except MicrosoftIntuneNotFoundError:
+                    siemplify.LOGGER.info(
+                        f"Host name '{host_name}' (host ID '{host_id}') was not "
+                        "found in Microsoft Intune. Skipping..."
+                    )
+                    failed_hosts.append(host_name)
+                    continue
                 get_devices.append(response.to_json())
                 successful_hosts.append(host_name)
 
@@ -222,9 +236,8 @@ def main() -> None:
             if failed_hosts:
                 output_message += (
                     "\nThe following hostname was not found in the "
-                    f"Microsoft Intune:{', '.join(failed_hosts)}"
+                    f"Microsoft Intune: {', '.join(failed_hosts)}"
                 )
-                result_value = False
 
             if get_devices:
                 json_result = convert_dict_to_json_result_dict(
@@ -248,14 +261,13 @@ def main() -> None:
         siemplify.LOGGER.error(output_message)
         siemplify.LOGGER.exception(e)
 
-    if successful_hosts:
-        result_value = True
-
-    if not successful_hosts:
-        output_message = (
-            "\nNo tasks were created on the provided hosts in Microsoft Intune."
-        )
-        result_value = False
+    if status != EXECUTION_STATE_FAILED:
+        result_value = bool(successful_hosts)
+        if not successful_hosts and not output_message:
+            output_message = (
+                "\nNo managed devices were found for the provided hosts in "
+                "Microsoft Intune."
+            )
 
     siemplify.LOGGER.info("---------------- Main - Finished ----------------")
     siemplify.LOGGER.info(f"Status: {status}")

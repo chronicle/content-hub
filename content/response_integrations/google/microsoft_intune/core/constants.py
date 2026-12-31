@@ -60,6 +60,9 @@ ENDPOINTS = {
         "{base_url}/v1.0/deviceManagement/managedDevices/{host_id}/wipe"
     ),
     "get_managed_device": ("{base_url}/v1.0/deviceManagement/managedDevices/{host_id}"),
+    "get_managed_devices_by_name": (
+        "{base_url}/v1.0/deviceManagement/managedDevices"
+    ),
 }
 
 # API Status Codes

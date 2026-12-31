@@ -17,6 +17,10 @@ class MicrosoftIntuneManagerError(Exception):
     pass
 
 
+class MicrosoftIntuneNotFoundError(MicrosoftIntuneManagerError):
+    pass
+
+
 class MissingHostNameIDEntitiesError(Exception):
     pass
 
@@ -31,6 +35,17 @@ class WrongFilterKeyError(Exception):
 
 class MicrosoftIntuneBadRequestError(Exception):
     pass
+
+
+class MicrosoftIntuneServerError(
+    MicrosoftIntuneBadRequestError, MicrosoftIntuneManagerError
+):
+    """Raised on HTTP 500 server errors from Microsoft Intune.
+
+    Inherits from MicrosoftIntuneBadRequestError for backward compatibility so
+    LocateManagedDevice, RemoteLockManagedDevice, and ResetManagedDevicePasscode
+    continue recording per-host 500 failures without aborting the entire batch.
+    """
 
 
 class MicrosoftIntuneAuthenticationError(Exception):

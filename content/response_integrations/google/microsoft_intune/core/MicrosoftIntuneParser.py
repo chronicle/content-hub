@@ -87,13 +87,47 @@ def build_list_device_object(item_data: dict) -> Device:
 
 
 def extract_error_message(error_json: dict) -> str:
+    """Extract a readable error message from API error JSON payloads.
+
+    Supports legacy ``messages`` / ``message`` schemas as well as Microsoft
+    Graph nested ``error`` objects and Azure AD OAuth2 ``error_description``
+    payloads.
+
+    Args:
+        error_json: Parsed JSON error payload from the API response.
+
+    Returns:
+        Extracted error message, or a default fallback string.
+    """
     default_error_msg = "Error message is not available"
+    if not isinstance(error_json, dict):
+        return default_error_msg
+
     msgs = error_json.get("messages")
-    if msgs and isinstance(msgs, list):
+    if msgs and isinstance(msgs, list) and isinstance(msgs[0], dict):
         return msgs[0].get("text", default_error_msg)
 
     msg = error_json.get("message")
     if msg and isinstance(msg, str):
         return msg
+
+    error_obj = error_json.get("error")
+    if isinstance(error_obj, dict):
+        parts = [
+            value
+            for value in (error_obj.get("code"), error_obj.get("message"))
+            if isinstance(value, str) and value
+        ]
+        if parts:
+            return ": ".join(parts)
+
+    error_desc = error_json.get("error_description")
+    if isinstance(error_desc, str) and error_desc:
+        if isinstance(error_obj, str) and error_obj:
+            return f"{error_obj}: {error_desc}"
+        return error_desc
+
+    if isinstance(error_obj, str) and error_obj:
+        return error_obj
 
     return default_error_msg
