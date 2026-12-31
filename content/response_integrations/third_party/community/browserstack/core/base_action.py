@@ -23,8 +23,8 @@ class BrowserStackAction(Action, ABC):
             api_root=extract_configuration_param(
                 self.soar_action, INTEGRATION_IDENTIFIER, "API Root", is_mandatory=True
             ),
-            username=extract_configuration_param(
-                self.soar_action, INTEGRATION_IDENTIFIER, "Username", is_mandatory=True
+            user_name=extract_configuration_param(
+                self.soar_action, INTEGRATION_IDENTIFIER, "User Name", is_mandatory=True
             ),
             access_key=extract_configuration_param(
                 self.soar_action, INTEGRATION_IDENTIFIER, "Access Key", is_mandatory=True

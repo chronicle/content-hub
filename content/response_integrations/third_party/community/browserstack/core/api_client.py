@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 @dataclasses.dataclass(slots=True)
 class IntegrationParameters:
     api_root: str
-    username: str
+    user_name: str
     access_key: str
     verify_ssl: bool
 
@@ -73,7 +73,7 @@ def get_headers(params: IntegrationParameters) -> dict[str, str]:
     Returns:
         The headers that authenticate the call.
     """
-    credentials = base64.b64encode(f"{params.username}:{params.access_key}".encode()).decode()
+    credentials = base64.b64encode(f"{params.user_name}:{params.access_key}".encode()).decode()
     return {"Authorization": f"Basic {credentials}"}
 
 
