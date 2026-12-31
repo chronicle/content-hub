@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 @dataclasses.dataclass(slots=True)
 class IntegrationParameters:
     api_root: str
-    organization: str
+    organization_name: str
     access_token: str
     verify_ssl: bool
 
@@ -86,26 +86,30 @@ class PulumiCloudApiClient:
         self.api_root: str = params.api_root.rstrip("/")
         self.session: requests.Session = create_session(params)
         self.headers: dict[str, str] = get_headers(params)
-        self.organization: str = quote(params.organization, safe="")
+        self.organization: str = quote(params.organization_name, safe="")
 
     def _get(self, path: str, params: SingleJson | None = None) -> SingleJson:
-        """GET with retries on rate limits and server errors."""
-        try:
-            for attempt in range(1, MAX_ATTEMPTS + 1):
+        """GET with retries on rate limits, server errors and lost connections."""
+        for attempt in range(1, MAX_ATTEMPTS + 1):
+            delay = ""
+            try:
                 response = self.session.get(
                     f"{self.api_root}{path}",
                     params=params,
                     headers=self.headers,
                     timeout=REQUEST_TIMEOUT,
                 )
+            except requests.RequestException as error:
+                if attempt == MAX_ATTEMPTS:
+                    raise PulumiCloudError(f"HTTP request failed: {error}") from error
+            else:
                 if response.status_code not in RETRY_STATUS_CODES or attempt == MAX_ATTEMPTS:
                     break
                 delay = str(response.headers.get("Retry-After", ""))
-                time.sleep(min(int(delay) if delay.isdigit() else 2**attempt, MAX_RETRY_DELAY))
-            validate_response(response, self.params)
-            return response.json()
-        except requests.RequestException as error:
-            raise PulumiCloudError(f"HTTP request failed: {error}") from error
+            time.sleep(min(int(delay) if delay.isdigit() else 2**attempt, MAX_RETRY_DELAY))
+        validate_response(response, self.params)
+        try:
+            return response.json() or {}
         except ValueError as error:
             raise PulumiCloudError(f"The server did not return valid JSON: {error}") from error
 

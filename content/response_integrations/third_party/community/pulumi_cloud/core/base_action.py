@@ -23,8 +23,8 @@ class PulumiCloudAction(Action, ABC):
             api_root=extract_configuration_param(
                 self.soar_action, INTEGRATION_IDENTIFIER, "API Root", is_mandatory=True
             ),
-            organization=extract_configuration_param(
-                self.soar_action, INTEGRATION_IDENTIFIER, "Organization", is_mandatory=True
+            organization_name=extract_configuration_param(
+                self.soar_action, INTEGRATION_IDENTIFIER, "Organization Name", is_mandatory=True
             ),
             access_token=extract_configuration_param(
                 self.soar_action, INTEGRATION_IDENTIFIER, "Access Token", is_mandatory=True
