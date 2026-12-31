@@ -23,6 +23,7 @@ from typing import Any
 from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED
 from soar_sdk.SiemplifyAction import SiemplifyAction
 from soar_sdk.SiemplifyUtils import output_handler
+from TIPCommon.extraction import extract_action_param
 
 from ..core.AttachmentsManager import AttachmentsManager, ExecutionScope
 from ..core.EmailManager import EmailManager
@@ -63,18 +64,36 @@ def main():
     )
     siemplify.LOGGER.info(f"Running in {execution_scope.name.lower()} scope")
 
-    save_to_case_wall = (
-        siemplify.parameters["Save Attachments to Case Wall"].lower() == "true"
+    save_to_case_wall = extract_action_param(
+        siemplify,
+        param_name="Save Attachments to Case Wall",
+        input_type=bool,
+        default_value=True,
     )
-    create_base_entities = siemplify.parameters["Create Entities"].lower() == "true"
+    create_base_entities = extract_action_param(
+        siemplify,
+        param_name="Create Entities",
+        input_type=bool,
+        default_value=True,
+    )
     create_observed_entity_types = siemplify.parameters.get(
         "Create Observed Entities",
         "All",
     )
-    original_eml_only = siemplify.parameters["Original EML Only"].lower() == "true"
+    original_eml_only = extract_action_param(
+        siemplify,
+        param_name="Original EML Only",
+        input_type=bool,
+        default_value=True,
+    )
 
     exclude_regex = siemplify.parameters.get("Exclude Entities Regex", None)
-    fang_entities = siemplify.parameters["Fang Entities"].lower() == "true"
+    fang_entities = extract_action_param(
+        siemplify,
+        param_name="Fang Entities",
+        input_type=bool,
+        default_value=True,
+    )
     custom_regex = siemplify.parameters.get("Custom Entity Regexes", "{}")
 
     try:

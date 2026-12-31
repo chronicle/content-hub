@@ -864,7 +864,7 @@ class EmlParser:
                 # In case we hit bug 27257 or any other parsing error, try to downgrade the used policy
                 try:
                     raw_body.append((encoding, raw_body_str, msg.items()))
-                except (AttributeError, TypeError):
+                except (AttributeError, IndexError, TypeError):
                     former_policy: email.policy.Policy = msg.policy  # type: ignore
                     msg.policy = email.policy.compat32  # type: ignore
                     raw_body.append((encoding, raw_body_str, msg.items()))
@@ -987,7 +987,7 @@ class EmlParser:
                     )
 
                 try:
-                    data = payload[0].as_bytes()
+                    data = EmailParserDecode.as_bytes_without_refolding(payload[0])
                 except UnicodeEncodeError:
                     data = payload[0].as_bytes(policy=email.policy.compat32)
 
