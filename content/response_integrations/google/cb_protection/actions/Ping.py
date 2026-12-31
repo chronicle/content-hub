@@ -15,7 +15,7 @@
 from __future__ import annotations
 from soar_sdk.SiemplifyUtils import output_handler
 from soar_sdk.SiemplifyAction import SiemplifyAction
-from ..core.CarbonBlackProtectionManager import CBProtectionManager
+from ..core.CarbonBlackProtectionManager import CBProtectionManager, parse_verify_ssl
 
 
 @output_handler
@@ -24,8 +24,9 @@ def main():
     configurations = siemplify.get_configuration("CBProtection")
     server_addr = configurations["Api Root"]
     api_key = configurations["Api Key"]
+    verify_ssl = parse_verify_ssl(configurations.get("Verify SSL"))
 
-    cb_protection = CBProtectionManager(server_addr, api_key)
+    cb_protection = CBProtectionManager(server_addr, api_key, verify_ssl=verify_ssl)
 
     # If no exception occur - then connection is successful
     output_message = f"Connected successfully to {server_addr}."

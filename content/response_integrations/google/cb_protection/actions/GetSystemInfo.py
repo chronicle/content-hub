@@ -22,7 +22,7 @@ from soar_sdk.SiemplifyUtils import (
     flat_dict_to_csv,
     convert_dict_to_json_result_dict,
 )
-from ..core.CarbonBlackProtectionManager import CBProtectionManager
+from ..core.CarbonBlackProtectionManager import CBProtectionManager, parse_verify_ssl
 
 
 @output_handler
@@ -31,8 +31,9 @@ def main():
     configurations = siemplify.get_configuration("CBProtection")
     server_addr = configurations["Api Root"]
     api_key = configurations["Api Key"]
+    verify_ssl = parse_verify_ssl(configurations.get("Verify SSL"))
 
-    cb_protection = CBProtectionManager(server_addr, api_key)
+    cb_protection = CBProtectionManager(server_addr, api_key, verify_ssl=verify_ssl)
 
     enriched_entities = []
     json_result = {}
