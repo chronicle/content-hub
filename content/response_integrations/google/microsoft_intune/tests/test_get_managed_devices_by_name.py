@@ -21,6 +21,7 @@ from unittest.mock import Mock
 import pytest
 import requests
 
+from microsoft_intune.core import MicrosoftIntuneParser as parser
 from microsoft_intune.core.datamodels import Device
 from microsoft_intune.core.exceptions import (
     MicrosoftIntuneBadRequestError,
@@ -595,3 +596,107 @@ class TestDeviceNameCaseSensitivity:
 
         assert check_multiple_host_id_exists(devices, "Host-1")
         assert get_valid_host_id_by_name(devices, "Host-1") == "new"
+
+
+class TestExtractErrorMessage:
+    @pytest.mark.parametrize(
+        ("payload", "expected"),
+        [
+            (
+                {
+                    "error": {
+                        "code": "InternalServerError",
+                        "message": "Simulated Microsoft Graph 500 server failure",
+                    }
+                },
+                "InternalServerError: Simulated Microsoft Graph 500 server failure",
+            ),
+            (
+                {
+                    "error": {
+                        "code": "TooManyRequests",
+                        "message": "Rate limit exceeded",
+                    }
+                },
+                "TooManyRequests: Rate limit exceeded",
+            ),
+            (
+                {"error": {"message": "Device not found"}},
+                "Device not found",
+            ),
+            (
+                {"error": {"code": "ResourceNotFound"}},
+                "ResourceNotFound",
+            ),
+            (
+                {
+                    "error": "invalid_client",
+                    "error_description": "AADSTS7000215: Invalid client secret.",
+                },
+                "invalid_client: AADSTS7000215: Invalid client secret.",
+            ),
+            (
+                {"error_description": "AADSTS500011: Resource not found."},
+                "AADSTS500011: Resource not found.",
+            ),
+            (
+                {"error": "access_denied"},
+                "access_denied",
+            ),
+            (
+                {"messages": [{"text": "Legacy list message"}]},
+                "Legacy list message",
+            ),
+            (
+                {"message": "Legacy top-level message"},
+                "Legacy top-level message",
+            ),
+            (
+                {},
+                "Error message is not available",
+            ),
+        ],
+    )
+    def test_extract_error_message_schemas(
+        self, payload: dict[str, Any], expected: str
+    ) -> None:
+        assert parser.extract_error_message(payload) == expected
+
+    def test_graph_500_error_message_propagates_through_manager(
+        self, manager: MicrosoftIntuneManager
+    ) -> None:
+        manager.session.get.return_value = build_response(
+            500,
+            {
+                "error": {
+                    "code": "InternalServerError",
+                    "message": "Simulated Microsoft Graph 500 server failure",
+                }
+            },
+        )
+
+        with pytest.raises(MicrosoftIntuneServerError) as error:
+            manager.get_managed_device(HOST_ID)
+
+        assert (
+            str(error.value)
+            == "InternalServerError: Simulated Microsoft Graph 500 server failure"
+        )
+
+    def test_graph_429_error_message_propagates_through_manager(
+        self, manager: MicrosoftIntuneManager
+    ) -> None:
+        manager.session.get.return_value = build_response(
+            429,
+            {
+                "error": {
+                    "code": "TooManyRequests",
+                    "message": "Too many requests",
+                }
+            },
+        )
+
+        with pytest.raises(MicrosoftIntuneManagerError) as error:
+            manager.get_managed_device(HOST_ID)
+
+        assert str(error.value) == "TooManyRequests: Too many requests"

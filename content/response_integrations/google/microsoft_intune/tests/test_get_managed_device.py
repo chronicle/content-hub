@@ -155,7 +155,11 @@ class TestGetManagedDeviceAction:
         output_message, result_value, status = siemplify.end.call_args.args
         assert status == EXECUTION_STATE_COMPLETED
         assert result_value is False
-        assert "No tasks were created" in output_message
+        assert (
+            f"The following host id was not found in the Microsoft Intune: {HOST_ID_1}"
+            in output_message
+        )
+        assert "No tasks were created" not in output_message
         siemplify.result.add_result_json.assert_not_called()
 
     def test_host_id_server_error_fails_action(self) -> None:
@@ -246,9 +250,14 @@ class TestGetManagedDeviceAction:
             GetManagedDevice.main()
 
         manager.get_managed_device.assert_not_called()
-        _, result_value, status = siemplify.end.call_args.args
+        output_message, result_value, status = siemplify.end.call_args.args
         assert status == EXECUTION_STATE_COMPLETED
         assert result_value is False
+        assert (
+            "The following hostname was not found in the Microsoft Intune: MISSING-HOST"
+            in output_message
+        )
+        assert "No tasks were created" not in output_message
 
     def test_host_name_deleted_between_query_and_fetch_is_skipped(self) -> None:
         siemplify = _make_siemplify(host_name="GONE-HOST, OK-HOST")

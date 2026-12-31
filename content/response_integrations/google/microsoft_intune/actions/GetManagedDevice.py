@@ -180,7 +180,6 @@ def main() -> None:
                     "\nThe following host id was not found in the "
                     f"Microsoft Intune: {', '.join(failed_hosts)}"
                 )
-                result_value = False
 
             if get_devices:
                 json_result = convert_dict_to_json_result_dict(
@@ -237,9 +236,8 @@ def main() -> None:
             if failed_hosts:
                 output_message += (
                     "\nThe following hostname was not found in the "
-                    f"Microsoft Intune:{', '.join(failed_hosts)}"
+                    f"Microsoft Intune: {', '.join(failed_hosts)}"
                 )
-                result_value = False
 
             if get_devices:
                 json_result = convert_dict_to_json_result_dict(
@@ -264,13 +262,12 @@ def main() -> None:
         siemplify.LOGGER.exception(e)
 
     if status != EXECUTION_STATE_FAILED:
-        if successful_hosts:
-            result_value = True
-        else:
+        result_value = bool(successful_hosts)
+        if not successful_hosts and not output_message:
             output_message = (
-                "\nNo tasks were created on the provided hosts in Microsoft Intune."
+                "\nNo managed devices were found for the provided hosts in "
+                "Microsoft Intune."
             )
-            result_value = False
 
     siemplify.LOGGER.info("---------------- Main - Finished ----------------")
     siemplify.LOGGER.info(f"Status: {status}")
