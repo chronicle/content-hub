@@ -107,7 +107,7 @@ class LinearApiClient:
             time.sleep(min(int(delay) if delay.isdigit() else 2**attempt, MAX_RETRY_DELAY))
         validate_response(response, self.params)
         try:
-            return response.json()
+            return response.json() or {}
         except ValueError as error:
             raise LinearError(f"The server did not return valid JSON: {error}") from error
 
@@ -143,8 +143,9 @@ query ($first: Int, $after: String, $filter: AuditEntryFilter) {
             page = (body.get("data") or {}).get("auditEntries")
             if page is None:
                 raise LinearError(f"The query was refused: {str(body.get('errors'))[:MAX_ERROR_LENGTH]}")
-            results.extend(page["nodes"])
-            if not page["pageInfo"]["hasNextPage"]:
+            results.extend(page.get("nodes") or [])
+            page_info = page.get("pageInfo") or {}
+            if not page_info.get("hasNextPage"):
                 break
-            variables["after"] = page["pageInfo"]["endCursor"]
+            variables["after"] = page_info["endCursor"]
         return results[:limit]
