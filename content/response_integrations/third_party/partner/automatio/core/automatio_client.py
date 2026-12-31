@@ -83,15 +83,11 @@ class AutomatioClient:
             # Automatio starts one task per key, however often the network repeats the request.
             "idempotencyKey": str(uuid.uuid4()),
         }
-        task = self._call("POST", "agent", body)
-        if not task.get("jobId"):
-            msg = "Automatio returned no task ID."
-            raise AutomatioError(msg)
-        return task
+        return _checked_task(self._call("POST", "agent", body))
 
     def get_task(self, task_id: str) -> SingleJson:
         """Read the state of a task and, once it has ended, its answer."""
-        return self._call("GET", f"agent/{task_id}")
+        return _checked_task(self._call("GET", f"agent/{task_id}"))
 
     def _tool(self, name: str, body: SingleJson) -> SingleJson:
         answer = self._call("POST", f"tools/{name}", body, timeout=TOOL_TIMEOUT_SECONDS)
@@ -120,6 +116,15 @@ class AutomatioClient:
             msg = f"Automatio could not be reached: {type(e).__name__}"
             raise AutomatioError(msg) from e
         return _read_answer(response)
+
+
+def _checked_task(task: SingleJson) -> SingleJson:
+    """Refuse a task record without the two fields every action relies on."""
+    missing = [key for key in ("jobId", "status") if not task.get(key)]
+    if missing:
+        msg = f"Automatio returned a task without {' and '.join(missing)}."
+        raise AutomatioError(msg)
+    return task
 
 
 def _read_answer(response: requests.Response) -> SingleJson:

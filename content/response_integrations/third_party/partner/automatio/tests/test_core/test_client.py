@@ -68,3 +68,21 @@ def test_a_picture_that_is_too_large_is_refused(monkeypatch: pytest.MonkeyPatch)
 
     with pytest.raises(AutomatioError, match="larger than"):
         AutomatioClient("https://automatio.ai", "made-up").download_image("https://storage.example.com/1.png")
+
+
+@pytest.mark.parametrize(
+    ("answer", "message"),
+    [
+        ({"status": "running"}, "without jobId"),
+        ({"jobId": "task-1"}, "without status"),
+        ({}, "without jobId and status"),
+    ],
+)
+def test_a_task_record_with_a_gap_is_refused(automatio: Automatio, answer: SingleJson, message: str) -> None:
+    automatio.refusal = (200, answer)
+    client = AutomatioClient("https://automatio.ai", "made-up")
+
+    with pytest.raises(AutomatioError, match=message):
+        client.start_task("Find it.")
+    with pytest.raises(AutomatioError, match=message):
+        client.get_task("task-1")
