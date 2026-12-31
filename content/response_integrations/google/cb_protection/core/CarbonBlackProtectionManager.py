@@ -67,18 +67,12 @@ def parse_verify_ssl(value: object) -> bool:
     normalized = str(value).strip().lower()
     if not normalized:
         return True
-    return normalized == "true"
+    return normalized != "false"
 
 
 class CBProtectionManager:
 
-    def __init__(
-        self,
-        server_address: str,
-        api_key: str,
-        *,
-        verify_ssl: bool = True,
-    ) -> None:
+    def __init__(self, server_address: str, api_key: str, *, verify_ssl: bool = True) -> None:
         self.server_address = server_address
 
         # For Rest Api Calls
@@ -90,9 +84,7 @@ class CBProtectionManager:
         }
 
         # For CbApi calls
-        self.cb_protection = CbEnterpriseProtectionAPI(
-            url=server_address, token=api_key, ssl_verify=verify_ssl
-        )
+        self.cb_protection = CbEnterpriseProtectionAPI(url=server_address, token=api_key, ssl_verify=verify_ssl)
 
     def get_computer_by_ip(self, ip_address):
         """

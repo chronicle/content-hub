@@ -39,6 +39,7 @@ from ..core.CarbonBlackProtectionManager import (
         ("True", True),
         ("false", False),
         ("False", False),
+        ("invalid", True),
     ],
 )
 def test_parse_verify_ssl(raw_value: object, *, expected: bool) -> None:
@@ -49,37 +50,19 @@ def test_parse_verify_ssl(raw_value: object, *, expected: bool) -> None:
 def test_manager_defaults_ssl_verification_enabled() -> None:
     """Verify CBProtectionManager enables TLS verification on both clients by default."""
     dummy_key = "placeholder"
-    with patch.object(
-        CarbonBlackProtectionManager,
-        "CbEnterpriseProtectionAPI",
-    ) as mock_cbapi:
+    with patch.object(CarbonBlackProtectionManager, "CbEnterpriseProtectionAPI") as mock_cbapi:
         manager = CBProtectionManager("https://cbp.example.com", dummy_key)
 
     assert manager.session.verify is True
-    mock_cbapi.assert_called_once_with(
-        url="https://cbp.example.com",
-        token=dummy_key,
-        ssl_verify=True,
-    )
+    mock_cbapi.assert_called_once_with(url="https://cbp.example.com", token=dummy_key, ssl_verify=True)
 
 
 @pytest.mark.parametrize("verify_ssl", [True, False])
 def test_manager_honors_explicit_verify_ssl(*, verify_ssl: bool) -> None:
     """Verify CBProtectionManager honors explicit verify_ssl on both clients."""
     dummy_key = "placeholder"
-    with patch.object(
-        CarbonBlackProtectionManager,
-        "CbEnterpriseProtectionAPI",
-    ) as mock_cbapi:
-        manager = CBProtectionManager(
-            "https://cbp.example.com",
-            dummy_key,
-            verify_ssl=verify_ssl,
-        )
+    with patch.object(CarbonBlackProtectionManager, "CbEnterpriseProtectionAPI") as mock_cbapi:
+        manager = CBProtectionManager("https://cbp.example.com", dummy_key, verify_ssl=verify_ssl)
 
     assert manager.session.verify is verify_ssl
-    mock_cbapi.assert_called_once_with(
-        url="https://cbp.example.com",
-        token=dummy_key,
-        ssl_verify=verify_ssl,
-    )
+    mock_cbapi.assert_called_once_with(url="https://cbp.example.com", token=dummy_key, ssl_verify=verify_ssl)
