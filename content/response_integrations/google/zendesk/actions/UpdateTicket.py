@@ -50,6 +50,15 @@ def main():
         is_mandatory=True,
         print_value=True,
     )
+    verify_ssl: bool = extract_configuration_param(
+        siemplify,
+        provider_name=INTEGRATION_NAME,
+        param_name="Verify SSL",
+        is_mandatory=False,
+        input_type=bool,
+        default_value=True,
+        print_value=True,
+    )
 
     ticket_id = extract_action_param(
         siemplify,
@@ -129,7 +138,7 @@ def main():
     result_value = True
 
     try:
-        zendesk = ZendeskManager(user_email, api_token, server_address)
+        zendesk = ZendeskManager(user_email, api_token, server_address, verify_ssl=verify_ssl)
         updated_ticket = zendesk.update_ticket(
             ticket_id=ticket_id,
             subject=subject,

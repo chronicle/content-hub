@@ -17,6 +17,7 @@ from soar_sdk.SiemplifyUtils import output_handler
 
 # Imports
 from soar_sdk.SiemplifyAction import SiemplifyAction
+from TIPCommon import extract_configuration_param
 from ..core.ZendeskManager import ZendeskManager
 
 
@@ -27,7 +28,16 @@ def main():
     user_email = conf["User Email Address"]
     api_token = conf["Api Token"]
     server_address = conf["Server Address"]
-    zendesk = ZendeskManager(user_email, api_token, server_address)
+    verify_ssl: bool = extract_configuration_param(
+        siemplify,
+        provider_name="Zendesk",
+        param_name="Verify SSL",
+        is_mandatory=False,
+        input_type=bool,
+        default_value=True,
+        print_value=True,
+    )
+    zendesk = ZendeskManager(user_email, api_token, server_address, verify_ssl=verify_ssl)
 
     ticket_id = siemplify.parameters["Ticket ID"]
     macro_name = siemplify.parameters["Macro Title"]

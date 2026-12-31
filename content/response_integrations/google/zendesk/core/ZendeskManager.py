@@ -59,13 +59,13 @@ class ZendeskManager:
     depending on user plan and the endpoint.
     """
 
-    def __init__(self, email, api_token, server_address):
+    def __init__(self, email: str, api_token: str, server_address: str, *, verify_ssl: bool = True) -> None:
         self.url = BASE_URL.format(server_address)
 
         self.session = requests.session()
         # This is an SSL-only API
-        self.session.verify = False
-        self.session.headers = HEADERS
+        self.session.verify = verify_ssl
+        self.session.headers = HEADERS.copy()
         # Create token and insert it to the header.
         self.session.headers.update(
             {
