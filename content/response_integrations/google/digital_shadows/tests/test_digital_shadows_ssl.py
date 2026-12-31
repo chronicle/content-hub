@@ -37,10 +37,6 @@ def test_manager_honors_explicit_verify_ssl(*, verify_ssl: bool) -> None:
     """Verify DigitalShadowsManager honors explicit verify_ssl values."""
     dummy_cred = "placeholder"
     with patch.object(DigitalShadowsManager, "test_connectivity", return_value=True):
-        manager = DigitalShadowsManager(
-            dummy_cred,
-            dummy_cred,
-            verify_ssl=verify_ssl,
-        )
+        manager = DigitalShadowsManager(dummy_cred, dummy_cred, verify_ssl=verify_ssl)
 
     assert manager.session.verify is verify_ssl

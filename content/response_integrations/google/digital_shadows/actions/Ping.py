@@ -44,7 +44,7 @@ def main():
         input_type=str,
     )
 
-    verify_ssl = extract_configuration_param(
+    verify_ssl: bool = extract_configuration_param(
         siemplify,
         provider_name=INTEGRATION_NAME,
         param_name="Verify SSL",
@@ -58,7 +58,7 @@ def main():
 
     try:
         # If no exception occur - then connection is successful
-        manager = DigitalShadowsManager(api_key, api_secret, verify_ssl=verify_ssl)
+        DigitalShadowsManager(api_key, api_secret, verify_ssl=verify_ssl)
         output_message = "Connection Established"
         status = EXECUTION_STATE_COMPLETED
         result_value = "true"

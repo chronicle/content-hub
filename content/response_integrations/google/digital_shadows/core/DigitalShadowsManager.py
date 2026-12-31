@@ -77,6 +77,7 @@ class DigitalShadowsManager:
         self,
         api_key: str,
         api_secret: str,
+        *,
         verify_ssl: bool = True,
         siemplify_logger: object = None,
     ) -> None:
