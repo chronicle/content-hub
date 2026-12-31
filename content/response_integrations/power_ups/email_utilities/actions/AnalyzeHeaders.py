@@ -20,6 +20,7 @@ import ipaddress
 import json
 import re
 import socket
+from typing import TYPE_CHECKING
 
 import checkdmarc
 import dns.resolver
@@ -27,12 +28,22 @@ import pydnsbl
 import tldextract
 from dateutil.parser import parse
 from ipwhois import IPWhois
-from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED
+from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
 from soar_sdk.SiemplifyAction import SiemplifyAction
 from soar_sdk.SiemplifyUtils import output_handler
 
 from ..core import EmailParserRouting, EmailUtilitiesManager
 from ..core.IpLocation import DbIpCity
+
+if TYPE_CHECKING:
+    from TIPCommon.types import SingleJson
+
+FROM_HEADER_MISSING_REASON: str = 'The "From" header is missing from the provided headers'
+FROM_DOMAIN_NOT_FOUND_REASON: str = 'No domain could be extracted from the "From" header'
+DOMAIN_CHECKS_SKIPPED_MESSAGE: str = (
+    "{reason}, so the domain based checks (SPF, DMARC, MX and DNSSEC) were skipped. "
+    "The relay, DKIM and ARC analysis was still performed."
+)
 
 
 def ip_in_subnetwork(ip_address, subnetwork):
@@ -153,6 +164,9 @@ def getAuthVal(a, data, rex=r"(\w+)\b"):
 
 
 def return_domain(email):
+    if not email or not isinstance(email, str):
+        return None
+
     f_domain = re.search("<(.*?)>", email)
 
     if f_domain:
@@ -160,7 +174,7 @@ def return_domain(email):
     else:
         domain = re.search("@(.*)", email)
 
-    if domain is None:
+    if domain is None or not domain.group(1).strip():
         return None
     return domain.group(1)
 
@@ -318,7 +332,9 @@ def coalesce(input_dict, *arg):
     for el in arg:
         if el in input_dict:
             if isinstance(input_dict[el], list):
-                return input_dict[el][0]
+                if input_dict[el]:
+                    return input_dict[el][0]
+                continue
             return input_dict[el]
     return None
 
@@ -329,6 +345,7 @@ def buildResult(header, siemplify):
     :param mail_data:
     :return:
     """
+    header = {name: values for name, values in header.items() if values}
     result = {
         "From": coalesce(header, "from"),
         "To": coalesce(header, "to", "delivered-to"),
@@ -337,10 +354,13 @@ def buildResult(header, siemplify):
         "Date": coalesce(header, "date"),
     }
     result["FromDomain"] = return_domain(result["From"])
+    has_from_domain = result["FromDomain"] is not None
 
-    ext = tldextract.extract(result["FromDomain"])
-
-    result["FromParentDomain"] = f"{ext.domain}.{ext.suffix}"
+    if has_from_domain:
+        ext = tldextract.extract(result["FromDomain"])
+        result["FromParentDomain"] = f"{ext.domain}.{ext.suffix}"
+    else:
+        result["FromParentDomain"] = None
     result["MFromDomain"] = return_domain(coalesce(header, "return-path", "from"))
     try:
         dmarc_sig = coalesce(header, "authentication-results")
@@ -357,9 +377,10 @@ def buildResult(header, siemplify):
             result["SPFDomain"] = res.group(1)
     except Exception:
         pass
-    domain_check = checkdmarc.check_domains(
-        [result["FromDomain"]],
-        include_tag_descriptions=True,
+    domain_check: SingleJson = (
+        checkdmarc.check_domains([result["FromDomain"]], include_tag_descriptions=True)
+        if has_from_domain
+        else {}
     )
     result["SPF"] = domain_check.get("spf")
     result["DMARC"] = domain_check.get("dmarc")
@@ -411,6 +432,11 @@ def buildResult(header, siemplify):
     except Exception:
         pass
 
+    if not has_from_domain:
+        result["SPF"] = {"Auth": False}
+        result["StrongSPF"] = False
+        return result
+
     try:
         result["SPF"]["Auth"] = ip_check(result["SourceServerIP"], result["FromDomain"])
     except Exception:
@@ -440,9 +466,28 @@ def main(siemplify):
     result_value = (
         None  # Set a simple result value, used for playbook if\else and placeholders.
     )
-    h = json.loads(headers_json)
+    try:
+        h: object = json.loads(headers_json)
+    except (json.JSONDecodeError, TypeError) as err:
+        output_message = f"Failed to parse 'Headers JSON' parameter: {err}"
+        siemplify.LOGGER.error(output_message)
+        siemplify.end(output_message, result_value, EXECUTION_STATE_FAILED)
+        return
+
+    if not isinstance(h, dict):
+        output_message = (
+            "Failed to parse 'Headers JSON' parameter: expected a JSON object."
+        )
+        siemplify.LOGGER.error(output_message)
+        siemplify.end(output_message, result_value, EXECUTION_STATE_FAILED)
+        return
 
     headers_res = buildResult(h, siemplify)
+    if headers_res["FromDomain"] is None:
+        reason = FROM_HEADER_MISSING_REASON
+        if headers_res["From"]:
+            reason = FROM_DOMAIN_NOT_FOUND_REASON
+        output_message = DOMAIN_CHECKS_SKIPPED_MESSAGE.format(reason=reason)
     # print(json.dumps(headers_res, indent=4, sort_keys=True, default=str))
     siemplify.result.add_result_json(headers_res)
     siemplify.result.add_json("Headers", headers_res)

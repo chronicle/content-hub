@@ -32,6 +32,10 @@ from .constants import (
     ACTION_TOKEN_DB_KEY,
     ACTION_TOKEN_FILE_NAME,
     ACTION_TOKEN_IDENTIFIER,
+    CONFIG_HASH_ALGORITHM,
+    CONFIG_HASH_ITERATIONS,
+    CONFIG_HASH_KEY_LENGTH,
+    CONFIG_HASH_SALT_DOMAIN,
     TOKEN_FULL_PATH,
 )
 
@@ -63,6 +67,8 @@ class McAfeeESMSession(requests.Session):
         self.siemplify_logger = siemplify_logger
         self.use_aes_encryption = use_aes_encryption
         self.encryption = McAfeeESMEncryption()
+        self._cached_config_inputs: tuple[str, str, str] | None = None
+        self._cached_hashed_configs: str | None = None
 
     def get_token_full_path(self) -> str:
         """
@@ -101,14 +107,36 @@ class McAfeeESMSession(requests.Session):
         return CONNECTOR_TOKEN_DB_KEY.format(hashed_configs=self.get_hashed_configs())
 
     def get_hashed_configs(self) -> str:
-        """
-        Get hashed configs
+        """Derive a PBKDF2-HMAC-SHA256 cache key for the session configuration.
+
         Returns:
-            (str)
+            64-character lowercase hexadecimal digest.
+
         """
-        return hashlib.sha512(
-            f"{self.esm_username}{self.esm_password}{self.esm_api_root}".encode("utf-8")
-        ).hexdigest()
+        config_inputs = (self.esm_username, self.esm_password, self.esm_api_root)
+        if (
+            self._cached_hashed_configs is not None
+            and self._cached_config_inputs == config_inputs
+        ):
+            return self._cached_hashed_configs
+
+        # A deterministic per-(username, api_root) domain-separated salt is required
+        # so cache lookups remain stable across runs while preventing concatenation
+        # collisions and cross-instance precomputation.
+        salt = json.dumps(
+            [CONFIG_HASH_SALT_DOMAIN, self.esm_username, self.esm_api_root],
+            separators=(",", ":"),
+        ).encode("utf-8")
+        hashed_configs = hashlib.pbkdf2_hmac(
+            CONFIG_HASH_ALGORITHM,
+            self.esm_password.encode("utf-8"),
+            salt,
+            CONFIG_HASH_ITERATIONS,
+            dklen=CONFIG_HASH_KEY_LENGTH,
+        ).hex()
+        self._cached_config_inputs = config_inputs
+        self._cached_hashed_configs = hashed_configs
+        return hashed_configs
 
     def request(self, method: str, url: str, **kwargs: str) -> requests.Response:
         """

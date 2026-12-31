@@ -15,12 +15,50 @@
 from __future__ import annotations
 
 import abc
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from pathlib import Path
 
+    import requests
+
     from mp.core.custom_types import SingleJson
+
+_ATTACHED_DELETE_STATUS: int = 2
+
+
+def raise_for_failed_delete_response(resp: requests.Response) -> None:
+    """Raise RuntimeError if a DeleteWorkflows HTTP 200 payload reports per-item failures.
+
+    Args:
+        resp: HTTP response returned by the playbook deletion endpoint.
+
+    Raises:
+        RuntimeError: If any workflow item failed deletion or is attached to a case.
+
+    """
+    try:
+        body: Any = resp.json()
+    except ValueError:
+        return
+    raw_results: Any = body.get("results") if isinstance(body, dict) else (body if isinstance(body, list) else None)
+    if not isinstance(raw_results, list):
+        return
+    failures: list[str] = []
+    for item in raw_results:
+        if not isinstance(item, dict):
+            continue
+        status: Any = item.get("status")
+        is_attached: bool = (isinstance(status, str) and status.strip().upper() == "ATTACHED") or (
+            isinstance(status, int) and not isinstance(status, bool) and status == _ATTACHED_DELETE_STATUS
+        )
+        if item.get("failed") is True or is_attached:
+            wf_id: str = str(item.get("identifier") or "<unknown>")
+            err_msg: str = str(item.get("errorMessage") or f"status={status}")
+            failures.append(f"{wf_id} ({err_msg})")
+    if failures:
+        msg: str = f"Failed to delete workflow(s): {', '.join(failures)}"
+        raise RuntimeError(msg)
 
 
 class DevEnvClient(abc.ABC):
@@ -54,7 +92,7 @@ class DevEnvClient(abc.ABC):
         """Upload an integration package to the backend."""
 
     @abc.abstractmethod
-    def download_integration(self, integration_name: str) -> bytes:
+    def download_integration(self, integration_name: str, *, is_staging: bool = False) -> bytes:
         """Download an integration package as raw ZIP bytes."""
 
     @abc.abstractmethod
@@ -68,3 +106,31 @@ class DevEnvClient(abc.ABC):
     @abc.abstractmethod
     def download_playbook(self, playbook_identifier: str) -> SingleJson:
         """Download a playbook definition by identifier."""
+
+    @abc.abstractmethod
+    def list_playbook_categories(self) -> list[SingleJson]:
+        """List all playbook categories (folders) in the backend."""
+
+    @abc.abstractmethod
+    def create_playbook_category(self, name: str) -> SingleJson:
+        """Create a new playbook category (folder) in the backend."""
+
+    @abc.abstractmethod
+    def move_playbooks_to_category(self, category_id: int, identifiers: list[str]) -> None:
+        """Move one or more playbooks to the specified category ID."""
+
+    @abc.abstractmethod
+    def get_playbook_full_info(self, playbook_identifier: str) -> SingleJson:
+        """Fetch full workflow definition details by identifier."""
+
+    @abc.abstractmethod
+    def save_playbook_definition(self, workflow_definition: SingleJson) -> SingleJson:
+        """Save or update a workflow definition in place."""
+
+    @abc.abstractmethod
+    def delete_playbooks(self, identifiers: list[str]) -> None:
+        """Delete one or more playbooks or blocks by identifier."""
+
+    @abc.abstractmethod
+    def list_integration_instances(self, integration_id: str = "-") -> list[SingleJson]:
+        """List integration instances for a given integration identifier or all ('-')."""

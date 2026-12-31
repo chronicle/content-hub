@@ -58,7 +58,7 @@ class WizIncidentComment:
             str: The comment text.
 
         """
-        return self.raw_comment.get("text", "")
+        return self.raw_comment.get("body") or self.raw_comment.get("text") or ""
 
 
 @dataclasses.dataclass(slots=True)
@@ -103,8 +103,12 @@ class Issue(BaseModel):
             An Issue instance.
 
         """
-        notes = json_data.get("notes") or []
-        comments = [WizIncidentComment(note) for note in notes]
+        raw_comments = json_data.get("comments")
+        if raw_comments is None:
+            raw_comments = json_data.get("notes") or []
+        comments = [
+            WizIncidentComment(comment) for comment in raw_comments if isinstance(comment, dict)
+        ]
         tickets_json = json_data.get("serviceTickets") or []
         service_tickets = [WizServiceTicket.from_json(ticket) for ticket in tickets_json]
         return cls(

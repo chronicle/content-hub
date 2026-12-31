@@ -305,7 +305,7 @@ class JiraManager:
         has_next_page = True
 
         while has_next_page:
-            raw_batch: SingleJson = self.jira.enhanced_search_issues(
+            raw_batch: SingleJson = self.jira.search_issues_by_jql_v3(
                 jql_str=query,
                 max_results=MAX_RESULTS,
                 next_page_token=next_page_token,

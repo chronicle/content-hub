@@ -42,7 +42,7 @@ if TYPE_CHECKING:
 
 class BuiltPlaybookWidgetMetadata(TypedDict):
     Title: str
-    Description: str
+    Description: str | None
     Identifier: str
     Order: int
     TemplateIdentifier: str
@@ -61,7 +61,7 @@ class BuiltPlaybookWidgetMetadata(TypedDict):
 
 class NonBuiltPlaybookWidgetMetadata(TypedDict):
     title: str
-    description: str
+    description: str | None
     identifier: str
     order: int
     template_identifier: str
@@ -80,7 +80,7 @@ class NonBuiltPlaybookWidgetMetadata(TypedDict):
 
 class PlaybookWidgetMetadata(ComponentMetadata[BuiltPlaybookWidgetMetadata, NonBuiltPlaybookWidgetMetadata]):
     title: str
-    description: str
+    description: str | None = None
     identifier: str
     order: int
     template_identifier: str
@@ -147,7 +147,7 @@ class PlaybookWidgetMetadata(ComponentMetadata[BuiltPlaybookWidgetMetadata, NonB
         raw_conditions_group: BuiltConditionGroup | None = built.get("ConditionsGroup")
         return cls(
             title=built["Title"],
-            description=built["Description"],
+            description=built.get("Description"),
             identifier=built["Identifier"],
             order=built["Order"],
             template_identifier=built["TemplateIdentifier"],
@@ -177,7 +177,7 @@ class PlaybookWidgetMetadata(ComponentMetadata[BuiltPlaybookWidgetMetadata, NonB
         raw_conditions_group: NonBuiltConditionGroup | None = non_built.get("conditions_group")
         return cls(
             title=non_built["title"],
-            description=non_built["description"],
+            description=non_built.get("description"),
             identifier=non_built["identifier"],
             order=non_built["order"],
             template_identifier=non_built["template_identifier"],

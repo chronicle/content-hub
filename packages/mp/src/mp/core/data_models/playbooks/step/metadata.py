@@ -41,7 +41,7 @@ class BuiltStep(TypedDict):
     IsAutomatic: bool
     Name: str
     IsSkippable: bool
-    Description: str
+    Description: str | None
     ActionProvider: str
     ActionName: str
     Type: int
@@ -58,7 +58,7 @@ class BuiltStep(TypedDict):
 
 class NonBuiltStep(TypedDict):
     name: str
-    description: str
+    description: str | None
     identifier: str
     original_step_id: str
     playbook_id: str
@@ -101,7 +101,7 @@ class Step(ComponentMetadata[BuiltStep, NonBuiltStep]):
     """Represents a step in a playbook."""
 
     name: str
-    description: str
+    description: str | None = None
     identifier: str
     original_step_id: str
     playbook_id: str
@@ -177,7 +177,7 @@ class Step(ComponentMetadata[BuiltStep, NonBuiltStep]):
     def _from_built(cls, file_name: str, built: BuiltStep) -> Self:
         return cls(
             name=built["Name"],
-            description=built["Description"],
+            description=built.get("Description"),
             identifier=built["Identifier"],
             original_step_id=built["OriginalStepIdentifier"],
             playbook_id=built["ParentWorkflowIdentifier"],
@@ -209,7 +209,7 @@ class Step(ComponentMetadata[BuiltStep, NonBuiltStep]):
     def _from_non_built(cls, file_name: str, non_built: NonBuiltStep) -> Self:
         return cls(
             name=non_built["name"],
-            description=non_built["description"],
+            description=non_built.get("description"),
             identifier=non_built["identifier"],
             original_step_id=non_built["original_step_id"],
             playbook_id=non_built["playbook_id"],

@@ -12,11 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from __future__ import annotations
+
 from typing import cast
 
 import pytest
 
-from mp.core.data_models.playbooks.step.metadata import Step
+from mp.core.data_models.playbooks.step.metadata import BuiltStep, NonBuiltStep, Step, StepType
 from mp.core.data_models.playbooks.step.step_debug_data import (
     BuiltStepDebugData,
     NonBuiltStepDebugData,
@@ -212,3 +214,27 @@ class TestStepDataModel:
 
     def test_to_non_built_with_none_values(self) -> None:
         assert STEP_WITH_NONE.to_non_built() == NON_BUILT_STEP_WITH_NONE
+
+    def test_output_step_with_null_and_omitted_description_round_trip(self) -> None:
+        built_output_null: BuiltStep = {
+            **BUILT_STEP_WITH_NONE,
+            "Name": "Output",
+            "InstanceName": "Output_1",
+            "ActionProvider": "Flow",
+            "ActionName": "OutputAction",
+            "Type": StepType.OUTPUT.value,
+            "Description": None,
+        }
+        step: Step = Step.from_built("", built_output_null)
+        assert step.type_ is StepType.OUTPUT
+        assert step.description is None
+
+        non_built: NonBuiltStep = step.to_non_built()
+        assert non_built["description"] is None
+        assert Step.from_non_built("", non_built).to_built() == built_output_null
+
+        omitted_built = cast("BuiltStep", {k: v for k, v in built_output_null.items() if k != "Description"})
+        assert Step.from_built("", omitted_built).description is None
+
+        omitted_non_built = cast("NonBuiltStep", {k: v for k, v in non_built.items() if k != "description"})
+        assert Step.from_non_built("", omitted_non_built).description is None
