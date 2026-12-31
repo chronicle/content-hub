@@ -15,8 +15,8 @@
 from __future__ import annotations
 
 import copy
+from typing import TYPE_CHECKING
 
-import pytest
 from TIPCommon.base.action import ExecutionState, EntityTypesEnum
 from TIPCommon.types import SingleJson
 
@@ -34,6 +34,9 @@ from microsoft_defender_atp.tests.core.session import (
 from integration_testing.common import create_entity
 from integration_testing.platform.script_output import MockActionOutput
 from integration_testing.set_meta import set_metadata
+
+if TYPE_CHECKING:
+    import pytest
 
 
 USER_ENTITY: EntityTypesEnum = create_entity(
@@ -176,9 +179,7 @@ def test_get_user_related_alerts_uses_graph_api_with_graph_api_root(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Test that the Graph (V2) manager is still used when Graph API Root is set."""
-    clients = common.capture_api_clients(
-        monkeypatch, GetUserRelatedAlerts.GetUserRelatedAlerts
-    )
+    clients = common.capture_api_clients(monkeypatch, GetUserRelatedAlerts.GetUserRelatedAlerts)
     microsoft_defender_atp.add_user_related_alert(
         {
             **copy.deepcopy(common.MOCK_DATA["success_alert_data"]),
@@ -211,9 +212,7 @@ def test_get_user_related_alerts_uses_defender_api_without_graph_api_root(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Test that the Defender (V1) manager is used when Graph API Root is not set."""
-    clients = common.capture_api_clients(
-        monkeypatch, GetUserRelatedAlerts.GetUserRelatedAlerts
-    )
+    clients = common.capture_api_clients(monkeypatch, GetUserRelatedAlerts.GetUserRelatedAlerts)
     microsoft_defender_atp.add_user_related_alert(
         common.MOCK_DATA["success_alert_data"]
     )

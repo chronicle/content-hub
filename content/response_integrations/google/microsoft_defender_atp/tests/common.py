@@ -25,7 +25,10 @@ if TYPE_CHECKING:
     from typing import NoReturn
 
     import pytest
+    from integration_testing.requests.session import MockSession
     from TIPCommon.types import SingleJson
+
+    from ..core.base_action import BaseAction
 
 INTEGRATION_PATH = pathlib.Path(__file__).parent.parent
 
@@ -43,7 +46,7 @@ DEFENDER_MANAGER_NAME: str = "MicrosoftDefenderATPManager"
 GRAPH_MANAGER_NAME: str = "MicrosoftDefenderATPManagerV2"
 
 
-def capture_api_clients(monkeypatch: pytest.MonkeyPatch, action_class: type) -> list[object]:
+def capture_api_clients(monkeypatch: pytest.MonkeyPatch, action_class: type[BaseAction]) -> list[object]:
     """Record every API client the action class creates, returning the live list."""
     clients: list[object] = []
     init_api_clients = action_class._init_api_clients
@@ -61,7 +64,7 @@ def client_names(clients: list[object]) -> list[str]:
     return [type(client).__name__ for client in clients]
 
 
-def token_scopes(script_session: object) -> list[str]:
+def token_scopes(script_session: MockSession) -> list[str]:
     """Return the OAuth scopes of every token request the session received."""
     return [
         (record.request.kwargs.get("data") or {}).get("scope", "")
@@ -70,13 +73,14 @@ def token_scopes(script_session: object) -> list[str]:
     ]
 
 
-def request_urls(script_session: object) -> list[str]:
+def request_urls(script_session: MockSession) -> list[str]:
     """Return the host and path of every non-token request the session received."""
     return [
         f"{record.request.url.netloc}{record.request.url.path}"
         for record in script_session.request_history
         if not record.request.url.path.endswith("/token")
     ]
+
 
 SUMMARY_LINE_PATTERN: re.Pattern[str] = re.compile(
     r"ACTION_RESULT_SUMMARY v=1 outcome=(SUCCESS|PARTIAL_SUCCESS|FAILURE) error_type=[A-Z_]+ "

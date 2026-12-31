@@ -16,8 +16,8 @@ from __future__ import annotations
 
 import copy
 import datetime
+from typing import TYPE_CHECKING
 
-import pytest
 from TIPCommon.base.action import ExecutionState, EntityTypesEnum
 from TIPCommon.consts import NUM_OF_MILLI_IN_SEC
 
@@ -30,6 +30,9 @@ from microsoft_defender_atp.tests.core.session import (
 from integration_testing.common import create_entity
 from integration_testing.platform.script_output import MockActionOutput
 from integration_testing.set_meta import set_metadata
+
+if TYPE_CHECKING:
+    import pytest
 
 SCRIPT_DEADLINE_TIME: datetime.datetime = datetime.datetime.now() + datetime.timedelta(
     minutes=10
@@ -194,7 +197,6 @@ def test_execute_live_response_command_adopt_existing(
     assert action_output.results.execution_state == ExecutionState.IN_PROGRESS
 
 
-
 @set_metadata(
     integration_config=common.GRAPH_CONFIG,
     parameters=DEFAULT_PARAMS,
@@ -212,9 +214,7 @@ def test_execute_live_response_command_uses_defender_api_with_graph_api_root(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Test that the Defender (V1) manager is used even if Graph API Root is set."""
-    clients = common.capture_api_clients(
-        monkeypatch, ExecuteLiveResponseCommand.ExecuteLiveResponseCommandAction
-    )
+    clients = common.capture_api_clients(monkeypatch, ExecuteLiveResponseCommand.ExecuteLiveResponseCommandAction)
     monkeypatch.setattr(ExecuteLiveResponseCommand.time, "sleep", lambda _: None)
     microsoft_defender_atp.add_machine(copy.deepcopy(common.MOCK_DATA["machine_data"]))
 

@@ -129,7 +129,7 @@ def main(is_test_run):
         print_value=True,
     )
 
-    verify_ssl = extract_connector_param(
+    verify_ssl: bool = extract_connector_param(
         siemplify,
         param_name="Verify SSL",
         input_type=bool,

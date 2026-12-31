@@ -15,8 +15,8 @@
 from __future__ import annotations
 
 import copy
+from typing import TYPE_CHECKING
 
-import pytest
 from TIPCommon.base.action import ExecutionState, EntityTypesEnum
 from TIPCommon.types import SingleJson
 
@@ -32,6 +32,9 @@ from microsoft_defender_atp.tests.core.session import (
 from integration_testing.common import create_entity
 from integration_testing.platform.script_output import MockActionOutput
 from integration_testing.set_meta import set_metadata
+
+if TYPE_CHECKING:
+    import pytest
 
 
 HOSTNAME_ENTITY: EntityTypesEnum = create_entity(
@@ -153,16 +156,10 @@ def test_get_machine_vulnerabilities_uses_defender_api_with_graph_api_root(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Test that the Defender (V1) manager is used even if Graph API Root is set."""
-    clients = common.capture_api_clients(
-        monkeypatch, GetMachineVulnerabilities.GetMachineVulnerabilities
-    )
+    clients = common.capture_api_clients(monkeypatch, GetMachineVulnerabilities.GetMachineVulnerabilities)
     microsoft_defender_atp.add_machine(copy.deepcopy(common.MOCK_DATA["machine_data"]))
-    microsoft_defender_atp.add_machine(
-        copy.deepcopy(common.MOCK_DATA["machine_data_ip"])
-    )
-    microsoft_defender_atp.add_vulnerability(
-        copy.deepcopy(common.MOCK_DATA["vulnerability"])
-    )
+    microsoft_defender_atp.add_machine(copy.deepcopy(common.MOCK_DATA["machine_data_ip"]))
+    microsoft_defender_atp.add_vulnerability(copy.deepcopy(common.MOCK_DATA["vulnerability"]))
 
     GetMachineVulnerabilities.main()
 
