@@ -21,7 +21,7 @@ def _requests(session: MakeSession) -> list[MockRequest]:
     return [r.request for r in session.request_history if r.request.method.value == "GET"]
 
 
-def test_search_audit_logs_retries_and_reads_all_pages(
+def test_search_audit_logs_retries(
     run: Callable[..., None], script_session: MakeSession, action_output: MockActionOutput, product: Make
 ) -> None:
     product.add_answer({}, status=429)
@@ -51,6 +51,14 @@ def test_search_audit_logs_retries_and_reads_all_pages(
     # The mock session does not record the lost connection.
     assert len(calls) == 2
     assert all(r.url.path == "/api/v2/audit-logs/v2/organization/test-value" for r in calls)
+
+
+def test_search_audit_logs_accepts_a_null_answer(
+    run: Callable[..., None], action_output: MockActionOutput, product: Make
+) -> None:
+    product.add_answer(None)
+    run(search_audit_logs, PARAMETERS)
+    assert "NoneType" not in action_output.results.output_message
 
 
 def test_search_audit_logs_refuses_a_wrong_period(run: Callable[..., None], action_output: MockActionOutput) -> None:
