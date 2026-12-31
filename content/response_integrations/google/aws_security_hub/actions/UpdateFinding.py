@@ -59,6 +59,16 @@ def main():
         is_mandatory=True,
     )
 
+    verify_ssl: bool = extract_configuration_param(
+        siemplify,
+        provider_name=INTEGRATION_NAME,
+        param_name="Verify SSL",
+        is_mandatory=False,
+        input_type=bool,
+        default_value=True,
+        print_value=True,
+    )
+
     finding_id = extract_action_param(
         siemplify, param_name="ID", is_mandatory=True, print_value=True
     )
@@ -168,6 +178,7 @@ def main():
             aws_access_key=aws_access_key,
             aws_secret_key=aws_secret_key,
             aws_default_region=aws_default_region,
+            verify_ssl=verify_ssl,
         )
         hub_client.test_connectivity()  # this validates the credentials
         siemplify.LOGGER.info("Successfully connected to AWS Security Hub service")
