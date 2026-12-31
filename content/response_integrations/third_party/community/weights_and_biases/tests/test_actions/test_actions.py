@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import requests
 from integration_testing.platform.script_output import MockActionOutput
 from integration_testing.request import MockRequest
 from TIPCommon.base.action import ExecutionState
@@ -27,6 +28,7 @@ def test_search_audit_logs_retries_and_reads_all_pages(
     product: WeightsAndBiases,
 ) -> None:
     product.add_answer({}, status=429)
+    product.add_answer(requests.ConnectionError("reset"))
     product.add_answer({
         "audit_logs": [
             {
@@ -58,9 +60,18 @@ def test_search_audit_logs_retries_and_reads_all_pages(
     assert action_output.results.execution_state == ExecutionState.COMPLETED
     assert action_output.results.output_message.startswith("Found 2 audit log entries")
     assert len(action_output.results.json_output.json_result) == 2
-    requests = _requests(script_session)
-    assert len(requests) == 3
-    assert all(r.url.path == "/audit_logs" for r in requests)
+    calls = _requests(script_session)
+    # The mock session does not record the lost connection.
+    assert len(calls) == 3
+    assert all(r.url.path == "/audit_logs" for r in calls)
+
+
+def test_search_audit_logs_accepts_a_null_answer(
+    run: Callable[..., None], action_output: MockActionOutput, product: WeightsAndBiases
+) -> None:
+    product.add_answer(None)
+    run(search_audit_logs, PARAMETERS)
+    assert "NoneType" not in action_output.results.output_message
 
 
 def test_search_audit_logs_refuses_a_wrong_period(run: Callable[..., None], action_output: MockActionOutput) -> None:
