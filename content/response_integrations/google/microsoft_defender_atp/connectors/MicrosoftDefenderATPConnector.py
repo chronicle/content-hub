@@ -129,6 +129,15 @@ def main(is_test_run):
         print_value=True,
     )
 
+    verify_ssl = extract_connector_param(
+        siemplify,
+        param_name="Verify SSL",
+        input_type=bool,
+        default_value=True,
+        is_mandatory=False,
+        print_value=True,
+    )
+
     offset_hours = extract_connector_param(
         siemplify,
         param_name="Offset Time In Hours",
@@ -191,6 +200,7 @@ def main(is_test_run):
         tenant_id=tenant_id,
         resource=resource,
         login_api_root=login_api_root,
+        verify_ssl=verify_ssl,
     )
 
     siem_client = MicrosoftDefenderATPManager(
@@ -199,6 +209,7 @@ def main(is_test_run):
         tenant_id=tenant_id,
         resource="https://graph.windows.net",
         login_api_root=login_api_root,
+        verify_ssl=verify_ssl,
     )
 
     if is_test_run:
