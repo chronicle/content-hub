@@ -39,10 +39,20 @@ def main():
         input_type=str,
     )
 
+    verify_ssl: bool = extract_configuration_param(
+        siemplify,
+        provider_name=INTEGRATION_NAME,
+        param_name="Verify SSL",
+        is_mandatory=False,
+        input_type=bool,
+        default_value=True,
+        print_value=True,
+    )
+
     siemplify.LOGGER.info("----------------- Main - Started -----------------")
 
     try:
-        autofocus_manager = AutoFocusManager(api_key)
+        autofocus_manager = AutoFocusManager(api_key, verify_ssl=verify_ssl)
         autofocus_manager.test_connectivity()
 
         # If no exception occur - then connection is successful

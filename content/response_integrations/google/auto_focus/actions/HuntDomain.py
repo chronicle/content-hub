@@ -53,6 +53,16 @@ def main():
         input_type=str,
     )
 
+    verify_ssl: bool = extract_configuration_param(
+        siemplify,
+        provider_name=INTEGRATION_NAME,
+        param_name="Verify SSL",
+        is_mandatory=False,
+        input_type=bool,
+        default_value=True,
+        print_value=True,
+    )
+
     siemplify.LOGGER.info("----------------- Main - Started -----------------")
 
     successful_entities = []
@@ -62,7 +72,7 @@ def main():
     output_message = ""
 
     try:
-        autofocus_manager = AutoFocusManager(api_key)
+        autofocus_manager = AutoFocusManager(api_key, verify_ssl=verify_ssl)
 
         for entity in siemplify.target_entities:
             try:
@@ -146,6 +156,16 @@ def async_action():
         input_type=str,
     )
 
+    verify_ssl: bool = extract_configuration_param(
+        siemplify,
+        provider_name=INTEGRATION_NAME,
+        param_name="Verify SSL",
+        is_mandatory=False,
+        input_type=bool,
+        default_value=True,
+        print_value=True,
+    )
+
     results_limit = extract_configuration_param(
         siemplify,
         provider_name=INTEGRATION_NAME,
@@ -172,7 +192,7 @@ def async_action():
     all_completed = True
 
     try:
-        autofocus_manager = AutoFocusManager(api_key)
+        autofocus_manager = AutoFocusManager(api_key, verify_ssl=verify_ssl)
 
         # Check if tasks have all completed
         for entity_identifier, hunt in list(hunts.items()):
