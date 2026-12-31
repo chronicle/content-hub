@@ -22,7 +22,7 @@ from TIPCommon.extraction import extract_action_param
 from TIPCommon.transformation import string_to_multi_value, convert_list_to_comma_string
 from TIPCommon.types import SingleJson
 from TIPCommon.utils import get_entity_original_identifier
-from ..core import constants
+from ..core import constants, exceptions
 from ..core.NmapManager import NmapManager, NmapScanResult
 from ..core import utils
 
@@ -77,7 +77,11 @@ class ScanEntities(Action):
         return NmapManager(self.soar_action)
 
     def _validate_params(self) -> None:
-        utils.validate_ip_address(self.params.ip_address)
+        hostnames = self.params.hostname or []
+        ip_addresses = self.params.ip_address or []
+        for hostname in hostnames:
+            utils.validate_nmap_target(hostname)
+        utils.validate_ip_address(ip_addresses)
         utils.validate_nmap_root_required_options(self.params.options)
 
     def _perform_action(self, _) -> None:
@@ -91,14 +95,21 @@ class ScanEntities(Action):
         self.result_value = bool(self.successful_scans)
 
     def _get_in_scope_entities(self) -> list[str]:
-        return [
-            get_entity_original_identifier(entity)
-            for entity in self.soar_action.target_entities
-            if entity.entity_type in self.supported_entity_types
-        ]
+        valid_entities: list[str] = []
+        for entity in self.soar_action.target_entities:
+            if entity.entity_type not in self.supported_entity_types:
+                continue
+            original_id = get_entity_original_identifier(entity)
+            try:
+                valid_entities.append(utils.validate_nmap_target(original_id))
+            except exceptions.NmapValidationError as err:
+                self.logger.warn(
+                    f"Skipping entity '{original_id}' due to validation error: {err}"
+                )
+        return valid_entities
 
     def _gather_targets(self) -> list[str]:
-        return self.params.ip_address + self.params.hostname + self.in_scope_entities
+        return (self.params.ip_address or []) + (self.params.hostname or []) + self.in_scope_entities
 
     def _run_scans(self, targets: list[str]) -> None:
         for target in targets:
@@ -155,7 +166,14 @@ class ScanEntities(Action):
         for entity in self.soar_action.target_entities:
             if entity.entity_type not in self.supported_entity_types:
                 continue
-            original_id = get_entity_original_identifier(entity)
+            raw_id = get_entity_original_identifier(entity)
+            try:
+                original_id = utils.validate_nmap_target(raw_id)
+            except exceptions.NmapValidationError as err:
+                self.logger.warn(
+                    f"Skipping enrichment for invalid entity '{raw_id}': {err}"
+                )
+                continue
             if original_id in self.scan_results:
                 entity.additional_properties.update(
                     self.scan_results[original_id]["enrichment_data"]
