@@ -44,7 +44,7 @@ class APIVoidManager:
     APIVoid Manager
     """
 
-    def __init__(self, api_root, api_key, verify_ssl=False):
+    def __init__(self, api_root: str, api_key: str, verify_ssl: bool = True) -> None:
         self.api_root = api_root
         self.api_key = api_key
         self.session = requests.Session()
