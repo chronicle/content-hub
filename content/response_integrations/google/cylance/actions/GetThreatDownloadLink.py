@@ -64,6 +64,16 @@ def main():
         is_mandatory=True,
     )
 
+    verify_ssl: bool = extract_configuration_param(
+        siemplify,
+        provider_name=PROVIDER_NAME,
+        param_name="Verify SSL",
+        is_mandatory=False,
+        input_type=bool,
+        default_value=True,
+        print_value=True,
+    )
+
     threat_hashes = extract_action_param(
         siemplify, param_name="Threat SHA256 Hash", print_value=True
     )
@@ -94,7 +104,11 @@ def main():
 
         # Create manager instance
         manager = CylanceManager(
-            server_address, application_id, application_secret, tenant_identifier
+            server_address,
+            application_id,
+            application_secret,
+            tenant_identifier,
+            verify_ssl=verify_ssl,
         )
 
         if hashes_list or target_entities:

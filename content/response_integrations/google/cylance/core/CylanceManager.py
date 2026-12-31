@@ -76,11 +76,19 @@ class CylanceManager:
     Cylance Manager
     """
 
-    def __init__(self, server_address, app_id, app_secret, tenant_identifier):
+    def __init__(
+        self,
+        server_address: str,
+        app_id: str,
+        app_secret: str,
+        tenant_identifier: str,
+        *,
+        verify_ssl: bool = True,
+    ) -> None:
         self.server_address = server_address
         self.session = requests.Session()
-        self.session.verify = False
-        self.session.headers = HEADERS
+        self.session.verify = verify_ssl
+        self.session.headers = HEADERS.copy()
         self.access_token = self.get_authentication_access_token(
             app_id, app_secret, tenant_identifier
         )

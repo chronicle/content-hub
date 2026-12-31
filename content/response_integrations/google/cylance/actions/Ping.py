@@ -15,6 +15,8 @@
 from __future__ import annotations
 from soar_sdk.SiemplifyUtils import output_handler
 from soar_sdk.SiemplifyAction import SiemplifyAction
+from TIPCommon import extract_configuration_param
+from ..core.constants import PROVIDER_NAME
 from ..core.CylanceManager import CylanceManager
 
 
@@ -27,9 +29,22 @@ def main():
     application_secret = conf["Application Secret"]
     application_id = conf["Application ID"]
     tenant_identifier = conf["Tenant Identifier"]
+    verify_ssl: bool = extract_configuration_param(
+        siemplify,
+        provider_name=PROVIDER_NAME,
+        param_name="Verify SSL",
+        is_mandatory=False,
+        input_type=bool,
+        default_value=True,
+        print_value=True,
+    )
 
     cm = CylanceManager(
-        server_address, application_id, application_secret, tenant_identifier
+        server_address,
+        application_id,
+        application_secret,
+        tenant_identifier,
+        verify_ssl=verify_ssl,
     )
 
     siemplify.end("Successfully connected.", "true")
