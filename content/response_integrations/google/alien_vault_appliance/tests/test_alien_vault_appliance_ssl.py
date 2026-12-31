@@ -49,11 +49,7 @@ def test_manager_defaults_ssl_verification_enabled() -> None:
     dummy_cred = "placeholder"
 
     with patch("requests.Session.post", return_value=mock_response):
-        manager = AlienVaultManager(
-            "https://alienvault.example.com",
-            dummy_cred,
-            dummy_cred,
-        )
+        manager = AlienVaultManager("https://alienvault.example.com", dummy_cred, dummy_cred)
 
     assert manager.session.verify is True
 
@@ -66,11 +62,6 @@ def test_manager_honors_explicit_use_ssl(*, use_ssl: bool) -> None:
     dummy_cred = "placeholder"
 
     with patch("requests.Session.post", return_value=mock_response):
-        manager = AlienVaultManager(
-            "https://alienvault.example.com",
-            dummy_cred,
-            dummy_cred,
-            use_ssl=use_ssl,
-        )
+        manager = AlienVaultManager("https://alienvault.example.com", dummy_cred, dummy_cred, use_ssl=use_ssl)
 
     assert manager.session.verify is use_ssl

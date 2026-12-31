@@ -27,9 +27,7 @@ def main():
     password = configurations["Password"]
     verify_ssl = parse_verify_ssl(configurations.get("Verify SSL"))
 
-    alienvault_manager = AlienVaultManager(
-        server_address, username, password, use_ssl=verify_ssl
-    )
+    AlienVaultManager(server_address, username, password, use_ssl=verify_ssl)
 
     # If no exception occur - then connection is successful
     output_message = "Connected successfully."

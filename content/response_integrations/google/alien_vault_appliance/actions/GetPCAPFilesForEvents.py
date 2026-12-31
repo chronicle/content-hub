@@ -44,9 +44,7 @@ def main():
     password = configurations["Password"]
     verify_ssl = parse_verify_ssl(configurations.get("Verify SSL"))
 
-    alienvault_manager = AlienVaultManager(
-        server_address, username, password, use_ssl=verify_ssl
-    )
+    alienvault_manager = AlienVaultManager(server_address, username, password, use_ssl=verify_ssl)
 
     result_value = False
     errors = []

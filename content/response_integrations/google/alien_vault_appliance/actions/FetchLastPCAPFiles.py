@@ -39,9 +39,7 @@ def main():
         siemplify.parameters.get("Number Of Files To Fetch", 1)
     )
 
-    alienvault_manager = AlienVaultManager(
-        server_address, username, password, use_ssl=verify_ssl
-    )
+    alienvault_manager = AlienVaultManager(server_address, username, password, use_ssl=verify_ssl)
 
     # Get pcap files records.
     pcap_records = alienvault_manager.get_last_pcap_files()

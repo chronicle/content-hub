@@ -388,9 +388,7 @@ def test():
     environment_field_name = connector_scope.parameters["Environment Field Name"]
     verify_ssl = parse_verify_ssl(connector_scope.parameters.get("Verify SSL"))
 
-    alienvault_manager = AlienVaultManager(
-        api_root, username, password, use_ssl=verify_ssl
-    )
+    alienvault_manager = AlienVaultManager(api_root, username, password, use_ssl=verify_ssl)
 
     connector_scope.LOGGER.info("Connection is successful.")
     result_params["Connection"] = "Successful"
@@ -494,9 +492,7 @@ def main():
         )
         verify_ssl = parse_verify_ssl(connector_scope.parameters.get("Verify SSL"))
 
-        alienvault_manager = AlienVaultManager(
-            api_root, username, password, use_ssl=verify_ssl
-        )
+        alienvault_manager = AlienVaultManager(api_root, username, password, use_ssl=verify_ssl)
         alienvault_connector = AlienVaultConnector(
             connector_scope, alienvault_manager, environment_field_name, timezone
         )

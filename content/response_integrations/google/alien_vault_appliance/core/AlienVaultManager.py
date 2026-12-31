@@ -176,13 +176,7 @@ def parse_verify_ssl(value: object) -> bool:
 
 
 class AlienVaultManager:
-    def __init__(
-        self,
-        server_address: str,
-        username: str,
-        password: str,
-        use_ssl: bool = True,
-    ) -> None:
+    def __init__(self, server_address: str, username: str, password: str, *, use_ssl: bool = True) -> None:
         """
         Connect to AlienVault SIEM
         """
