@@ -29,7 +29,7 @@ def main():
     application_secret = conf["Application Secret"]
     application_id = conf["Application ID"]
     tenant_identifier = conf["Tenant Identifier"]
-    verify_ssl = extract_configuration_param(
+    verify_ssl: bool = extract_configuration_param(
         siemplify,
         provider_name=PROVIDER_NAME,
         param_name="Verify SSL",

@@ -177,7 +177,7 @@ def main():
         application_secret = connector_scope.parameters.get("Application Secret")
         application_id = connector_scope.parameters.get("Application ID")
         tenant_identifier = connector_scope.parameters.get("Tenant Identifier")
-        verify_ssl = extract_connector_param(
+        verify_ssl: bool = extract_connector_param(
             connector_scope,
             param_name="Verify SSL",
             is_mandatory=False,
@@ -227,7 +227,7 @@ def Test():
     application_secret = connector_scope.parameters.get("Application Secret")
     application_id = connector_scope.parameters.get("Application ID")
     tenant_identifier = connector_scope.parameters.get("Tenant Identifier")
-    verify_ssl = extract_connector_param(
+    verify_ssl: bool = extract_connector_param(
         connector_scope,
         param_name="Verify SSL",
         is_mandatory=False,

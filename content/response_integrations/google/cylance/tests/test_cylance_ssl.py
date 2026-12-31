@@ -26,17 +26,8 @@ from ..core.CylanceManager import CylanceManager
 def test_manager_defaults_ssl_verification_enabled() -> None:
     """Verify CylanceManager enables TLS verification by default."""
     dummy_cred = "placeholder"
-    with patch.object(
-        CylanceManager,
-        "get_authentication_access_token",
-        return_value="tok",
-    ):
-        manager = CylanceManager(
-            "https://cylance.example.com",
-            dummy_cred,
-            dummy_cred,
-            dummy_cred,
-        )
+    with patch.object(CylanceManager, "get_authentication_access_token", return_value="tok"):
+        manager = CylanceManager("https://cylance.example.com", dummy_cred, dummy_cred, dummy_cred)
 
     assert manager.session.verify is True
 
@@ -45,11 +36,7 @@ def test_manager_defaults_ssl_verification_enabled() -> None:
 def test_manager_honors_explicit_verify_ssl(*, verify_ssl: bool) -> None:
     """Verify CylanceManager honors explicit verify_ssl values."""
     dummy_cred = "placeholder"
-    with patch.object(
-        CylanceManager,
-        "get_authentication_access_token",
-        return_value="tok",
-    ):
+    with patch.object(CylanceManager, "get_authentication_access_token", return_value="tok"):
         manager = CylanceManager(
             "https://cylance.example.com",
             dummy_cred,
