@@ -55,7 +55,7 @@ def main():
         is_mandatory=True,
         print_value=True,
     )
-    verify_ssl = extract_configuration_param(
+    verify_ssl: bool = extract_configuration_param(
         siemplify,
         provider_name=INTEGRATION_NAME,
         param_name="Verify SSL",
@@ -76,9 +76,7 @@ def main():
     status = EXECUTION_STATE_COMPLETED
 
     try:
-        zendesk = ZendeskManager(
-            user_email, api_token, server_address, verify_ssl=verify_ssl
-        )
+        zendesk = ZendeskManager(user_email, api_token, server_address, verify_ssl=verify_ssl)
         json_result = {}
 
         ticket_details = zendesk.get_ticket_details(ticket_id)

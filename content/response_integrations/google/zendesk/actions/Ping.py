@@ -28,7 +28,7 @@ def main():
     user_email = conf["User Email Address"]
     api_token = conf["Api Token"]
     server_address = conf["Server Address"]
-    verify_ssl = extract_configuration_param(
+    verify_ssl: bool = extract_configuration_param(
         siemplify,
         provider_name="Zendesk",
         param_name="Verify SSL",
@@ -37,9 +37,7 @@ def main():
         default_value=True,
         print_value=True,
     )
-    zendesk = ZendeskManager(
-        user_email, api_token, server_address, verify_ssl=verify_ssl
-    )
+    zendesk = ZendeskManager(user_email, api_token, server_address, verify_ssl=verify_ssl)
 
     # Execute Test Connectivity.
     result = zendesk.test_connectivity()

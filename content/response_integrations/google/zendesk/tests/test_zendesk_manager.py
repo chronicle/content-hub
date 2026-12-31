@@ -35,12 +35,8 @@ def test_zendesk_manager_verifies_ssl_by_default() -> None:
 
 def test_zendesk_manager_respects_verify_ssl_flag() -> None:
     """Verify verify_ssl=True and verify_ssl=False are applied to session.verify."""
-    manager_enabled = ZendeskManager(
-        TEST_EMAIL, _dummy_credential(), TEST_SERVER, verify_ssl=True
-    )
-    manager_disabled = ZendeskManager(
-        TEST_EMAIL, _dummy_credential(), TEST_SERVER, verify_ssl=False
-    )
+    manager_enabled = ZendeskManager(TEST_EMAIL, _dummy_credential(), TEST_SERVER, verify_ssl=True)
+    manager_disabled = ZendeskManager(TEST_EMAIL, _dummy_credential(), TEST_SERVER, verify_ssl=False)
 
     assert manager_enabled.session.verify is True
     assert manager_disabled.session.verify is False
