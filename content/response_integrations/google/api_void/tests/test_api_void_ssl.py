@@ -32,9 +32,5 @@ def test_manager_defaults_ssl_verification_enabled() -> None:
 def test_manager_honors_explicit_verify_ssl(*, verify_ssl: bool) -> None:
     """Verify APIVoidManager honors explicit verify_ssl values."""
     dummy_key = "placeholder"
-    manager = APIVoidManager(
-        "https://endpoint.apivoid.com",
-        dummy_key,
-        verify_ssl=verify_ssl,
-    )
+    manager = APIVoidManager("https://endpoint.apivoid.com", dummy_key, verify_ssl=verify_ssl)
     assert manager.session.verify is verify_ssl
