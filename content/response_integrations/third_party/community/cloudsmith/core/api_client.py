@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 @dataclasses.dataclass(slots=True)
 class IntegrationParameters:
     api_root: str
-    organization: str
+    organization_name: str
     api_key: str
     verify_ssl: bool
 
@@ -125,7 +125,7 @@ class CloudsmithApiClient:
             The records, as the API gives them.
         """
         results: list[SingleJson] = []
-        path = f"/v1/audit-log/{quote(self.params.organization, safe='')}/"
+        path = f"/v1/audit-log/{quote(self.params.organization_name, safe='')}/"
         params = {"page": 1, "page_size": PAGE_SIZE}
         while len(results) < limit:
             body = self._get(path, params)
