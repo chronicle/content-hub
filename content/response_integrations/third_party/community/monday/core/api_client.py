@@ -107,7 +107,7 @@ class MondayApiClient:
             time.sleep(min(int(delay) if delay.isdigit() else 2**attempt, MAX_RETRY_DELAY))
         validate_response(response, self.params)
         try:
-            return response.json()
+            return response.json() or {}
         except ValueError as error:
             raise MondayError(f"The server did not return valid JSON: {error}") from error
 
@@ -137,8 +137,9 @@ query ($start: ISO8601DateTime, $end: ISO8601DateTime, $limit: Int, $page: Int) 
             page = (body.get("data") or {}).get("audit_logs")
             if page is None:
                 raise MondayError(f"The query was refused: {str(body.get('errors'))[:MAX_ERROR_LENGTH]}")
-            results.extend(page["logs"])
-            if not page["pagination"]["has_more_pages"]:
+            results.extend(page.get("logs") or [])
+            pagination = page.get("pagination") or {}
+            if not pagination.get("has_more_pages"):
                 break
-            variables["page"] = page["pagination"]["next_page_number"]
+            variables["page"] = pagination["next_page_number"]
         return results[:limit]
