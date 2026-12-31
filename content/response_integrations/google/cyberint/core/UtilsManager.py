@@ -15,7 +15,7 @@
 from __future__ import annotations
 
 import datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import requests
 from soar_sdk.SiemplifyUtils import (
@@ -32,6 +32,7 @@ from .CyberintExceptions import CyberintGeneralException
 
 if TYPE_CHECKING:
     from TIPCommon.envcommon import EnvironmentHandle
+    from TIPCommon.types import ChronicleSOAR
 
 
 # Move to TIPCommon
@@ -120,7 +121,7 @@ def get_last_success_time(
 
 
 def get_environment_common(
-    siemplify: Any,
+    siemplify: ChronicleSOAR,
     environment_field_name: str,
     environment_regex_pattern: str,
     map_file: str = "map.json",
@@ -135,6 +136,7 @@ def get_environment_common(
 
     Returns:
         EnvironmentHandle instance appropriate for the platform.
+
     """
     return GetEnvironmentCommonFactory.create_environment_manager(
         siemplify=siemplify,
@@ -167,7 +169,7 @@ def filter_old_alerts(logger, alerts, existing_ids, id_key="id"):
     return filtered_alerts
 
 
-def read_ids(siemplify: Any, ids_file_name: str = "ids.json") -> list[str]:
+def read_ids(siemplify: ChronicleSOAR, ids_file_name: str = "ids.json") -> list[str]:
     """Read existing alert IDs from TIPCommon DataStream.
 
     Uses DB-backed persistence when supported, falling back to a local IDs file
@@ -179,11 +181,12 @@ def read_ids(siemplify: Any, ids_file_name: str = "ids.json") -> list[str]:
 
     Returns:
         List of processed alert IDs.
+
     """
     return tip_read_ids(siemplify, ids_file_name=ids_file_name)
 
 
-def write_ids(siemplify: Any, ids: list[str], ids_file_name: str = "ids.json") -> bool:
+def write_ids(siemplify: ChronicleSOAR, ids: list[str], ids_file_name: str = "ids.json") -> bool:
     """Write alert IDs to TIPCommon DataStream.
 
     Uses DB-backed persistence when supported, falling back to a local IDs file
@@ -196,6 +199,7 @@ def write_ids(siemplify: Any, ids: list[str], ids_file_name: str = "ids.json") -
 
     Returns:
         True if IDs were written successfully, False otherwise.
+
     """
     try:
         tip_write_ids(
@@ -204,8 +208,8 @@ def write_ids(siemplify: Any, ids: list[str], ids_file_name: str = "ids.json") -
             stored_ids_limit=STORED_IDS_LIMIT,
             ids_file_name=ids_file_name,
         )
-    except Exception as e:
-        siemplify.LOGGER.exception(f"Failed writing IDs to DataStream, ERROR: {e}")
+    except Exception:
+        siemplify.LOGGER.exception("Failed writing IDs to DataStream.")
         return False
     else:
         siemplify.LOGGER.info(f"Write ids. Total ids={len(ids[-STORED_IDS_LIMIT:])}")
