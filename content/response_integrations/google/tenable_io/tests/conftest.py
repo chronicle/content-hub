@@ -1,22 +1,19 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 from __future__ import annotations
-pytest_plugins = ("integration_testing.conftest",)
-import sys
-import os
-import pkgutil
-import importlib
 import soar_sdk
-sdk_dir = soar_sdk.__path__[0]
-if sdk_dir not in sys.path:
-    sys.path.insert(0, sdk_dir)
-original_stdout = sys.stdout
-for _, name, _ in pkgutil.iter_modules(soar_sdk.__path__):
-    try:
-        flat_mod = importlib.import_module(name)
-        sys.modules[f'soar_sdk.{name}'] = flat_mod
-        setattr(soar_sdk, name, flat_mod)
-    except Exception:
-        pass
-sys.stdout = original_stdout
 
 import dataclasses
 import json
@@ -233,11 +230,20 @@ def script_session(
     monkeypatch: pytest.MonkeyPatch,
     tenable_io_product: TenableIOProduct
 ) -> Generator[TenableIOSession, Any, None]:
-    session = TenableIOSession(tenable_io_product, MOCK_DATA)
     """
     (autouse=True)
     Patches the requests.Session used by TenableIOManager.
     """
+    session = TenableIOSession(tenable_io_product, MOCK_DATA)
+    def mock_request(_self, method, url, **kwargs):
+        if method == "GET":
+            return session.get(url, **kwargs)
+
+        if method == "POST":
+            payload = kwargs.get("json")
+            return session.post(url, payload, **kwargs)
+
+        return MockResponse({"error": f"Method {method} not supported in mock"}, 404)
 
     monkeypatch.setattr("requests.Session.request", mock_request)
     yield session
