@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 class IntegrationParameters:
     api_root: str
     organization_id: str
-    region: str
+    region_name: str
     secret_key: str
     verify_ssl: bool
 
@@ -126,7 +126,7 @@ class ScalewayApiClient:
             The records, as the API gives them.
         """
         results: list[SingleJson] = []
-        path = f"/audit-trail/v1alpha1/regions/{quote(self.params.region, safe='')}/events"
+        path = f"/audit-trail/v1alpha1/regions/{quote(self.params.region_name, safe='')}/events"
         params = {
             "organization_id": self.params.organization_id,
             "recorded_after": _iso(start),

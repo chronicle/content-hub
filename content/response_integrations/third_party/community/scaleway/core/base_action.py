@@ -26,7 +26,9 @@ class ScalewayAction(Action, ABC):
             organization_id=extract_configuration_param(
                 self.soar_action, INTEGRATION_IDENTIFIER, "Organization ID", is_mandatory=True
             ),
-            region=extract_configuration_param(self.soar_action, INTEGRATION_IDENTIFIER, "Region", is_mandatory=True),
+            region_name=extract_configuration_param(
+                self.soar_action, INTEGRATION_IDENTIFIER, "Region Name", is_mandatory=True
+            ),
             secret_key=extract_configuration_param(
                 self.soar_action, INTEGRATION_IDENTIFIER, "Secret Key", is_mandatory=True
             ),
