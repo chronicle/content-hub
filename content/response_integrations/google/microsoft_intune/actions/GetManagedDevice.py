@@ -13,6 +13,7 @@
 # limitations under the License.
 
 from __future__ import annotations
+
 from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
 from soar_sdk.SiemplifyAction import SiemplifyAction
 from soar_sdk.SiemplifyDataModel import EntityTypes
@@ -33,6 +34,7 @@ from ..core.constants import (
 from ..core.exceptions import (
     MicrosoftIntuneBadRequestError,
     MicrosoftIntuneNotFoundError,
+    MicrosoftIntuneServerError,
     MissingHostNameIDEntitiesError,
 )
 from ..core.MicrosoftIntuneManager import MicrosoftIntuneManager
@@ -154,6 +156,8 @@ def main() -> None:
                 )
                 try:
                     response = manager.get_managed_device(host_id)
+                except MicrosoftIntuneServerError:
+                    raise
                 except (MicrosoftIntuneNotFoundError, MicrosoftIntuneBadRequestError):
                     siemplify.LOGGER.info(
                         f"Host ID '{host_id}' was not found in Microsoft Intune. "
@@ -212,7 +216,15 @@ def main() -> None:
                 siemplify.LOGGER.info(
                     f'Getting managed device info for host ID "{host_id}"'
                 )
-                response = manager.get_managed_device(host_id)
+                try:
+                    response = manager.get_managed_device(host_id)
+                except MicrosoftIntuneNotFoundError:
+                    siemplify.LOGGER.info(
+                        f"Host name '{host_name}' (host ID '{host_id}') was not "
+                        "found in Microsoft Intune. Skipping..."
+                    )
+                    failed_hosts.append(host_name)
+                    continue
                 get_devices.append(response.to_json())
                 successful_hosts.append(host_name)
 
@@ -251,14 +263,14 @@ def main() -> None:
         siemplify.LOGGER.error(output_message)
         siemplify.LOGGER.exception(e)
 
-    if successful_hosts:
-        result_value = True
-
-    if not successful_hosts:
-        output_message = (
-            "\nNo tasks were created on the provided hosts in Microsoft Intune."
-        )
-        result_value = False
+    if status != EXECUTION_STATE_FAILED:
+        if successful_hosts:
+            result_value = True
+        else:
+            output_message = (
+                "\nNo tasks were created on the provided hosts in Microsoft Intune."
+            )
+            result_value = False
 
     siemplify.LOGGER.info("---------------- Main - Finished ----------------")
     siemplify.LOGGER.info(f"Status: {status}")

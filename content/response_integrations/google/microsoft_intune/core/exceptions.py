@@ -37,5 +37,11 @@ class MicrosoftIntuneBadRequestError(Exception):
     pass
 
 
+class MicrosoftIntuneServerError(
+    MicrosoftIntuneBadRequestError, MicrosoftIntuneManagerError
+):
+    pass
+
+
 class MicrosoftIntuneAuthenticationError(Exception):
     pass

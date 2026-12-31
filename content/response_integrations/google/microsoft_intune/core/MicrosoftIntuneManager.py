@@ -14,32 +14,36 @@
 
 from __future__ import annotations
 
-from urllib.parse import urljoin
+import re
+from urllib.parse import quote, urljoin
 
 import requests
 
 from soar_sdk.SiemplifyLogger import SiemplifyLogger
 
-from .exceptions import (
-    MicrosoftIntuneBadRequestError,
-    MicrosoftIntuneManagerError,
-    MicrosoftIntuneNotFoundError,
-)
+from . import MicrosoftIntuneParser as parser
 from .constants import (
     API_BAD_REQUEST,
     API_NOT_FOUND,
     API_SERVER_ERROR,
     API_UNAUTHORIZED_ERROR,
     ENDPOINTS,
-    GENERATE_TOKEN_PAYLOAD_FROM_SECRET,
-    MAX_RECORDS_TO_RETURN_DEFAULT_VALUE,
     FILTER_KEY_DEFAULT_VALUE,
     FILTER_LOGIC_DEFAULT_VALUE,
     FILTER_VALUE_DEFAULT_VALUE,
+    GENERATE_TOKEN_PAYLOAD_FROM_SECRET,
+    MAX_RECORDS_TO_RETURN_DEFAULT_VALUE,
 )
 from .datamodels import Device, GetManageDeviceData, ListManagedDevices
-from . import MicrosoftIntuneParser as parser
+from .exceptions import (
+    MicrosoftIntuneBadRequestError,
+    MicrosoftIntuneManagerError,
+    MicrosoftIntuneNotFoundError,
+    MicrosoftIntuneServerError,
+)
 from .UtilsManager import filter_list_data
+
+_VALID_HOST_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
 class MicrosoftIntuneManager:
@@ -115,19 +119,43 @@ class MicrosoftIntuneManager:
         self.validate_response(response)
         return response.json().get("access_token")
 
-    def get_managed_device(self, host_id: str) -> GetManageDeviceData:
-        """Get managed device in MS Intune
+    def _validate_host_id(self, host_id: str) -> str:
+        """Validate and URL-encode a host ID before embedding it in a URL path.
 
         Args:
-            host_id: Host ID for get device
+            host_id: Raw host ID provided by the caller.
 
         Returns:
-            None
+            The stripped, URL-safe host ID.
+
+        Raises:
+            MicrosoftIntuneBadRequestError: If the host ID is empty or contains
+                characters that could cause URL path traversal or injection.
         """
+        cleaned_host_id = host_id.strip()
+        if not cleaned_host_id or not _VALID_HOST_ID_PATTERN.fullmatch(
+            cleaned_host_id
+        ):
+            raise MicrosoftIntuneBadRequestError(
+                f"Invalid host ID '{host_id}'. Host ID must be a non-empty "
+                "alphanumeric identifier."
+            )
+        return quote(cleaned_host_id, safe="")
+
+    def get_managed_device(self, host_id: str) -> GetManageDeviceData:
+        """Get managed device in MS Intune.
+
+        Args:
+            host_id: Host ID for get device.
+
+        Returns:
+            GetManageDeviceData object for the requested device.
+        """
+        safe_host_id = self._validate_host_id(host_id)
         url = self._get_full_url(
             "get_managed_device",
             base_url=self.microsoft_graph_endpoint,
-            host_id=host_id.strip(),
+            host_id=safe_host_id,
         )
         response = self.session.get(url)
         self.validate_response(response)
@@ -151,10 +179,14 @@ class MicrosoftIntuneManager:
             "$filter": f"deviceName eq '{escaped_name}'"
         }
         results = []
-        while url:
+        seen_urls: set[str] = set()
+        while url and url not in seen_urls:
+            seen_urls.add(url)
             response = self.session.request("GET", url, params=params)
             self.validate_response(response)
             json_result = response.json()
+            if not isinstance(json_result, dict):
+                break
             results.extend(json_result.get("value") or [])
             url = json_result.get("@odata.nextLink")
             params = None
@@ -397,13 +429,9 @@ class MicrosoftIntuneManager:
                 ) from error
 
             if response.status_code == API_SERVER_ERROR:
-                api_error_msg = self.get_api_error_message(error)
-                if self.logger is not None:
-                    self.logger.error(
-                        f"Microsoft Intune server error (HTTP {API_SERVER_ERROR}): "
-                        f"{api_error_msg}"
-                    )
-                raise MicrosoftIntuneManagerError(api_error_msg) from error
+                raise MicrosoftIntuneServerError(
+                    self.get_api_error_message(error)
+                ) from error
 
             if response.status_code == API_UNAUTHORIZED_ERROR:
                 raise MicrosoftIntuneManagerError(error)

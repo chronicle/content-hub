@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 from unittest.mock import Mock
 
 import pytest
@@ -25,6 +26,7 @@ from microsoft_intune.core.exceptions import (
     MicrosoftIntuneBadRequestError,
     MicrosoftIntuneManagerError,
     MicrosoftIntuneNotFoundError,
+    MicrosoftIntuneServerError,
 )
 from microsoft_intune.core.MicrosoftIntuneManager import MicrosoftIntuneManager
 from microsoft_intune.core.UtilsManager import (
@@ -41,7 +43,7 @@ HOST_ID = "f83f9138-0000-0000-0000-000000000000"
 
 def build_response(
     status_code: int,
-    payload: dict | None = None,
+    payload: dict[str, Any] | None = None,
     url: str = MANAGED_DEVICES_URL,
 ) -> requests.Response:
     """Build a real requests.Response so validate_response runs unmocked."""
@@ -57,12 +59,16 @@ def device_item(
     device_id: str,
     device_name: str,
     last_sync: str = "2026-12-01T10:00:00Z",
-) -> dict:
+) -> dict[str, Any]:
     return {
         "id": device_id,
         "deviceName": device_name,
         "lastSyncDateTime": last_sync,
     }
+
+
+def page_url(page: int) -> str:
+    return f"{MANAGED_DEVICES_URL}?$skiptoken=page{page}"
 
 
 @pytest.fixture
@@ -133,7 +139,7 @@ class TestGetManagedDevicesByName:
         ids=["null_value", "missing_value", "empty_value"],
     )
     def test_null_or_missing_value_returns_empty_list(
-        self, manager: MicrosoftIntuneManager, payload: dict
+        self, manager: MicrosoftIntuneManager, payload: dict[str, Any]
     ) -> None:
         manager.session.request.return_value = build_response(200, payload)
 
@@ -184,10 +190,6 @@ class TestGetManagedDevicesByName:
 class TestPagination:
     """Paging through @odata.nextLink in get_managed_devices_by_name."""
 
-    @staticmethod
-    def page_url(page: int) -> str:
-        return f"{MANAGED_DEVICES_URL}?$skiptoken=page{page}"
-
     def test_three_pages_are_combined_in_order(
         self, manager: MicrosoftIntuneManager
     ) -> None:
@@ -196,21 +198,21 @@ class TestPagination:
                 200,
                 {
                     "value": [device_item("id-1", "HOST-1")],
-                    "@odata.nextLink": self.page_url(2),
+                    "@odata.nextLink": page_url(2),
                 },
             ),
             build_response(
                 200,
                 {
                     "value": [device_item("id-2", "HOST-1")],
-                    "@odata.nextLink": self.page_url(3),
+                    "@odata.nextLink": page_url(3),
                 },
-                url=self.page_url(2),
+                url=page_url(2),
             ),
             build_response(
                 200,
                 {"value": [device_item("id-3", "HOST-1")]},
-                url=self.page_url(3),
+                url=page_url(3),
             ),
         ]
 
@@ -226,8 +228,8 @@ class TestPagination:
         ]
         assert requested_urls == [
             MANAGED_DEVICES_URL,
-            self.page_url(2),
-            self.page_url(3),
+            page_url(2),
+            page_url(3),
         ]
         # Only the first request carries the $filter param.
         sent_params = [
@@ -273,25 +275,25 @@ class TestPagination:
         ids=["empty_value", "null_value", "missing_value"],
     )
     def test_empty_middle_page_continues_to_next_page(
-        self, manager: MicrosoftIntuneManager, middle_page: dict
+        self, manager: MicrosoftIntuneManager, middle_page: dict[str, Any]
     ) -> None:
         manager.session.request.side_effect = [
             build_response(
                 200,
                 {
                     "value": [device_item("id-1", "HOST-1")],
-                    "@odata.nextLink": self.page_url(2),
+                    "@odata.nextLink": page_url(2),
                 },
             ),
             build_response(
                 200,
-                {**middle_page, "@odata.nextLink": self.page_url(3)},
-                url=self.page_url(2),
+                {**middle_page, "@odata.nextLink": page_url(3)},
+                url=page_url(2),
             ),
             build_response(
                 200,
                 {"value": [device_item("id-3", "HOST-1")]},
-                url=self.page_url(3),
+                url=page_url(3),
             ),
         ]
 
@@ -308,20 +310,20 @@ class TestPagination:
                 200,
                 {
                     "value": [device_item("id-1", "HOST-1")],
-                    "@odata.nextLink": self.page_url(2),
+                    "@odata.nextLink": page_url(2),
                 },
             ),
             build_response(
                 500,
                 {"message": "Internal server error"},
-                url=self.page_url(2),
+                url=page_url(2),
             ),
         ]
 
-        with pytest.raises(MicrosoftIntuneManagerError) as error:
+        with pytest.raises(MicrosoftIntuneServerError) as error:
             manager.get_managed_devices_by_name("HOST-1")
 
-        assert not isinstance(error.value, MicrosoftIntuneBadRequestError)
+        assert isinstance(error.value, MicrosoftIntuneManagerError)
         assert manager.session.request.call_count == 2
 
     def test_duplicates_on_later_pages_are_returned(
@@ -335,7 +337,7 @@ class TestPagination:
                     "value": [
                         device_item("old", "HOST-1", "2026-11-01T10:00:00Z")
                     ],
-                    "@odata.nextLink": self.page_url(2),
+                    "@odata.nextLink": page_url(2),
                 },
             ),
             build_response(
@@ -345,7 +347,7 @@ class TestPagination:
                         device_item("new", "host-1", "2026-12-15T10:00:00Z")
                     ]
                 },
-                url=self.page_url(2),
+                url=page_url(2),
             ),
         ]
 
@@ -353,6 +355,41 @@ class TestPagination:
 
         assert check_multiple_host_id_exists(devices, "HOST-1")
         assert get_valid_host_id_by_name(devices, "HOST-1") == "new"
+
+    def test_repeated_next_link_stops_pagination_cycle(
+        self, manager: MicrosoftIntuneManager
+    ) -> None:
+        manager.session.request.side_effect = [
+            build_response(
+                200,
+                {
+                    "value": [device_item("id-1", "HOST-1")],
+                    "@odata.nextLink": page_url(2),
+                },
+            ),
+            build_response(
+                200,
+                {
+                    "value": [device_item("id-2", "HOST-1")],
+                    "@odata.nextLink": page_url(2),
+                },
+                url=page_url(2),
+            ),
+        ]
+
+        devices = manager.get_managed_devices_by_name("HOST-1")
+
+        assert [device.device_id for device in devices] == ["id-1", "id-2"]
+        assert manager.session.request.call_count == 2
+
+    def test_non_dict_json_response_stops_safely(
+        self, manager: MicrosoftIntuneManager
+    ) -> None:
+        response = build_response(200)
+        response._content = b'["unexpected"]'
+        manager.session.request.return_value = response
+
+        assert manager.get_managed_devices_by_name("HOST-1") == []
 
 
 class TestNotFoundHandling:
@@ -397,24 +434,52 @@ class TestNotFoundHandling:
         with pytest.raises(MicrosoftIntuneBadRequestError):
             manager.get_managed_device("not-a-guid")
 
-    def test_get_managed_device_500_raises_manager_error_and_logs(
+    def test_get_managed_device_500_raises_server_error(
         self, manager: MicrosoftIntuneManager
     ) -> None:
-        # Server errors (500) must raise MicrosoftIntuneManagerError (not
-        # BadRequest/NotFound) so GetManagedDevice fails instead of skipping.
+        # Server errors (500) must raise MicrosoftIntuneServerError so
+        # GetManagedDevice fails instead of skipping while other actions
+        # catching MicrosoftIntuneBadRequestError keep backward compatibility.
         manager.logger = Mock()
         manager.session.get.return_value = build_response(
             500, {"message": "Internal server error"}
         )
 
-        with pytest.raises(MicrosoftIntuneManagerError) as error:
+        with pytest.raises(MicrosoftIntuneServerError) as error:
             manager.get_managed_device(HOST_ID)
 
-        assert not isinstance(error.value, MicrosoftIntuneBadRequestError)
+        assert isinstance(error.value, MicrosoftIntuneManagerError)
+        assert isinstance(error.value, MicrosoftIntuneBadRequestError)
         assert not isinstance(error.value, MicrosoftIntuneNotFoundError)
         assert "Internal server error" in str(error.value)
-        manager.logger.error.assert_called_once()
-        assert "HTTP 500" in manager.logger.error.call_args[0][0]
+        manager.logger.error.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "invalid_host_id",
+        [
+            "",
+            "   ",
+            ".",
+            "..",
+            "../users",
+            "../../users",
+            "../../users/1234",
+            "?$top=1",
+            f"{HOST_ID}/detectedApps",
+            "device/extra",
+            "device\\extra",
+            "device?filter=true",
+            "device#fragment",
+            "%2e%2e%2fusers",
+        ],
+    )
+    def test_get_managed_device_rejects_unsafe_host_id(
+        self, manager: MicrosoftIntuneManager, invalid_host_id: str
+    ) -> None:
+        with pytest.raises(MicrosoftIntuneBadRequestError):
+            manager.get_managed_device(invalid_host_id)
+
+        manager.session.get.assert_not_called()
 
     def test_other_error_with_non_json_body_raises_manager_error(
         self, manager: MicrosoftIntuneManager
