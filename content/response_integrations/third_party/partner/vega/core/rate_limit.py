@@ -1,4 +1,4 @@
-"""Linear +2 second wait for consecutive Vega HTTP 429 responses."""
+"""Wait for Vega rate limits using API retryAfter, with a fixed fallback."""
 
 from __future__ import annotations
 
@@ -7,38 +7,36 @@ import time
 from .constants import (
     MAX_CONSECUTIVE_429,
     MSG_RATE_LIMIT,
-    RATE_LIMIT_INITIAL_WAIT_SECONDS,
-    RATE_LIMIT_STEP_SECONDS,
+    RATE_LIMIT_FALLBACK_WAIT_SECONDS,
 )
 from .exceptions import VegaRateLimitException
 
 
 class RateLimitController:
-    """Wait 2s, 4s, 6s... on consecutive 429s; give up on the 8th; reset after success."""
+    """Wait retryAfter (or fallback) on consecutive rate limits; give up after max hits."""
 
     def __init__(
         self,
         sleeper=time.sleep,
-        initial_wait: int = RATE_LIMIT_INITIAL_WAIT_SECONDS,
-        step: int = RATE_LIMIT_STEP_SECONDS,
+        fallback_wait: int = RATE_LIMIT_FALLBACK_WAIT_SECONDS,
         max_consecutive: int = MAX_CONSECUTIVE_429,
     ) -> None:
         self._sleeper = sleeper
-        self._initial_wait = initial_wait
-        self._step = step
+        self._fallback_wait = max(int(fallback_wait), 1)
         self._max_consecutive = max_consecutive
-        self.next_wait = initial_wait
         self.consecutive = 0
 
     def on_success(self) -> None:
-        self.next_wait = self._initial_wait
         self.consecutive = 0
 
-    def on_429(self) -> int:
+    def on_429(self, wait_seconds: int | None = None) -> int:
         self.consecutive += 1
         if self.consecutive >= self._max_consecutive:
             raise VegaRateLimitException(MSG_RATE_LIMIT)
-        wait_seconds = self.next_wait
-        self.next_wait += self._step
-        self._sleeper(wait_seconds)
-        return wait_seconds
+        try:
+            parsed = int(wait_seconds) if wait_seconds is not None else None
+        except (TypeError, ValueError):
+            parsed = None
+        wait = parsed if parsed is not None and parsed > 0 else self._fallback_wait
+        self._sleeper(wait)
+        return wait

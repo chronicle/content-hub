@@ -1,0 +1,128 @@
+name: Sync Alerts
+parameters:
+-   name: Environment Name
+    default_value: Default Environment
+    type: string
+    description: The SecOps environment whose Vega cases this job maintains.
+    is_mandatory: true
+-   name: API Root
+    default_value: https://api.vega.io
+    type: string
+    description: The Base URL of the Vega API, for example https://api.vega.io.
+    is_mandatory: true
+-   name: Access Key
+    default_value: ''
+    type: password
+    description: Vega Access Key used with login_machine.
+    is_mandatory: true
+-   name: Access Key ID
+    default_value: ''
+    type: password
+    description: Vega Access Key ID (X-Vega-Key-Id header).
+    is_mandatory: true
+-   name: Verify SSL
+    default_value: true
+    type: boolean
+    description: If enabled, verify the SSL certificate of the Vega API server.
+    is_mandatory: true
+-   name: Max Hours Backwards
+    default_value: 12
+    type: integer
+    description: 'Hours of case activity to consider on the first run. Use 0 to
+        sync only from the last job watermark (cases created/updated since the
+        previous run; first run seeds at now). Default is 12.'
+    is_mandatory: true
+-   name: Max Alerts in Case
+    default_value: '30'
+    type: integer
+    description: 'Enter an integer from 1 to 90. Default is 30. Must match the
+        connector Max Alerts in Case. Keep this value less than or equal to the
+        Alerts Grouping setting for max alerts grouped into a case so SecOps does
+        not open multiple cases for the same Vega incident. Duplicate Vega-tagged
+        cases for the same incident are merged only when the combined alert count
+        stays at or under this limit. No comment or tag is written on merge. Empty
+        uses 30; other invalid values fail the job.'
+    is_mandatory: false
+-   name: Severity (Bidirectional)
+    default_value: true
+    type: boolean
+    description: 'First touch always populates SecOps case priority from Vega
+        incident severity (never SecOps → Vega on first touch), even when this is
+        disabled. On later runs, enable this to sync both ways (case priority ↔
+        Vega incident severity; newer update wins); leave disabled to skip
+        severity sync after the initial populate. Alert priorities are set by the
+        connector at ingest and are not synced by this job.'
+    is_mandatory: false
+-   name: Assignee (Bidirectional)
+    default_value: true
+    type: boolean
+    description: 'If enabled, sync the case assignee with the Vega incident single
+        assignee (email) both ways (newer update wins), including first-touch
+        populate from Vega. If disabled, no assignee is written in either
+        direction, including on first touch. Alert assignees are not synced.'
+    is_mandatory: false
+-   name: Comments (Bidirectional)
+    default_value: true
+    type: boolean
+    description: 'First touch always seeds existing Vega incident comments onto
+        the SecOps case (one-way populate), even when this is disabled. On later
+        runs, enable this to sync new comments both ways; leave disabled to skip
+        comment sync entirely after the initial populate. Uses [Vega] / [SecOps]
+        prefixes to avoid loops. Alert comments are not synced.'
+    is_mandatory: false
+-   name: Status (Bidirectional)
+    default_value: true
+    type: boolean
+    description: 'If enabled, sync case open/closed with Vega incident userStatus
+        (RESOLVED↔closed; OPEN/IN REVIEW/ON HOLD↔open) using newer-wins. SecOps
+        close pushes reason/root cause/close comment to Vega, maps close reason to
+        Vega verdict + verdictReasoning, then sets RESOLVED;
+        Vega RESOLVED closes the case using Vega Close Reason Mapping (verdict →
+        SecOps reason) with comment "Resolved in Vega"; either side reopen updates
+        the other. Only after the job watermark (first run: Max Hours Backwards).
+        Alert statuses are not synced.'
+    is_mandatory: false
+-   name: Labels (Bidirectional)
+    default_value: true
+    type: boolean
+    description: 'If enabled, sync SecOps case tags with Vega incident labels both
+        ways: adding or removing on one side adds or removes on the other. First
+        touch merges both sides (nothing is removed). SecOps tags that have no Vega
+        label yet are created as BLUE labels in the "Google SecOps" category. The
+        "Vega" tag and "Vega Verdict:" tags are never synced. Vega labels are only
+        attached/detached on the incident, never deleted. Disable to skip label sync
+        entirely. Needs the LabelsWrite permission on the Vega key. Alert labels are
+        not synced.'
+    is_mandatory: false
+-   name: Vega Close Reason Mapping
+    default_value: '{"MALICIOUS":"Malicious","BENIGN":"NotMalicious","*":"Inconclusive"}'
+    type: string
+    description: 'JSON map of Vega incident verdict to SecOps close reason when
+        Status (Bidirectional) closes a case from Vega. "*" is the fallback.
+        Allowed reasons: Malicious, NotMalicious, Maintenance, Inconclusive
+        (Not Malicious is accepted and normalized to NotMalicious). Invalid JSON
+        uses the default map; unknown reasons become Inconclusive. Close comment
+        is "Resolved in Vega". Root causes: Malicious/NotMalicious → Unknown,
+        Maintenance → Other, Inconclusive → No clear conclusion.'
+    is_mandatory: false
+description: 'First merges open Vega-tagged cases in the job time range that share
+    the same incident id (when under Max Alerts in Case, no merge comment/tag). Then
+    sets case description, writes a Vega incident insight (full snapshot) on first
+    sync and again whenever the Vega incident lastUpdated/updatedAt is newer,
+    syncs Vega incident labels with SecOps case tags (Labels (Bidirectional)), and on first
+    touch populates case priority and comments from Vega, and assignee only when
+    Assignee (Bidirectional) is on (incident cases only). Status is not seeded in the Max Hours Backwards lookback; with Status
+    (Bidirectional) it syncs only for updates after the job watermark. Discovers
+    Vega-side changes via one time-window getIncidents(updatedFrom) and preloads
+    one incident batch for the sync set. Vega alerts are fetched only for insight
+    Top Signals links: one batched getAlerts per run, for the top 10 signals of
+    insights being rewritten. Each run stops
+    starting new work after 15 minutes and saves its watermark at the last
+    finished case, so the next run continues from there. After first touch,
+    severity/assignee/comments/status sync only when their checkboxes are on
+    (newer update wins for severity/assignee/status; comment prefixes prevent
+    loops). The case must have the "Vega" tag. Prefer a Vega-dedicated Environment
+    Name so non-Vega cases do not consume the sync limit.'
+documentation_link: https://vega.io/
+integration: Vega
+creator: admin

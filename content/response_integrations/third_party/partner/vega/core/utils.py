@@ -14,10 +14,8 @@ from typing import Any, Iterable
 from urllib.parse import urlparse
 
 from .constants import (
-    ALERT_STATUS_OPTIONS,
     BACKFILL_MAX,
     BACKFILL_MIN,
-    ENTITY_OPTIONS,
     INCIDENT_INVESTIGATION_STATUS_OPTIONS,
     INCIDENT_USER_STATUS_OPTIONS,
     LOOKBACK_MAX,
@@ -31,12 +29,7 @@ from .constants import (
     MSG_TIMEOUT,
     MSG_UNAUTHORIZED,
     MSG_UNREACHABLE,
-    PARAM_ALERT_SEVERITIES,
-    PARAM_ALERT_STATUSES,
-    PARAM_ALERT_VERDICTS,
     PARAM_BACKFILL,
-    PARAM_ENTITIES,
-    PARAM_HAS_RELATED,
     PARAM_INCIDENT_INVESTIGATION_STATUSES,
     PARAM_INCIDENT_SEVERITIES,
     PARAM_INCIDENT_USER_STATUSES,
@@ -45,7 +38,6 @@ from .constants import (
     PARAM_PYTHON_TIMEOUT,
     PYTHON_TIMEOUT_MAX,
     PYTHON_TIMEOUT_MIN,
-    RELATED_OPTIONS,
     SEVERITY_OPTIONS,
     VERDICT_OPTIONS,
 )
@@ -169,6 +161,40 @@ def parse_int_in_range(
     return number
 
 
+def coerce_int_in_range(
+    value: Any,
+    name: str,
+    minimum: int,
+    maximum: int,
+    default: int,
+    *,
+    treat_zero_as_invalid: bool = False,
+) -> tuple[int, str | None]:
+    """Return an int in range, or ``default`` with a warning when the value is bad.
+
+    Empty, non-integer, out-of-range, and optionally ``0`` fall back to ``default``.
+    """
+    text = "" if value is None else str(value).strip()
+    display = text if text else "(empty)"
+    if text == "" or not re.fullmatch(r"-?\d+", text):
+        return default, (
+            f"{name} value {display!r} is invalid; using default {default} "
+            f"(allowed {minimum}-{maximum})."
+        )
+    number = int(text)
+    if treat_zero_as_invalid and number == 0:
+        return default, (
+            f"{name} value 0 is not allowed; using default {default} "
+            f"(allowed {minimum}-{maximum})."
+        )
+    if number < minimum or number > maximum:
+        return default, (
+            f"{name} value {number} is outside {minimum}-{maximum}; "
+            f"using default {default}."
+        )
+    return number, None
+
+
 def parse_lookback_minutes(value: Any) -> int:
     return parse_int_in_range(
         value,
@@ -244,79 +270,6 @@ def resolve_multi_filter(
     if empty_means_all and set(resolved) == set(allowed_list):
         return None
     return resolved
-
-
-def resolve_entities(raw: Any) -> list[str]:
-    selected = parse_csv_list(raw)
-    if not selected:
-        raise VegaValidationException(f"{PARAM_ENTITIES} is required. Use one or both of: {', '.join(ENTITY_OPTIONS)}.")
-    known = {item.lower(): item for item in ENTITY_OPTIONS}
-    known["alert"] = "Alerts"
-    known["incident"] = "Incidents"
-    resolved = []
-    unknown = []
-    for item in selected:
-        match = known.get(item.lower())
-        if match:
-            if match not in resolved:
-                resolved.append(match)
-            continue
-        if item not in unknown:
-            unknown.append(item)
-    if unknown:
-        _raise_unsupported(PARAM_ENTITIES, unknown, ENTITY_OPTIONS)
-    if not resolved:
-        raise VegaValidationException(f"{PARAM_ENTITIES} is required. Use one or both of: {', '.join(ENTITY_OPTIONS)}.")
-    return resolved
-
-
-def resolve_has_related(raw: Any) -> bool | None:
-    selected = parse_csv_list(raw)
-    if not selected:
-        raise VegaValidationException(
-            f"{PARAM_HAS_RELATED} is required. Use one or both of: {', '.join(RELATED_OPTIONS)}."
-        )
-    known = {item.lower(): item for item in RELATED_OPTIONS}
-    resolved = []
-    unknown = []
-    for item in selected:
-        match = known.get(item.lower())
-        if match:
-            if match not in resolved:
-                resolved.append(match)
-            continue
-        if item not in unknown:
-            unknown.append(item)
-    if unknown:
-        _raise_unsupported(PARAM_HAS_RELATED, unknown, RELATED_OPTIONS)
-    if not resolved:
-        raise VegaValidationException(
-            f"{PARAM_HAS_RELATED} is required. Use one or both of: {', '.join(RELATED_OPTIONS)}."
-        )
-    if set(resolved) == set(RELATED_OPTIONS):
-        return None
-    return resolved[0] == "Yes"
-
-
-def resolve_alert_filters(config: dict) -> dict:
-    return {
-        "severities": resolve_multi_filter(
-            config.get("alert_severities"),
-            SEVERITY_OPTIONS,
-            param_name=PARAM_ALERT_SEVERITIES,
-        ),
-        "statuses": resolve_multi_filter(
-            config.get("alert_statuses"),
-            ALERT_STATUS_OPTIONS,
-            param_name=PARAM_ALERT_STATUSES,
-        ),
-        "verdicts": resolve_multi_filter(
-            config.get("alert_verdicts"),
-            VERDICT_OPTIONS,
-            param_name=PARAM_ALERT_VERDICTS,
-        ),
-        "has_related": resolve_has_related(config.get("has_related")),
-    }
 
 
 def resolve_incident_filters(config: dict) -> dict:
@@ -432,34 +385,30 @@ def format_connector_field_errors(errors: list[str]) -> str:
 
 def format_test_connection_summary(
     incident_count: int,
-    related_alert_count: int,
-    unrelated_alert_count: int,
-    total_alert_count: int,
     sample_count: int = 0,
-    include_incidents: bool = True,
-    include_related: bool = True,
-    include_unrelated: bool = True,
+    notes: list[str] | None = None,
 ) -> str:
-    """Clean test-connection output shown with sample alerts.
-
-    Count lines follow Vega Entities to Fetch and Has Related Incidents, so a
-    Yes-only connector does not report unrelated alerts.
-    """
-    lines = ["Successfully connected to Vega.", "", "What this connector currently sees:"]
-    if include_incidents:
-        lines.append(f"- Vega incidents: {incident_count}")
-    if include_related:
-        lines.append(f"- Vega related alerts: {related_alert_count}")
-    if include_unrelated:
-        lines.append(f"- Vega unrelated alerts: {unrelated_alert_count}")
-    if include_related or include_unrelated:
-        lines.append(f"- Total Vega alerts: {total_alert_count}")
-    sample_line = (
-        f"Showing {sample_count} sample alert(s) below. Nothing was ingested."
-        if sample_count
-        else ("No sample alerts were found for the current filters and time window. Nothing was ingested.")
-    )
-    lines.extend(["", sample_line])
+    """Clean test-connection output: success, incident count, sample hint."""
+    lines = [
+        "Successfully connected to Vega.",
+        "",
+        "What this connector currently sees:",
+        f"- Vega incidents: {incident_count}",
+    ]
+    if sample_count:
+        lines.extend([
+            "",
+            f"Showing {sample_count} sample alert(s) below. Nothing was ingested.",
+        ])
+    elif incident_count:
+        lines.extend([
+            "",
+            "No sample alerts to show (related signals missing or filtered out).",
+        ])
+    cleaned = [str(item).strip() for item in (notes or []) if str(item).strip()]
+    if cleaned:
+        lines.extend(["", "Configuration notes:"])
+        lines.extend(f"- {item}" for item in cleaned)
     return "\n".join(lines)
 
 
@@ -470,13 +419,8 @@ class ConnectorConfig:
     api_root: Any
     access_key_id: Any
     access_key: Any
-    entities_raw: Any
     lookback_minutes: Any
     backfill_days: Any
-    alert_severities: Any = ""
-    alert_statuses: Any = ""
-    alert_verdicts: Any = ""
-    has_related: Any = "Yes,No"
     incident_severities: Any = ""
     incident_user_statuses: Any = ""
     incident_investigation_statuses: Any = ""
@@ -503,31 +447,8 @@ def validate_connector_fields(config: ConnectorConfig) -> None:
     _check(lambda: normalize_api_root(config.api_root))
     _check(lambda: require_secret(config.access_key_id, "Access Key ID"))
     _check(lambda: require_secret(config.access_key, "Access Key"))
-    _check(lambda: resolve_entities(config.entities_raw))
     _check(lambda: parse_lookback_minutes(config.lookback_minutes))
     _check(lambda: parse_backfill_days(config.backfill_days))
-    _check(
-        lambda: resolve_multi_filter(
-            config.alert_severities,
-            SEVERITY_OPTIONS,
-            param_name=PARAM_ALERT_SEVERITIES,
-        )
-    )
-    _check(
-        lambda: resolve_multi_filter(
-            config.alert_statuses,
-            ALERT_STATUS_OPTIONS,
-            param_name=PARAM_ALERT_STATUSES,
-        )
-    )
-    _check(
-        lambda: resolve_multi_filter(
-            config.alert_verdicts,
-            VERDICT_OPTIONS,
-            param_name=PARAM_ALERT_VERDICTS,
-        )
-    )
-    _check(lambda: resolve_has_related(config.has_related))
     _check(
         lambda: resolve_multi_filter(
             config.incident_severities,
