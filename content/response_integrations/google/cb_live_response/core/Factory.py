@@ -26,7 +26,7 @@ class ManagerFactory:
         cb_cloud_api_secret_key,
         lr_api_id=None,
         lr_api_secret_key=None,
-        verify_ssl=False,
+        verify_ssl: bool = True,
         force_check_connectivity=False,
         use_new_api_version=False,
     ):

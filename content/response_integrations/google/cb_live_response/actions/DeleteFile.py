@@ -110,6 +110,15 @@ def main():
         input_type=bool,
         param_name="Use Live Response V6 API",
     )
+    verify_ssl: bool = extract_configuration_param(
+        siemplify,
+        provider_name=INTEGRATION_NAME,
+        param_name="Verify SSL",
+        is_mandatory=False,
+        input_type=bool,
+        default_value=True,
+        print_value=True,
+    )
 
     file_name = string_to_multi_value(
         extract_action_param(siemplify, param_name="File Name", print_value=True)
@@ -201,6 +210,7 @@ def main():
             lr_api_id=lr_api_id,
             lr_api_secret_key=lr_api_secret_key,
             force_check_connectivity=True,
+            verify_ssl=verify_ssl,
             use_new_api_version=use_new_api_version,
         )
 
