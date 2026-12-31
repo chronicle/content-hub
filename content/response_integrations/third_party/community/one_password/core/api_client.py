@@ -107,13 +107,13 @@ class OnePasswordApiClient:
             time.sleep(min(int(delay) if delay.isdigit() else 2**attempt, MAX_RETRY_DELAY))
         validate_response(response, self.params)
         try:
-            return response.json()
+            return response.json() or {}
         except ValueError as error:
             raise OnePasswordError(f"The server did not return valid JSON: {error}") from error
 
     def _search_rows(self, path: str, start: dt.datetime, end: dt.datetime, limit: int) -> list[SingleJson]:
         results: list[SingleJson] = []
-        body = {"limit": PAGE_SIZE, "start_time": _iso(start), "end_time": _iso(end)}
+        body = {"limit": min(limit, PAGE_SIZE), "start_time": _iso(start), "end_time": _iso(end)}
         while len(results) < limit:
             page = self._post(path, body)
             results.extend(page.get("items") or [])

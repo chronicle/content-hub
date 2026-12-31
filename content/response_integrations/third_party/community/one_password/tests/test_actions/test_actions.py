@@ -68,6 +68,14 @@ def test_search_sign_in_attempts_retries_and_reads_all_pages(
     assert all(r.url.path == "/api/v2/signinattempts" for r in calls)
 
 
+def test_search_sign_in_attempts_accepts_a_null_answer(
+    run: Callable[..., None], action_output: MockActionOutput, product: OnePassword
+) -> None:
+    product.add_answer(None)
+    run(search_sign_in_attempts, PARAMETERS)
+    assert "NoneType" not in action_output.results.output_message
+
+
 def test_search_sign_in_attempts_refuses_a_wrong_period(
     run: Callable[..., None], action_output: MockActionOutput
 ) -> None:
@@ -75,7 +83,7 @@ def test_search_sign_in_attempts_refuses_a_wrong_period(
     assert action_output.results.execution_state == ExecutionState.FAILED
 
 
-def test_search_item_usages_retries_and_reads_all_pages(
+def test_search_item_usages_retries(
     run: Callable[..., None], script_session: OnePasswordSession, action_output: MockActionOutput, product: OnePassword
 ) -> None:
     product.add_answer({}, status=429)
@@ -106,12 +114,20 @@ def test_search_item_usages_retries_and_reads_all_pages(
     assert all(r.url.path == "/api/v2/itemusages" for r in calls)
 
 
+def test_search_item_usages_accepts_a_null_answer(
+    run: Callable[..., None], action_output: MockActionOutput, product: OnePassword
+) -> None:
+    product.add_answer(None)
+    run(search_item_usages, PARAMETERS)
+    assert "NoneType" not in action_output.results.output_message
+
+
 def test_search_item_usages_refuses_a_wrong_period(run: Callable[..., None], action_output: MockActionOutput) -> None:
     run(search_item_usages, PARAMETERS | {"Hours Back": "0"})
     assert action_output.results.execution_state == ExecutionState.FAILED
 
 
-def test_search_audit_events_retries_and_reads_all_pages(
+def test_search_audit_events_retries(
     run: Callable[..., None], script_session: OnePasswordSession, action_output: MockActionOutput, product: OnePassword
 ) -> None:
     product.add_answer({}, status=429)
@@ -140,6 +156,14 @@ def test_search_audit_events_retries_and_reads_all_pages(
     # The mock session does not record the lost connection.
     assert len(calls) == 2
     assert all(r.url.path == "/api/v2/auditevents" for r in calls)
+
+
+def test_search_audit_events_accepts_a_null_answer(
+    run: Callable[..., None], action_output: MockActionOutput, product: OnePassword
+) -> None:
+    product.add_answer(None)
+    run(search_audit_events, PARAMETERS)
+    assert "NoneType" not in action_output.results.output_message
 
 
 def test_search_audit_events_refuses_a_wrong_period(run: Callable[..., None], action_output: MockActionOutput) -> None:
