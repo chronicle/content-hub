@@ -64,7 +64,7 @@ class CarbonBlackLiveResponseManager:
         cb_cloud_api_secret_key,
         lr_api_id,
         lr_api_secret_key,
-        verify_ssl=True,
+        verify_ssl: bool = True,
         force_check_connectivity=False,
     ):
         self.api_root = api_root

@@ -110,7 +110,7 @@ def main():
         input_type=bool,
         param_name="Use Live Response V6 API",
     )
-    verify_ssl = extract_configuration_param(
+    verify_ssl: bool = extract_configuration_param(
         siemplify,
         provider_name=INTEGRATION_NAME,
         param_name="Verify SSL",

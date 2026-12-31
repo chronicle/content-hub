@@ -40,11 +40,7 @@ def test_factory_defaults_verify_ssl_true(*, use_new_api_version: bool) -> None:
 
 @pytest.mark.parametrize("use_new_api_version", [False, True])
 @pytest.mark.parametrize("verify_ssl", [True, False])
-def test_factory_respects_verify_ssl_flag(
-    *,
-    use_new_api_version: bool,
-    verify_ssl: bool,
-) -> None:
+def test_factory_respects_verify_ssl_flag(*, use_new_api_version: bool, verify_ssl: bool) -> None:
     """Verify explicit verify_ssl flag propagates to both HTTP sessions."""
     dummy = "placeholder"
     manager = ManagerFactory.create_manager(
