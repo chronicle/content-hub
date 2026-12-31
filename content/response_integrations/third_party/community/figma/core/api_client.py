@@ -104,7 +104,7 @@ class FigmaApiClient:
             time.sleep(min(int(delay) if delay.isdigit() else 2**attempt, MAX_RETRY_DELAY))
         validate_response(response, self.params)
         try:
-            return response.json()
+            return response.json() or {}
         except ValueError as error:
             raise FigmaError(f"The server did not return valid JSON: {error}") from error
 
@@ -124,7 +124,7 @@ class FigmaApiClient:
             "start_time": int(start.timestamp()),
             "end_time": int(end.timestamp()),
             "order": "desc",
-            "limit": PAGE_SIZE,
+            "limit": min(limit, PAGE_SIZE),
         }
         while len(results) < limit:
             page = self._get("/v1/activity_logs", params).get("meta") or {}
