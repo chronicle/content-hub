@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 @dataclasses.dataclass(slots=True)
 class IntegrationParameters:
     api_root: str
-    organization: str
+    organization_name: str
     service_token: str
     verify_ssl: bool
 
@@ -125,7 +125,7 @@ class PlanetScaleApiClient:
             The records, as the API gives them.
         """
         results: list[SingleJson] = []
-        path = f"/v1/organizations/{quote(self.params.organization, safe='')}/audit-log"
+        path = f"/v1/organizations/{quote(self.params.organization_name, safe='')}/audit-log"
         params = {"limit": PAGE_SIZE}
         while len(results) < limit:
             body = self._get(path, params)
