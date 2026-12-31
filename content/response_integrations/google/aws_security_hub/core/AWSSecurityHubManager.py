@@ -49,6 +49,7 @@ class AWSSecurityHubManager:
         aws_access_key: str,
         aws_secret_key: str,
         aws_default_region: str,
+        *,
         verify_ssl: bool = True,
     ) -> None:
         self.aws_access_key = aws_access_key

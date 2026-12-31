@@ -57,7 +57,7 @@ def main():
         is_mandatory=True,
     )
 
-    verify_ssl = extract_configuration_param(
+    verify_ssl: bool = extract_configuration_param(
         siemplify,
         provider_name=INTEGRATION_NAME,
         param_name="Verify SSL",

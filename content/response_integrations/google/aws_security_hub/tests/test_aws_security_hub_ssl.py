@@ -27,10 +27,7 @@ def test_manager_defaults_ssl_verification_enabled() -> None:
     """Verify AWSSecurityHubManager passes verify=True to boto3 by default."""
     mock_session = MagicMock()
     dummy_key = "placeholder"
-    with patch(
-        "boto3.session.Session",
-        return_value=mock_session,
-    ):
+    with patch("boto3.session.Session", return_value=mock_session):
         AWSSecurityHubManager(dummy_key, dummy_key, "us-east-1")
 
     mock_session.client.assert_called_once_with(
@@ -47,16 +44,8 @@ def test_manager_honors_explicit_verify_ssl(*, verify_ssl: bool) -> None:
     """Verify AWSSecurityHubManager honors explicit verify_ssl values."""
     mock_session = MagicMock()
     dummy_key = "placeholder"
-    with patch(
-        "boto3.session.Session",
-        return_value=mock_session,
-    ):
-        AWSSecurityHubManager(
-            dummy_key,
-            dummy_key,
-            "us-east-1",
-            verify_ssl=verify_ssl,
-        )
+    with patch("boto3.session.Session", return_value=mock_session):
+        AWSSecurityHubManager(dummy_key, dummy_key, "us-east-1", verify_ssl=verify_ssl)
 
     mock_session.client.assert_called_once_with(
         "securityhub",
