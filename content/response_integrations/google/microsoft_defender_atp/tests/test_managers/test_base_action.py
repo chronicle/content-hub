@@ -17,8 +17,8 @@ from __future__ import annotations
 import importlib
 import inspect
 
-from microsoft_defender_atp.core.base_action import BaseAction
-from microsoft_defender_atp.tests import common
+from ...core.base_action import BaseAction
+from .. import common
 
 GRAPH_ACTIONS: set[str] = {"GetUserRelatedAlerts"}
 
@@ -29,7 +29,7 @@ def _base_action_subclasses() -> dict[str, type[BaseAction]]:
     for path in sorted((common.INTEGRATION_PATH / "actions").glob("*.py")):
         if path.stem == "__init__":
             continue
-        module = importlib.import_module(f"microsoft_defender_atp.actions.{path.stem}")
+        module = importlib.import_module(f"...actions.{path.stem}", package=__package__)
         for _, member in inspect.getmembers(module, inspect.isclass):
             if issubclass(member, BaseAction) and member is not BaseAction:
                 subclasses[member.__name__] = member

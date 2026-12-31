@@ -153,9 +153,9 @@ def test_get_machine_recommendations_uses_defender_api_with_graph_api_root(
     clients = common.capture_api_clients(
         monkeypatch, GetMachineRecommendations.GetMachineRecommendations
     )
-    machine_data: dict = copy.deepcopy(common.MOCK_DATA["machine_data"])
+    machine_data: SingleJson = copy.deepcopy(common.MOCK_DATA["machine_data"])
     microsoft_defender_atp.add_machine(machine_data)
-    recommendation_data: dict = copy.deepcopy(common.MOCK_DATA["recommendation_data"])
+    recommendation_data: SingleJson = copy.deepcopy(common.MOCK_DATA["recommendation_data"])
     recommendation_data["machineId"] = machine_data["id"]
     microsoft_defender_atp.add_recommendation(recommendation_data)
 
