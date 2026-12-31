@@ -40,12 +40,13 @@ class McAfeeMvisionEDRParser:
             host_json,
             ma_guid=host_json.get("maGuid"),
             hostname=host_json.get("hostname"),
-            desc=host_json.get("os", {}).get("desc"),
+            desc=(host_json.get("os") or {}).get("desc"),
             last_boot_time=host_json.get("lastBootTime"),
             certainty=host_json.get("certainty"),
             net_interfaces=[
                 self.build_net_interface_object(net_interface)
-                for net_interface in host_json.get("netInterfaces", [])
+                for net_interface in (host_json.get("netInterfaces") or [])
+                if isinstance(net_interface, dict)
             ],
         )
 
