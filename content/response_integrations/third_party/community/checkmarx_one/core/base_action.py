@@ -26,7 +26,9 @@ class CheckmarxOneAction(Action, ABC):
             iam_root=extract_configuration_param(
                 self.soar_action, INTEGRATION_IDENTIFIER, "IAM Root", is_mandatory=True
             ),
-            tenant=extract_configuration_param(self.soar_action, INTEGRATION_IDENTIFIER, "Tenant", is_mandatory=True),
+            tenant_name=extract_configuration_param(
+                self.soar_action, INTEGRATION_IDENTIFIER, "Tenant Name", is_mandatory=True
+            ),
             client_id=extract_configuration_param(
                 self.soar_action, INTEGRATION_IDENTIFIER, "Client ID", is_mandatory=True
             ),

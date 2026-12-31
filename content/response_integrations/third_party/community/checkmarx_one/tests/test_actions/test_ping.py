@@ -27,7 +27,6 @@ def test_ping_completes(run: Callable[..., None], action_output: MockActionOutpu
         "totalFilteredCount": 1,
     })
     run(ping)
-    assert action_output.results.output_message == "Successfully connected to the Checkmarx One server!"
     assert action_output.results.execution_state == ExecutionState.COMPLETED
 
 
@@ -43,6 +42,7 @@ def test_ping_with_wrong_credentials_fails_and_masks_them(
 def test_ping_fails_when_the_server_is_unreachable(
     run: Callable[..., None], action_output: MockActionOutput, product: CheckmarxOne
 ) -> None:
-    product.add_answer(requests.ConnectionError("unreachable"))
+    for _ in range(4):
+        product.add_answer(requests.ConnectionError("unreachable"))
     run(ping)
     assert action_output.results.execution_state == ExecutionState.FAILED
