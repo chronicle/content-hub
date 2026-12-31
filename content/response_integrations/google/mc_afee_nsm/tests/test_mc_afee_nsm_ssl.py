@@ -65,11 +65,7 @@ def test_manager_defaults_ssl_verification_enabled() -> None:
         (True, False),
     ],
 )
-def test_manager_honors_explicit_ignore_ssl(
-    *,
-    ignore_ssl: bool,
-    expected_verify: bool,
-) -> None:
+def test_manager_honors_explicit_ignore_ssl(*, ignore_ssl: bool, expected_verify: bool) -> None:
     """Verify NsmManager honors explicit ignore_ssl values."""
     dummy_cred = "placeholder"
     with patch.object(NsmManager, "get_token", return_value=b"tok"):

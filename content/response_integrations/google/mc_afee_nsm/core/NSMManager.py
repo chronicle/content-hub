@@ -110,7 +110,15 @@ class NSMManagerException(Exception):
 
 
 def parse_verify_ssl(value: object) -> bool:
-    """Parse a Verify SSL configuration value, defaulting to True if unset."""
+    """Parse a Verify SSL configuration value, defaulting to True if unset.
+
+    Args:
+        value: Raw configuration value for the Verify SSL setting.
+
+    Returns:
+        True if SSL verification should be enabled, False otherwise.
+
+    """
     if value is None:
         return True
     if isinstance(value, bool):
@@ -131,7 +139,7 @@ class NsmManager:
         siemplify_policy_name,
         sensors_names_string_list,
         siemplify_rules_description="",
-        ignore_ssl=False,
+        ignore_ssl: bool = False,
     ):
         # User Input Parameters.
         self.api_root = api_root if api_root[-1] == "/" else api_root + "/"
