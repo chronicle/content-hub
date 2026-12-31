@@ -54,6 +54,16 @@ def main():
         input_type=str,
     )
 
+    verify_ssl: bool = extract_configuration_param(
+        siemplify,
+        provider_name=INTEGRATION_NAME,
+        param_name="Verify SSL",
+        is_mandatory=False,
+        input_type=bool,
+        default_value=True,
+        print_value=True,
+    )
+
     siemplify.LOGGER.info("----------------- Main - Started -----------------")
 
     successful_entities = []
@@ -63,7 +73,7 @@ def main():
     result_value = "true"
     json_results = {}
     try:
-        manager = DigitalShadowsManager(api_key, api_secret)
+        manager = DigitalShadowsManager(api_key, api_secret, verify_ssl=verify_ssl)
         target_entities = [
             entity
             for entity in siemplify.target_entities
