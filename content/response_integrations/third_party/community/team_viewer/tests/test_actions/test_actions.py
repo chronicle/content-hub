@@ -62,6 +62,14 @@ def test_search_event_log_retries_and_reads_all_pages(
     assert all(r.url.path == "/api/v1/EventLogging" for r in calls)
 
 
+def test_search_event_log_accepts_a_null_answer(
+    run: Callable[..., None], action_output: MockActionOutput, product: TeamViewer
+) -> None:
+    product.add_answer(None)
+    run(search_event_log, PARAMETERS)
+    assert "NoneType" not in action_output.results.output_message
+
+
 def test_search_event_log_refuses_a_wrong_period(run: Callable[..., None], action_output: MockActionOutput) -> None:
     run(search_event_log, PARAMETERS | {"Hours Back": "0"})
     assert action_output.results.execution_state == ExecutionState.FAILED
