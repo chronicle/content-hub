@@ -78,6 +78,43 @@ class VectraOAuthManager(OauthManager):
 
         return self._token.expiration_time <= unix_now()
 
+    def is_token_expired(self) -> bool:
+        """Public check for whether the cached token is missing or expired.
+
+        Returns:
+            bool: True if token is None, signer mismatch, or expired.
+
+        """
+        return self._token_is_expired()
+
+    def get_access_token(self) -> str | None:
+        """Get the access token of the currently cached token.
+
+        Returns:
+            str | None: The access token, or None if no token is cached.
+
+        """
+        return self._token.access_token if self._token else None
+
+    def get_refresh_token(self) -> str | None:
+        """Get the refresh token of the currently cached token.
+
+        Returns:
+            str | None: The refresh token, or None if unavailable.
+
+        """
+        return getattr(self._token, "refresh_token", None)
+
+    def store_token(self, token: OauthToken) -> None:
+        """Cache a new token in memory and persist it to encrypted storage.
+
+        Args:
+            token (OauthToken): The token to cache and save.
+
+        """
+        self._token = token
+        self.save_token()
+
 
 class VectraOAuthAdapter(OAuthAdapter):
     """OAuth adapter for VectraRUX.

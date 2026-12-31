@@ -8,10 +8,10 @@ from ..core.constants import (
     MAX_OPEN_CASES,
     UNIX_FORMAT,
 )
+from ..core.job_utils import expire_inactive_detections
 from soar_sdk.SiemplifyJob import SiemplifyJob
 from soar_sdk.SiemplifyUtils import unix_now
 from ..core.UtilsManager import (
-    expire_inactive_detections,
     get_last_success_time_for_job,
     save_timestamp_for_job,
     validate_integer,

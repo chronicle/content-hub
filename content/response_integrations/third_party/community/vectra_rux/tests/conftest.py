@@ -4,6 +4,7 @@ import pathlib
 import sys
 import types
 from typing import Any
+from unittest import mock
 
 import pytest
 import requests
@@ -18,6 +19,7 @@ for path in (MANAGERS_DIR, ACTIONS_DIR, REPO_ROOT):
         sys.path.insert(0, str_path)
 
 from soar_sdk.SiemplifyAction import SiemplifyAction  # noqa: E402
+from TIPCommon.base.action import base_action as base_action_module  # noqa: E402
 
 from vectra_rux.tests.core.product import VectraProduct  # noqa: E402
 from vectra_rux.tests.core.session import MockVectraSession  # noqa: E402
@@ -67,18 +69,25 @@ def run_action(
     provided (already-configured) SiemplifyAction test double, and returns
     the recorded ActionOutput.
 
-    Action scripts do `from SiemplifyAction import SiemplifyAction`, binding
-    the class directly into their own module namespace, so the patch must
-    target that name on the already-loaded action module, not the
+    Procedural action scripts do `from SiemplifyAction import SiemplifyAction`,
+    binding the class directly into their own module namespace, so the patch
+    must target that name on the already-loaded action module, not the
     `SiemplifyAction` module itself.
     """
     siemplify_action.set_parameters(parameters)
 
-    original = action_module.SiemplifyAction
-    action_module.SiemplifyAction = lambda: siemplify_action
+    # Actions built on VectraRUXBaseAction (TIPCommon's `Action`) obtain their
+    # SiemplifyAction from TIPCommon's `create_soar_action`, so that factory is
+    # patched as well. Older procedural actions still bind `SiemplifyAction`
+    # into their own namespace.
+    original = getattr(action_module, "SiemplifyAction", None)
+    if original is not None:
+        action_module.SiemplifyAction = lambda: siemplify_action
     try:
-        action_module.main()
+        with mock.patch.object(base_action_module, "create_soar_action", lambda: siemplify_action):
+            action_module.main()
     finally:
-        action_module.SiemplifyAction = original
+        if original is not None:
+            action_module.SiemplifyAction = original
 
     return siemplify_action._output

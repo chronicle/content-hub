@@ -82,7 +82,14 @@ from .VectraRUXParser import VectraRUXParser
 
 
 class VectraRUXManager:
-    def __init__(self, api_root: str, client_id: str, client_secret: str, siemplify: Any = None, verify_ssl: bool = True) -> None:
+    def __init__(
+        self,
+        api_root: str,
+        client_id: str,
+        client_secret: str,
+        siemplify: Any = None,
+        verify_ssl: bool = True,
+    ) -> None:
         """Initializes an object of the VectraRUXManager class.
 
         Args:
@@ -126,10 +133,10 @@ class VectraRUXManager:
             cred_storage=self.cred_storage,
         )
 
-        if self.oauth_manager._token_is_expired():
+        if self.oauth_manager.is_token_expired():
             self.generate_token()
         else:
-            self.access_token = self.oauth_manager._token.access_token
+            self.access_token = self.oauth_manager.get_access_token()
             self.session.headers.update({"Authorization": f"Bearer {self.access_token}"})
 
     def _get_full_url(self, url_id: str, **kwargs: Any) -> str:
@@ -297,12 +304,10 @@ class VectraRUXManager:
         """
         self.siemplify.LOGGER.info("Generating new token")
 
-        stored_token = self.oauth_manager._token
-        refresh_token = getattr(stored_token, "refresh_token", None)
+        refresh_token = self.oauth_manager.get_refresh_token()
 
         token = self.oauth_adapter.refresh_token(refresh_token=refresh_token)
-        self.oauth_manager._token = token
-        self.oauth_manager.save_token()
+        self.oauth_manager.store_token(token)
 
         self.access_token = token.access_token
         self.session.headers.update({"Authorization": f"Bearer {self.access_token}"})
@@ -458,7 +463,13 @@ class VectraRUXManager:
         entity = response[0]
         return self.parser.build_entity_object(entity)
 
-    def list_entity_detections(self, detection_ids: list[str], limit: int, state: str, detection_size: str = "detailed") -> list[Detection]:
+    def list_entity_detections(
+        self,
+        detection_ids: list[str],
+        limit: int,
+        state: str,
+        detection_size: str = "detailed",
+    ) -> list[Detection]:
         """Retrieves a list of detection objects based on the provided detection IDs and state.
 
         Args:
@@ -554,12 +565,19 @@ class VectraRUXManager:
 
         return response
 
-    def list_entities(self, entity_type: str, limit: int, **kwargs: Any) -> list[Entity]:
+    def list_entities(
+        self,
+        entity_type: str,
+        limit: int,
+        entity_size: str = "detailed",
+        **kwargs: Any,
+    ) -> list[SingleJson]:
         """Retrieves a list of entities of a given type.
 
         Args:
             entity_type (str): The type of the entity (e.g. host, account).
             limit (int): The maximum number of entities to return.
+            entity_size (str, optional): The response size requested from the API
 
         Keyword Args:
             **kwargs (dict): Action parameters to filter the entities by.
@@ -575,6 +593,7 @@ class VectraRUXManager:
             if action_parameter_value and action_parameter_value != "None"
         }
         params["type"] = entity_type
+        params["size"] = entity_size
         response = self._paginator(
             LIST_ENTITIES_API_NAME,
             "GET",
@@ -823,12 +842,6 @@ class VectraRUXManager:
         params = {"type": entity_type}
         payload = {"note": note}
 
-        self.session.headers.update(
-            {
-                "Content-Type": self.content_type,
-            },
-        )
-
         request_url = self._get_full_url(
             UPDATE_ENTITY_NOTE_API_NAME,
             entity_id=entity_id,
@@ -887,12 +900,6 @@ class VectraRUXManager:
         params = {"type": entity_type}
         payload = {"unresolved_priority": str(unresolved_priority).lower()}
 
-        self.session.headers.update(
-            {
-                "Content-Type": self.content_type,
-            },
-        )
-
         request_url = self._get_full_url(
             SET_ENTITY_UNRESOLVED_PRIORITY_API_NAME,
             entity_id=entity_id,
@@ -923,12 +930,6 @@ class VectraRUXManager:
             "investigation_status": investigation_status,
         }
 
-        self.session.headers.update(
-            {
-                "Content-Type": self.content_type,
-            },
-        )
-
         request_url = self._get_full_url(SET_DETECTION_STATUS_API_NAME)
         response = self._make_rest_call(
             SET_DETECTION_STATUS_API_NAME,
@@ -952,12 +953,6 @@ class VectraRUXManager:
         """
         payload = {"detectionIdList": detection_ids, "reason": reason}
 
-        self.session.headers.update(
-            {
-                "Content-Type": self.content_type,
-            },
-        )
-
         request_url = self._get_full_url(CLOSE_DETECTIONS_API_NAME)
         response = self._make_rest_call(
             CLOSE_DETECTIONS_API_NAME,
@@ -979,12 +974,6 @@ class VectraRUXManager:
 
         """
         payload = {"detectionIdList": detection_ids}
-
-        self.session.headers.update(
-            {
-                "Content-Type": self.content_type,
-            },
-        )
 
         request_url = self._get_full_url(OPEN_DETECTIONS_API_NAME)
         response = self._make_rest_call(
@@ -1011,12 +1000,6 @@ class VectraRUXManager:
             "detectionIdList": detection_ids,
             "external_reference_id": external_reference_id,
         }
-
-        self.session.headers.update(
-            {
-                "Content-Type": self.content_type,
-            },
-        )
 
         request_url = self._get_full_url(SET_DETECTION_TICKET_API_NAME)
         response = self._make_rest_call(
@@ -1048,12 +1031,6 @@ class VectraRUXManager:
         params = {"type": entity_type}
         payload = {"external_reference_id": external_reference_id}
 
-        self.session.headers.update(
-            {
-                "Content-Type": self.content_type,
-            },
-        )
-
         request_url = self._get_full_url(SET_ENTITY_TICKET_API_NAME, entity_id=entity_id)
         response = self._make_rest_call(
             SET_ENTITY_TICKET_API_NAME,
@@ -1079,12 +1056,6 @@ class VectraRUXManager:
         payload = {"query": query}
         if version:
             payload["version"] = version
-
-        self.session.headers.update(
-            {
-                "Content-Type": self.content_type,
-            },
-        )
 
         request_url = self._get_full_url(QUERY_INVESTIGATION_API_NAME)
         response = self._make_rest_call(
@@ -1157,7 +1128,7 @@ class VectraRUXManager:
         proceeded_data = self.parser.build_assignment_object(data)
         return response, proceeded_data
 
-    def list_detections(self, limit: int, detection_size: str = "detailed", **kwargs: Any) -> list[Detection]:
+    def list_detections(self, limit: int, detection_size: str = "detailed", **kwargs: Any) -> list[SingleJson]:
         """Retrieves a list of Detections of a given type.
 
         Args:
@@ -1169,7 +1140,7 @@ class VectraRUXManager:
             **kwargs (dict): Action parameters to filter the detections by.
 
         Returns:
-            list: A list of detections (hosts/accounts) matching the given criteria.
+            list[SingleJson]: A list of raw detection JSON dicts matching the given criteria.
 
         """
         request_url = self._get_full_url(LIST_DETECTIONS_API_NAME)
@@ -1513,7 +1484,10 @@ class VectraRUXManager:
             if not next_checkpoint or remaining_count <= 0 or len(new_events) >= limit:
                 return new_events, latest_checkpoint
 
-            params = {**params, "from": next_checkpoint}
+            params = {
+                key: value for key, value in params.items() if key != "event_timestamp_gte"
+            }
+            params["from"] = next_checkpoint
 
     @staticmethod
     def _is_duplicate(_id: str, existing_ids: set[str], duplicates: list[str]) -> bool:

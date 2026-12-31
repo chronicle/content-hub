@@ -1,95 +1,49 @@
 from __future__ import annotations
 
-import json
+from typing import NoReturn
 
-from ..core.constants import (
-    COMMON_ACTION_ERROR_MESSAGE,
-    RESULT_VALUE_FALSE,
-    RESULT_VALUE_TRUE,
-    SET_DETECTION_STATUS_SCRIPT_NAME,
-)
-from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
-from soar_sdk.SiemplifyAction import SiemplifyAction
-from soar_sdk.SiemplifyUtils import output_handler
-from ..core.UtilsManager import get_integration_params, process_action_parameter_integer
-from ..core.VectraRUXExceptions import InvalidIntegerException, VectraRUXException
-from ..core.VectraRUXManager import VectraRUXManager
+from ..core.base_action import VectraRUXBaseAction
+from ..core.constants import SET_DETECTION_STATUS_SCRIPT_NAME
+from ..core.UtilsManager import process_action_parameter_integer
 
 
-@output_handler
-def main() -> None:
-    siemplify = SiemplifyAction()
-    siemplify.script_name = SET_DETECTION_STATUS_SCRIPT_NAME
-    siemplify.LOGGER.info("----------------- Main - Param Init -----------------")
+class SetDetectionStatus(VectraRUXBaseAction):
+    def __init__(self) -> None:
+        super().__init__(SET_DETECTION_STATUS_SCRIPT_NAME)
 
-    # Configuration Parameter
-    api_root, client_id, client_secret = get_integration_params(siemplify)
+    def _extract_action_parameters(self) -> None:
+        super()._extract_action_parameters()
+        self.detection_ids = self.soar_action.extract_action_param(
+            param_name="Detection IDs",
+            input_type=str,
+            is_mandatory=True,
+        )
+        self.investigation_status = self.soar_action.extract_action_param(
+            param_name="Investigation Status",
+            input_type=str,
+            is_mandatory=True,
+        ).lower()
 
-    # Action Parameters
-    detection_ids = siemplify.extract_action_param(
-        param_name="Detection IDs",
-        input_type=str,
-        is_mandatory=True,
-    )
-    investigation_status = siemplify.extract_action_param(
-        param_name="Investigation Status",
-        input_type=str,
-        is_mandatory=True,
-    ).lower()
-
-    siemplify.LOGGER.info("----------------- Main - Started -----------------")
-    status = EXECUTION_STATE_COMPLETED
-    result_value = RESULT_VALUE_TRUE
-
-    try:
-        detection_ids = process_action_parameter_integer(
-            detection_ids,
+    def _validate_params(self) -> None:
+        self.detection_ids = process_action_parameter_integer(
+            self.detection_ids,
             field_name="Detection IDs",
         )
 
-        vectra_manager = VectraRUXManager(
-            api_root,
-            client_id,
-            client_secret,
-            siemplify=siemplify,
+    def _perform_action(self, _: None) -> None:
+        detection_status = self.manager.set_detection_status(
+            self.detection_ids,
+            self.investigation_status,
         )
-
-        detection_status = vectra_manager.set_detection_status(detection_ids, investigation_status)
-
-        output_message = (
+        self.output_message = (
             f"The investigation Status for provided Detection ID(s) have been "
-            f"updated as {investigation_status}"
+            f"updated as {self.investigation_status}"
         )
-        
-        siemplify.result.add_result_json(json.dumps(detection_status, indent=4))
+        self._add_json_result(detection_status)
 
-    except InvalidIntegerException as e:
-        output_message = str(e)
-        result_value = RESULT_VALUE_FALSE
-        status = EXECUTION_STATE_FAILED
-        siemplify.LOGGER.error(output_message)
-        siemplify.LOGGER.exception(e)
-    except VectraRUXException as e:
-        output_message = str(e)
-        result_value = RESULT_VALUE_FALSE
-        status = EXECUTION_STATE_FAILED
-        siemplify.LOGGER.error(output_message)
-        siemplify.LOGGER.exception(e)
-    except Exception as e:
-        output_message = COMMON_ACTION_ERROR_MESSAGE.format(
-            SET_DETECTION_STATUS_SCRIPT_NAME,
-            e,
-        )
-        result_value = RESULT_VALUE_FALSE
-        status = EXECUTION_STATE_FAILED
-        siemplify.LOGGER.error(output_message)
-        siemplify.LOGGER.exception(e)
 
-    siemplify.LOGGER.info("----------------- Main - Finished -----------------")
-    siemplify.LOGGER.info(f"Status: {status}")
-    siemplify.LOGGER.info(f"is_success: {result_value}")
-    siemplify.LOGGER.info(f"Output Message: {output_message}")
-    siemplify.end(output_message, result_value, status)
+def main() -> NoReturn:
+    SetDetectionStatus().run()
 
 
 if __name__ == "__main__":

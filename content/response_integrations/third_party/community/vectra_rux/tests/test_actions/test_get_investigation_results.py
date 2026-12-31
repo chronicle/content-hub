@@ -114,7 +114,7 @@ class TestRowsToDicts:
     COLUMNS = TestGetInvestigationResultsPositionalFormat.COLUMNS
 
     def test_positional_nested_struct_and_array(self) -> None:
-        from UtilsManager import rows_to_dicts
+        from vectra_rux.core.UtilsManager import rows_to_dicts
 
         response = {
             "data": [["t", "p", "op", [["name1", "v1"]], "o", [], "ip"]],
@@ -133,7 +133,7 @@ class TestRowsToDicts:
         ]
 
     def test_keyed_nested_values_unchanged(self) -> None:
-        from UtilsManager import rows_to_dicts
+        from vectra_rux.core.UtilsManager import rows_to_dicts
 
         nested = [{"name": "n", "value": "v"}]
         response = {
@@ -143,7 +143,7 @@ class TestRowsToDicts:
         assert rows_to_dicts(response, "data")[0]["extended_properties"] == nested
 
     def test_dict_rows_and_missing_meta_passthrough(self) -> None:
-        from UtilsManager import rows_to_dicts
+        from vectra_rux.core.UtilsManager import rows_to_dicts
 
         rows = [{"a": 1}]
         assert rows_to_dicts({"data": rows}, "data") == rows
@@ -151,7 +151,7 @@ class TestRowsToDicts:
         assert rows_to_dicts({}, "data") == []
 
     def test_old_columns_format_with_extra_entry(self) -> None:
-        from UtilsManager import rows_to_dicts
+        from vectra_rux.core.UtilsManager import rows_to_dicts
 
         response = {
             "data": [["x"]],

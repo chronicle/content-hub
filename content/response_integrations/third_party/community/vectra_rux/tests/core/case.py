@@ -12,7 +12,7 @@ def cyber_alert(
 ) -> dict:
     """Build a single `cyber_alerts` entry as returned by `_get_case_by_id`.
 
-    Mirrors the shape UtilsManager's job helpers (`get_case_alerts_by_detection_id`,
+    Mirrors the shape job_utils's job helpers (`get_case_alerts_by_detection_id`,
     `get_case_detection_alerts`) read: `additional_properties.DeviceProduct`/
     `investigation_status`, and one `security_events` entry per detection_id.
     """
@@ -42,8 +42,8 @@ def soar_case(
     """Build a case object as returned by `_get_case_by_id`.
 
     `title` is the CASE's own "title" field, which
-    `UtilsManager.get_case_detection_alerts` carries onto each alert entry as
-    "name" - it's how `_expand_terminal_detections_to_related_cases` finds a
+    `job_utils.get_case_detection_alerts` carries onto each alert entry as
+    "name" - it's how `CaseCleanupContext.expand_terminal_detections_to_related_cases` finds a
     detection's other cases by name once its latest alert looks terminal.
 
     `identifier`/`status` are only needed when this case is returned from

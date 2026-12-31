@@ -115,7 +115,7 @@ class TestValidation:
 
 class TestAlertClosing:
     """Verifies the job closes exactly the alerts whose Vectra detection is
-    inactive - and nothing else - per UtilsManager.expire_inactive_detections.
+    inactive - and nothing else - per job_utils.expire_inactive_detections.
     """
 
     def test_closes_alert_for_inactive_detection(

@@ -41,7 +41,9 @@ def load_connector(connector_name: str) -> types.ModuleType:
     leaking between tests.
     """
     path = CONNECTORS_DIR / f"{connector_name}.py"
-    module_name = "connector_under_test_" + "".join(
+    # Dotted name inside the vectra_rux.connectors package so the connector's
+    # relative imports (`from ..core import ...`) resolve.
+    module_name = "vectra_rux.connectors.connector_under_test_" + "".join(
         ch if ch.isalnum() else "_" for ch in connector_name
     )
     return _load_module_from_path(path, module_name)

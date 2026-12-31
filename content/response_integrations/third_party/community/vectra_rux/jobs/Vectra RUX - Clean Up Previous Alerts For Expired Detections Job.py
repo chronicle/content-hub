@@ -7,10 +7,10 @@ from ..core.constants import (
     PREVIOUS_ALERTS_TIMESTAMP_DB_KEY,
     UNIX_FORMAT,
 )
+from ..core.job_utils import close_previous_alerts_for_expired_detections
 from soar_sdk.SiemplifyJob import SiemplifyJob
 from soar_sdk.SiemplifyUtils import unix_now
 from ..core.UtilsManager import (
-    close_previous_alerts_for_expired_detections,
     get_last_success_time_for_job,
     save_timestamp_for_job,
     validate_integer,

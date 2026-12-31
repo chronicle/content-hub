@@ -79,7 +79,7 @@ def main() -> None:
         siemplify.LOGGER.error(output_message)
         siemplify.LOGGER.exception(e)
     except ItemNotFoundException as e:
-        output_message = f"Entity ID {entity_id} was not found. Please verify the Entity ID and Entity Type and try again."
+        output_message = f"Entity ID {entity_id} was not found. Please verify the Entity ID / Entity Type and try again."
         result_value = RESULT_VALUE_FALSE
         status = EXECUTION_STATE_FAILED
         siemplify.LOGGER.error(output_message)

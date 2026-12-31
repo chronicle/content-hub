@@ -68,7 +68,7 @@ class TestValidation:
 class TestAlertClosing:
     """Verifies the job closes every earlier alert for a detection_id once
     the most recently created alert for it is closed/expired on Vectra, per
-    UtilsManager.close_previous_alerts_for_expired_detections.
+    job_utils.close_previous_alerts_for_expired_detections.
     """
 
     def test_closes_previous_alert_when_latest_is_closed(self, job: Any) -> None:
@@ -204,7 +204,7 @@ class TestHistoricalCases:
     """Verifies the job looks past its configured fetch window for a
     detection's other OPEN cases, by case name, once that detection's latest
     known alert already looks closed/expired - per
-    UtilsManager._expand_terminal_detections_to_related_cases.
+    job_utils.CaseCleanupContext.expand_terminal_detections_to_related_cases.
     """
 
     def test_closes_older_alert_found_in_historical_case_outside_window(

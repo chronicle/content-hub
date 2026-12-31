@@ -648,6 +648,13 @@ class DetectionEvent(BaseModel):
 
     @staticmethod
     def create_event(event: SingleJson) -> SingleJson:
+        """Build the alert event from a detection event, without mutating `event`.
+
+        Returns:
+            SingleJson: A shallow copy of `event` with the derived fields added.
+
+        """
+        event = {**event}
         flat_event = dict_to_flat(event)
         event["name"] = event.get("detection_type") or f"Detection {event.get('detection_id')}"
         event["StartTime"] = convert_string_to_unix_time(

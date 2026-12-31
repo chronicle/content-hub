@@ -1,103 +1,56 @@
 from __future__ import annotations
 
-import json
+from typing import NoReturn
 
-from ..core.constants import (
-    COMMON_ACTION_ERROR_MESSAGE,
-    RESULT_VALUE_FALSE,
-    RESULT_VALUE_TRUE,
-    SET_ENTITY_TICKET_SCRIPT_NAME,
-)
-from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
-from soar_sdk.SiemplifyAction import SiemplifyAction
-from soar_sdk.SiemplifyUtils import output_handler
-from ..core.UtilsManager import get_integration_params, validate_integer
-from ..core.VectraRUXExceptions import InvalidIntegerException, ItemNotFoundException, VectraRUXException
-from ..core.VectraRUXManager import VectraRUXManager
+from ..core.base_action import VectraRUXBaseAction
+from ..core.constants import SET_ENTITY_TICKET_SCRIPT_NAME
+from ..core.UtilsManager import validate_integer
 
 
-@output_handler
-def main() -> None:
-    siemplify = SiemplifyAction()
-    siemplify.script_name = SET_ENTITY_TICKET_SCRIPT_NAME
-    siemplify.LOGGER.info("----------------- Main - Param Init -----------------")
-
-    # Configuration Parameter
-    api_root, client_id, client_secret = get_integration_params(siemplify)
-
-    # Action Parameters
-    entity_id = siemplify.extract_action_param(
-        param_name="Entity ID",
-        input_type=str,
-        is_mandatory=True,
+class SetEntityTicket(VectraRUXBaseAction):
+    ITEM_NOT_FOUND_MESSAGE = (
+        "Entity not found for the given ID: '{entity_id}'. Please verify the ID and try again."
     )
-    entity_type = siemplify.extract_action_param(
-        param_name="Entity Type",
-        input_type=str,
-        is_mandatory=True,
-    ).lower()
-    external_reference_id = siemplify.extract_action_param(
-        param_name="External Reference ID",
-        input_type=str,
-        is_mandatory=True,
-    ).strip()
 
-    siemplify.LOGGER.info("----------------- Main - Started -----------------")
-    status = EXECUTION_STATE_COMPLETED
-    result_value = RESULT_VALUE_TRUE
+    def __init__(self) -> None:
+        super().__init__(SET_ENTITY_TICKET_SCRIPT_NAME)
 
-    try:
-        entity_id = validate_integer(entity_id, field_name="Entity ID")
-
-        vectra_manager = VectraRUXManager(
-            api_root,
-            client_id,
-            client_secret,
-            siemplify=siemplify,
+    def _extract_action_parameters(self) -> None:
+        super()._extract_action_parameters()
+        self.entity_id = self.soar_action.extract_action_param(
+            param_name="Entity ID",
+            input_type=str,
+            is_mandatory=True,
         )
+        self.entity_type = self.soar_action.extract_action_param(
+            param_name="Entity Type",
+            input_type=str,
+            is_mandatory=True,
+        ).lower()
+        self.external_reference_id = self.soar_action.extract_action_param(
+            param_name="External Reference ID",
+            input_type=str,
+            is_mandatory=True,
+        ).strip()
 
-        entity_ticket = vectra_manager.set_entity_ticket(entity_type, entity_id, external_reference_id)
+    def _validate_params(self) -> None:
+        self.entity_id = validate_integer(self.entity_id, field_name="Entity ID")
 
-        output_message = (
+    def _perform_action(self, _: None) -> None:
+        entity_ticket = self.manager.set_entity_ticket(
+            self.entity_type,
+            self.entity_id,
+            self.external_reference_id,
+        )
+        self.output_message = (
             f"The external reference ID for provided Entity ID have been "
-            f"updated as {external_reference_id}"
+            f"updated as {self.external_reference_id}"
         )
-        
-        siemplify.result.add_result_json(json.dumps(entity_ticket, indent=4))
+        self._add_json_result(entity_ticket)
 
-    except ItemNotFoundException as e:
-        status = EXECUTION_STATE_FAILED
-        output_message = f"Entity not found for the given ID: '{entity_id}'. Please verify the ID and try again."
-        result_value = RESULT_VALUE_FALSE
-        siemplify.LOGGER.error(output_message)
-        siemplify.LOGGER.exception(e)
-    except InvalidIntegerException as e:
-        output_message = str(e)
-        result_value = RESULT_VALUE_FALSE
-        status = EXECUTION_STATE_FAILED
-        siemplify.LOGGER.error(output_message)
-        siemplify.LOGGER.exception(e)
-    except VectraRUXException as e:
-        output_message = str(e)
-        result_value = RESULT_VALUE_FALSE
-        status = EXECUTION_STATE_FAILED
-        siemplify.LOGGER.error(output_message)
-        siemplify.LOGGER.exception(e)
-    except Exception as e:
-        output_message = COMMON_ACTION_ERROR_MESSAGE.format(
-            SET_ENTITY_TICKET_SCRIPT_NAME,
-            e,
-        )
-        result_value = RESULT_VALUE_FALSE
-        status = EXECUTION_STATE_FAILED
-        siemplify.LOGGER.error(output_message)
-        siemplify.LOGGER.exception(e)
 
-    siemplify.LOGGER.info("----------------- Main - Finished -----------------")
-    siemplify.LOGGER.info(f"Status: {status}")
-    siemplify.LOGGER.info(f"is_success: {result_value}")
-    siemplify.LOGGER.info(f"Output Message: {output_message}")
-    siemplify.end(output_message, result_value, status)
+def main() -> NoReturn:
+    SetEntityTicket().run()
 
 
 if __name__ == "__main__":

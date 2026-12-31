@@ -4,7 +4,7 @@ import types
 from typing import Any
 
 import pytest
-from _logger import StubLogger
+from vectra_rux.tests._logger import StubLogger
 from SiemplifyJob import SiemplifyJob
 
 
@@ -29,7 +29,7 @@ def job() -> SiemplifyJob:
       actually closing anything.
     - `get_cases_by_filter` backs the case-name lookup used to pull in
       historical cases sitting outside the fetch window (see
-      UtilsManager.get_open_cases_by_case_name); populate
+      job_utils.get_open_cases_by_case_name); populate
       `job._historical_cases_by_name` (case title -> list of case dicts,
       each needing an "identifier" and "status" key - see
       tests/core/case.py's `soar_case`) per test. Every call's `case_names`
