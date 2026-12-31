@@ -6,17 +6,16 @@ import json
 from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
 from soar_sdk.SiemplifyAction import SiemplifyAction
 from soar_sdk.SiemplifyUtils import output_handler
-from TIPCommon import construct_csv, extract_action_param, extract_configuration_param
+from TIPCommon.transformation import construct_csv
 
 from ..core.constants import (
     COMMON_ACTION_ERROR_MESSAGE,
     ENTITY_ID,
-    INTEGRATION_NAME,
     REMOVE_TAGS_SCRIPT_NAME,
     RESULT_VALUE_FALSE,
     RESULT_VALUE_TRUE,
 )
-from ..core.UtilsManager import validate_integer
+from ..core.UtilsManager import get_integration_params, validate_integer
 from ..core.VectraRUXExceptions import (
     ItemNotFoundException,
     TagsUpdateFailException,
@@ -26,49 +25,26 @@ from ..core.VectraRUXManager import VectraRUXManager
 
 
 @output_handler
-def main():
+def main() -> None:
     siemplify = SiemplifyAction()
     siemplify.script_name = REMOVE_TAGS_SCRIPT_NAME
     siemplify.LOGGER.info("----------------- Main - Param Init -----------------")
 
     # Configuration Parameter
-    api_root = extract_configuration_param(
-        siemplify,
-        provider_name=INTEGRATION_NAME,
-        param_name="API Root",
-        input_type=str,
-        is_mandatory=True,
-    )
-    client_id = extract_configuration_param(
-        siemplify,
-        provider_name=INTEGRATION_NAME,
-        param_name="Client ID",
-        input_type=str,
-        is_mandatory=True,
-    )
-    client_secret = extract_configuration_param(
-        siemplify,
-        provider_name=INTEGRATION_NAME,
-        param_name="Client Secret",
-        print_value=False,
-        is_mandatory=True,
-    )
+    api_root, client_id, client_secret = get_integration_params(siemplify)
 
     # Action Parameters
-    tags = extract_action_param(
-        siemplify,
+    tags = siemplify.extract_action_param(
         param_name="Tags",
         input_type=str,
         is_mandatory=True,
     )
-    entity_id = extract_action_param(
-        siemplify,
+    entity_id = siemplify.extract_action_param(
         param_name=ENTITY_ID,
         input_type=str,
         is_mandatory=True,
     )
-    entity_type = extract_action_param(
-        siemplify,
+    entity_type = siemplify.extract_action_param(
         param_name="Entity Type",
         input_type=str,
         is_mandatory=True,
@@ -138,11 +114,20 @@ def main():
         )
 
         if successfully_removed_tags and failed_remove_tags:
-            output_message = f'Successfully removed tag(s):"{", ".join(successfully_removed_tags)}".Unable to remove tag(s):"{", ".join(failed_remove_tags)}" from {entity_type}: "{entity_id}". Check logs for details.'
+            output_message = (
+                f'Successfully removed tag(s):"{", ".join(successfully_removed_tags)}".'
+                f'Unable to remove tag(s):"{", ".join(failed_remove_tags)}" '
+                f'from {entity_type}: "{entity_id}". Check logs for details.'
+            )
         elif not successfully_removed_tags and failed_remove_tags:
-            output_message = f'Failed to remove tag(s):"{", ".join(failed_remove_tags)}" from {entity_type}: "{entity_id}"'
+            output_message = (
+                f'Failed to remove tag(s):"{", ".join(failed_remove_tags)}" from {entity_type}: "{entity_id}"'
+            )
         else:
-            output_message = f'Successfully removed tag(s): "{", ".join(successfully_removed_tags)}" from {entity_type}: "{entity_id}"'
+            output_message = (
+                f'Successfully removed tag(s): "{", ".join(successfully_removed_tags)}" from {entity_type}: '
+                f'"{entity_id}"'
+            )
 
         # Logging
         siemplify.LOGGER.info(output_message)

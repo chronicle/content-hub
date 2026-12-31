@@ -6,16 +6,15 @@ from EnvironmentCommon import GetEnvironmentCommonFactory
 from soar_sdk.SiemplifyConnectors import SiemplifyConnectorExecution
 from soar_sdk.SiemplifyConnectorsDataModel import AlertInfo
 from soar_sdk.SiemplifyUtils import output_handler, unix_now
-from TIPCommon import (
-    UNIX_FORMAT,
-    extract_connector_param,
+from TIPCommon.consts import UNIX_FORMAT
+from TIPCommon.extraction import extract_connector_param
+from TIPCommon.smp_io import read_ids, write_ids
+from TIPCommon.smp_time import (
     get_last_success_time,
     is_approaching_timeout,
-    is_overflowed,
-    read_ids,
     save_timestamp,
-    write_ids,
 )
+from TIPCommon.utils import is_overflowed
 
 from ..core.constants import (
     CONNECTOR_NAME,
@@ -37,17 +36,20 @@ from ..core.VectraRUXManager import VectraRUXManager
 connector_starting_time = unix_now()
 
 
-def validate_input_params(entity_type, hours_backwards, limit):
+def validate_input_params(
+    entity_type: str,
+    hours_backwards: str,
+    limit: str,
+) -> tuple[str, int, int]:
     entity_type = entity_type.lower()
     if entity_type not in {"account", "host"}:
         raise VectraRUXException("Entity type should be one of the ['Account', 'Host']")
 
-    if hours_backwards:
-        hours_backwards = validate_integer(
-            hours_backwards,
-            zero_allowed=True,
-            field_name="Max Hours Backwards",
-        )
+    hours_backwards = validate_integer(
+        hours_backwards.strip() or str(DEFAULT_TIME_FRAME),
+        zero_allowed=True,
+        field_name="Max Hours Backwards",
+    )
     limit = validate_integer(
         validate_limit_param(limit),
         zero_allowed=True,
@@ -58,7 +60,7 @@ def validate_input_params(entity_type, hours_backwards, limit):
 
 
 @output_handler
-def main(is_test_run):
+def main(is_test_run: bool) -> None:
     processed_alerts = []
     siemplify = SiemplifyConnectorExecution()
     siemplify.script_name = CONNECTOR_NAME

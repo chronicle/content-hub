@@ -5,18 +5,17 @@ import json
 from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
 from soar_sdk.SiemplifyAction import SiemplifyAction
 from soar_sdk.SiemplifyUtils import output_handler
-from TIPCommon import construct_csv, extract_action_param, extract_configuration_param
+from TIPCommon.transformation import construct_csv
 
 from ..core.constants import (
     ADD_TAGS_SCRIPT_NAME,
     COMMON_ACTION_ERROR_MESSAGE,
     ENTITY_ID,
     ENTITY_TYPE,
-    INTEGRATION_NAME,
     RESULT_VALUE_FALSE,
     RESULT_VALUE_TRUE,
 )
-from ..core.UtilsManager import validate_integer
+from ..core.UtilsManager import get_integration_params, validate_integer
 from ..core.VectraRUXExceptions import (
     InvalidIntegerException,
     ItemNotFoundException,
@@ -26,49 +25,26 @@ from ..core.VectraRUXManager import VectraRUXManager
 
 
 @output_handler
-def main():
+def main() -> None:
     siemplify = SiemplifyAction()
     siemplify.script_name = ADD_TAGS_SCRIPT_NAME
     siemplify.LOGGER.info("----------------- Main - Param Init -----------------")
 
     # Configuration Parameter
-    api_root = extract_configuration_param(
-        siemplify,
-        provider_name=INTEGRATION_NAME,
-        param_name="API Root",
-        input_type=str,
-        is_mandatory=True,
-    )
-    client_id = extract_configuration_param(
-        siemplify,
-        provider_name=INTEGRATION_NAME,
-        param_name="Client ID",
-        input_type=str,
-        is_mandatory=True,
-    )
-    client_secret = extract_configuration_param(
-        siemplify,
-        provider_name=INTEGRATION_NAME,
-        param_name="Client Secret",
-        print_value=False,
-        is_mandatory=True,
-    )
+    api_root, client_id, client_secret = get_integration_params(siemplify)
 
     # Action Parameters
-    tags = extract_action_param(
-        siemplify,
+    tags = siemplify.extract_action_param(
         param_name="Tags",
         input_type=str,
         is_mandatory=True,
     )
-    entity_ids = extract_action_param(
-        siemplify,
+    entity_ids = siemplify.extract_action_param(
         param_name="Entity IDs",
         input_type=str,
         is_mandatory=True,
     )
-    entity_type = extract_action_param(
-        siemplify,
+    entity_type = siemplify.extract_action_param(
         param_name=ENTITY_TYPE,
         input_type=str,
         is_mandatory=True,
@@ -169,7 +145,10 @@ def main():
         if success_ids:
             output_message = f'Successfully added tag(s) to {entity_type}(s): "{", ".join(success_ids)}".'
             if failure_ids:
-                output_message += f' Failed to add tag(s) to {entity_type}(s): "{", ".join(failure_ids)}". Check logs for more details.'
+                output_message += (
+                    f' Failed to add tag(s) to {entity_type}(s): "{", ".join(failure_ids)}". '
+                    "Check logs for more details."
+                )
             siemplify.result.add_result_json(json.dumps(result_table))
             siemplify.result.add_data_table(
                 title="Tag Update Status",
