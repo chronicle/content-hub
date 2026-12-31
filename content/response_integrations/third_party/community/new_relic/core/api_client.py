@@ -131,5 +131,5 @@ class NewRelicApiClient:
         body = self._post("/graphql", {"query": query})
         account = ((body.get("data") or {}).get("actor") or {}).get("account") or {}
         if body.get("errors") or not account.get("nrql"):
-            raise NewRelicError(f"The query was refused: {str(body.get('errors'))[:MAX_ERROR_LENGTH]}")
+            raise NewRelicError(f"The query was refused: {str(body.get('errors') or 'no result')[:MAX_ERROR_LENGTH]}")
         return (account["nrql"].get("results") or [])[:limit]
