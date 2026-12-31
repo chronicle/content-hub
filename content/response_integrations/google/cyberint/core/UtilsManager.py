@@ -13,19 +13,26 @@
 # limitations under the License.
 
 from __future__ import annotations
-import json
-import os
-import requests
+
 import datetime
+from typing import TYPE_CHECKING
+
+import requests
 from soar_sdk.SiemplifyUtils import (
-    utc_now,
     convert_datetime_to_unix_time,
-    unix_now,
     convert_string_to_unix_time,
+    unix_now,
+    utc_now,
 )
-from TIPCommon import validate_map_file
-from EnvironmentCommon import EnvironmentHandle
+from TIPCommon.envcommon import GetEnvironmentCommonFactory
+from TIPCommon.smp_io import read_ids as tip_read_ids
+from TIPCommon.smp_io import write_ids as tip_write_ids
+
 from .CyberintExceptions import CyberintGeneralException
+
+if TYPE_CHECKING:
+    from TIPCommon.envcommon import EnvironmentHandle
+    from TIPCommon.types import ChronicleSOAR
 
 
 # Move to TIPCommon
@@ -113,26 +120,29 @@ def get_last_success_time(
     return unix_result if time_format == UNIX_FORMAT else datetime_result
 
 
-# Move to TIPCommon
 def get_environment_common(
-    siemplify, environment_field_name, environment_regex_pattern, map_file="map.json"
-):
+    siemplify: ChronicleSOAR,
+    environment_field_name: str,
+    environment_regex_pattern: str,
+    map_file: str = "map.json",
+) -> EnvironmentHandle:
+    """Get environment common handle for DB-backed or file-based platforms.
+
+    Args:
+        siemplify: Siemplify object.
+        environment_field_name: The environment field name.
+        environment_regex_pattern: The environment regex pattern.
+        map_file: The map file name for legacy file-based platforms.
+
+    Returns:
+        EnvironmentHandle instance appropriate for the platform.
+
     """
-    Get environment common
-    :param siemplify: {siemplify} Siemplify object
-    :param environment_field_name: {str} The environment field name
-    :param environment_regex_pattern: {str} The environment regex pattern
-    :param map_file: {str} The map file
-    :return: {EnvironmentHandle}
-    """
-    map_file_path = os.path.join(siemplify.run_folder, map_file)
-    validate_map_file(siemplify, map_file_path)
-    return EnvironmentHandle(
-        map_file_path,
-        siemplify.LOGGER,
-        environment_field_name,
-        environment_regex_pattern,
-        siemplify.context.connector_info.environment,
+    return GetEnvironmentCommonFactory.create_environment_manager(
+        siemplify=siemplify,
+        environment_field_name=environment_field_name,
+        environment_regex_pattern=environment_regex_pattern,
+        map_file=map_file,
     )
 
 
@@ -159,65 +169,46 @@ def filter_old_alerts(logger, alerts, existing_ids, id_key="id"):
     return filtered_alerts
 
 
-# Move to TIPCommon
-def read_ids(siemplify, ids_file_name="ids.json"):
-    """
-    Read existing alerts IDs from ids file (from last 24h only)
-    :param siemplify: {Siemplify} Siemplify object.
-    :param ids_file_name: {str} The name of the ids file
-    :return: {list} List of ids
-    """
-    ids_file_path = os.path.join(siemplify.run_folder, ids_file_name)
+def read_ids(siemplify: ChronicleSOAR, ids_file_name: str = "ids.json") -> list[str]:
+    """Read existing alert IDs from TIPCommon DataStream.
 
-    if not os.path.exists(ids_file_path):
-        return []
+    Uses DB-backed persistence when supported, falling back to a local IDs file
+    on legacy platforms.
 
+    Args:
+        siemplify: Siemplify object.
+        ids_file_name: The name of the IDs file.
+
+    Returns:
+        List of processed alert IDs.
+
+    """
+    return tip_read_ids(siemplify, ids_file_name=ids_file_name)
+
+
+def write_ids(siemplify: ChronicleSOAR, ids: list[str], ids_file_name: str = "ids.json") -> bool:
+    """Write alert IDs to TIPCommon DataStream.
+
+    Uses DB-backed persistence when supported, falling back to a local IDs file
+    on legacy platforms.
+
+    Args:
+        siemplify: Siemplify object.
+        ids: The IDs to persist.
+        ids_file_name: The name of the IDs file.
+
+    Returns:
+        True if IDs were written successfully, False otherwise.
+
+    """
     try:
-        with open(ids_file_path, "r") as f:
-            return json.loads(f.read())
-    except Exception as e:
-        siemplify.LOGGER.error(f"Unable to read ids file: {e}")
-        siemplify.LOGGER.exception(e)
-        return []
-
-
-# Move to TIPCommon
-def write_ids(siemplify, ids, ids_file_name="ids.json"):
-    """
-    Write ids to the ids file
-    :param siemplify: {Siemplify} Siemplify object.
-    :param ids: {list} The ids to write to the file
-    :param ids_file_name: {str} The name of the ids file.
-    :return: {bool}
-    """
-    ids = ids[-STORED_IDS_LIMIT:]
-
-    try:
-        ids_file_path = os.path.join(siemplify.run_folder, ids_file_name)
-
-        if not os.path.exists(os.path.dirname(ids_file_path)):
-            os.makedirs(os.path.dirname(ids_file_path))
-
-        with open(ids_file_path, "w") as f:
-            try:
-                for chunk in json.JSONEncoder().iterencode(ids):
-                    f.write(chunk)
-            except:
-                # Move seeker to start of the file
-                f.seek(0)
-                # Empty the content of the file (the partially written content that was written before the exception)
-                f.truncate()
-                # Write an empty dict to the events data file
-                f.write("[]")
-                raise
-
-        siemplify.LOGGER.info(f"Write ids. Total ids={len(ids)}")
-        return True
-
-    except Exception as e:
-        siemplify.LOGGER.error(f"Failed writing IDs to IDs file, ERROR: {e}")
-        siemplify.LOGGER.exception(e)
+        tip_write_ids(siemplify, ids, stored_ids_limit=STORED_IDS_LIMIT, ids_file_name=ids_file_name)
+    except Exception:
+        siemplify.LOGGER.exception("Failed writing IDs to DataStream.")
         return False
+    else:
+        siemplify.LOGGER.info(f"Write ids. Total ids={len(ids[-STORED_IDS_LIMIT:])}")
+        return True
 
 
 # Move to TIPCommon

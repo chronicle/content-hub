@@ -13,19 +13,21 @@
 # limitations under the License.
 
 from __future__ import annotations
+
+from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
 from soar_sdk.SiemplifyAction import SiemplifyAction
 from soar_sdk.SiemplifyUtils import output_handler
-from soar_sdk.ScriptResult import EXECUTION_STATE_COMPLETED, EXECUTION_STATE_FAILED
-from ..core.CyberintManager import CyberintManager
-from TIPCommon import extract_configuration_param, extract_action_param
+from TIPCommon.extraction import extract_action_param, extract_configuration_param
+
 from ..core.constants import (
-    INTEGRATION_NAME,
-    INTEGRATION_DISPLAY_NAME,
-    UPDATE_ALERT_SCRIPT_NAME,
-    STATUS_MAPPING,
-    CLOSURE_REASON_MAPPING,
     CLOSED_STATUS,
+    CLOSURE_REASON_MAPPING,
+    INTEGRATION_DISPLAY_NAME,
+    INTEGRATION_NAME,
+    STATUS_MAPPING,
+    UPDATE_ALERT_SCRIPT_NAME,
 )
+from ..core.CyberintManager import CyberintManager
 
 
 @output_handler
