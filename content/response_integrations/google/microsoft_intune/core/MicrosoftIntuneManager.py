@@ -450,7 +450,7 @@ class MicrosoftIntuneManager:
                 ) from error
 
             try:
-                response_json = response.json()
+                response_json: object = response.json()
                 if (
                     isinstance(response_json, dict)
                     and response_json.get("message") == error_msg
