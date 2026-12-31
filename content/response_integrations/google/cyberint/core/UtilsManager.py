@@ -202,12 +202,7 @@ def write_ids(siemplify: ChronicleSOAR, ids: list[str], ids_file_name: str = "id
 
     """
     try:
-        tip_write_ids(
-            siemplify,
-            ids,
-            stored_ids_limit=STORED_IDS_LIMIT,
-            ids_file_name=ids_file_name,
-        )
+        tip_write_ids(siemplify, ids, stored_ids_limit=STORED_IDS_LIMIT, ids_file_name=ids_file_name)
     except Exception:
         siemplify.LOGGER.exception("Failed writing IDs to DataStream.")
         return False

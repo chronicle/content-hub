@@ -180,13 +180,46 @@ def _make_db_backed_siemplify(
     siemplify.context.connector_info.identifier = connector_id
     siemplify.get_connector_context_property.side_effect = lambda identifier, key: shared_db.get((identifier, key))
     siemplify.set_connector_context_property.side_effect = lambda identifier, key, value: shared_db.__setitem__(
-        (identifier, key), value
+        (identifier, key),
+        value,
     )
     return siemplify
 
 
+_DB_PERSISTENCE_CONNECTOR_PARAMS: dict[str, object] = {
+    "API Root": "https://test.cyberint.io",
+    "API Key": "test-key",
+    "Verify SSL": True,
+    "PythonProcessTimeout": 180,
+    "Max Hours Backwards": 1,
+    "Max Alerts To Fetch": 100,
+    "Use whitelist as a blacklist": False,
+    "DeviceProductField": "Product Name",
+    "Disable Overflow": True,
+}
+
+
+def _db_persistence_connector_param(siemplify: MagicMock, param_name: str | None = None, **kwargs: object) -> object:
+    """Mock extract_connector_param lookup backed by _DB_PERSISTENCE_CONNECTOR_PARAMS."""
+    return _DB_PERSISTENCE_CONNECTOR_PARAMS.get(param_name, kwargs.get("default_value"))
+
+
+def _make_mock_alert(alert_id: str) -> MagicMock:
+    """Builds a mock Cyberint phishing alert whose get_alert_info returns a matching AlertInfo."""
+    alert_info = MagicMock()
+    alert_info.rule_generator = "phishing"
+    alert_info.ticket_id = alert_id
+    alert_info.environment = "Default"
+    alert_info.device_product = "CyberInt"
+    alert = MagicMock()
+    alert.id = alert_id
+    alert.type = "phishing"
+    alert.get_alert_info.return_value = alert_info
+    return alert
+
+
 class TestCyberintDbBackedIdPersistence:
-    """Tests for DB-backed alert ID persistence across multi-replica pods (b/597377971)."""
+    """Tests for DB-backed alert ID persistence across multi-replica pods."""
 
     def test_alerts_connector_imports_tipcommon_smp_io(self) -> None:
         """AlertsConnector must use TIPCommon.smp_io read_ids and write_ids."""
@@ -241,35 +274,7 @@ class TestCyberintDbBackedIdPersistence:
         pod_a = _make_db_backed_siemplify(shared_db, "/nonexistent/pod-a")
         pod_b = _make_db_backed_siemplify(shared_db, "/nonexistent/pod-b")
 
-        alert_info = MagicMock()
-        alert_info.rule_generator = "phishing"
-        alert_info.ticket_id = "ALERT-001"
-        alert_info.environment = "Default"
-        alert_info.device_product = "CyberInt"
-        alert = MagicMock()
-        alert.id = "ALERT-001"
-        alert.type = "phishing"
-        alert.get_alert_info.return_value = alert_info
-
-        params: dict[str, object] = {
-            "API Root": "https://test.cyberint.io",
-            "API Key": "test-key",
-            "Verify SSL": True,
-            "PythonProcessTimeout": 180,
-            "Max Hours Backwards": 1,
-            "Max Alerts To Fetch": 100,
-            "Use whitelist as a blacklist": False,
-            "DeviceProductField": "Product Name",
-            "Disable Overflow": True,
-        }
-
-        def param_side_effect(
-            siemplify: MagicMock,
-            param_name: str | None = None,
-            **kwargs: object,
-        ) -> object:
-            """Mock connector parameter lookup."""
-            return params.get(param_name, kwargs.get("default_value"))
+        alert = _make_mock_alert("ALERT-001")
 
         def get_alerts_side_effect(existing_ids: list[str], **_: object) -> list[MagicMock]:
             """Emulates the Cyberint API returning ALERT-001 filtered by existing IDs."""
@@ -277,20 +282,11 @@ class TestCyberintDbBackedIdPersistence:
 
         connector_module = "cyberint.connectors.AlertsConnector"
         with (
-            patch(
-                f"{connector_module}.SiemplifyConnectorExecution",
-                side_effect=[pod_a, pod_b],
-            ),
-            patch(
-                f"{connector_module}.extract_connector_param",
-                side_effect=param_side_effect,
-            ),
+            patch(f"{connector_module}.SiemplifyConnectorExecution", side_effect=[pod_a, pod_b]),
+            patch(f"{connector_module}.extract_connector_param", side_effect=_db_persistence_connector_param),
             patch(f"{connector_module}.CyberintManager") as mock_manager_cls,
             patch(f"{connector_module}.get_environment_common"),
-            patch(
-                f"{connector_module}.get_last_success_time",
-                return_value="2026-08-14T06:00:00Z",
-            ),
+            patch(f"{connector_module}.get_last_success_time", return_value="2026-08-14T06:00:00Z"),
             patch(f"{connector_module}.save_timestamp"),
             patch(f"{connector_module}.is_approaching_timeout", return_value=False),
         ):
@@ -299,7 +295,7 @@ class TestCyberintDbBackedIdPersistence:
             AlertsConnector.main(is_test_run=False)
             AlertsConnector.main(is_test_run=False)
 
-        pod_a.return_package.assert_called_once_with([alert_info])
+        pod_a.return_package.assert_called_once_with([alert.get_alert_info.return_value])
         pod_b.return_package.assert_called_once_with([])
         pod_a.LOGGER.info.assert_any_call("Alert ALERT-001 was created.")
         pod_b.LOGGER.info.assert_any_call("Successfully loaded 1 existing alerts from ids file")
