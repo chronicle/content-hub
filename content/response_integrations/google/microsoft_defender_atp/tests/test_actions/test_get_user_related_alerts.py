@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import copy
 
+import pytest
 from TIPCommon.base.action import ExecutionState, EntityTypesEnum
 from TIPCommon.types import SingleJson
 
@@ -160,3 +161,67 @@ def test_get_user_related_alerts_no_suitable_entities(
     assert action_output.results.result_value in (False, "false")
     output_message = action_output.results.output_message
     assert NO_SUITABLE_ENTITIES_MESSAGE in output_message
+
+
+@set_metadata(
+    integration_config=common.GRAPH_CONFIG,
+    parameters=DEFAULT_PARAMS,
+    entities=[USER_ENTITY],
+    input_context={},
+)
+def test_get_user_related_alerts_uses_graph_api_with_graph_api_root(
+    microsoft_defender_atp: MicrosoftDefenderATP,
+    script_session: MicrosoftDefenderATPSession,
+    action_output: MockActionOutput,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Test that the Graph (V2) manager is still used when Graph API Root is set."""
+    clients = common.capture_api_clients(
+        monkeypatch, GetUserRelatedAlerts.GetUserRelatedAlerts
+    )
+    microsoft_defender_atp.add_user_related_alert(
+        {
+            **copy.deepcopy(common.MOCK_DATA["success_alert_data"]),
+            "alertUser": {"accountName": "test"},
+        }
+    )
+
+    GetUserRelatedAlerts.main()
+
+    assert common.client_names(clients) == [common.GRAPH_MANAGER_NAME]
+    assert any("graph" in scope for scope in common.token_scopes(script_session))
+    assert common.request_urls(script_session) == [
+        "graph.microsoft.com/v1.0/security/runHuntingQuery"
+    ]
+    assert action_output.results.execution_state == ExecutionState.COMPLETED
+    assert action_output.results.result_value in (True, "true")
+    assert SUCCESS_MESSAGE in action_output.results.output_message
+
+
+@set_metadata(
+    integration_config=common.CONFIG,
+    parameters=DEFAULT_PARAMS,
+    entities=[USER_ENTITY],
+    input_context={},
+)
+def test_get_user_related_alerts_uses_defender_api_without_graph_api_root(
+    microsoft_defender_atp: MicrosoftDefenderATP,
+    script_session: MicrosoftDefenderATPSession,
+    action_output: MockActionOutput,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Test that the Defender (V1) manager is used when Graph API Root is not set."""
+    clients = common.capture_api_clients(
+        monkeypatch, GetUserRelatedAlerts.GetUserRelatedAlerts
+    )
+    microsoft_defender_atp.add_user_related_alert(
+        common.MOCK_DATA["success_alert_data"]
+    )
+
+    GetUserRelatedAlerts.main()
+
+    assert common.client_names(clients) == [common.DEFENDER_MANAGER_NAME]
+    assert not any("graph" in scope for scope in common.token_scopes(script_session))
+    assert not any("graph" in url for url in common.request_urls(script_session))
+    assert action_output.results.execution_state == ExecutionState.COMPLETED
+    assert action_output.results.result_value in (True, "true")

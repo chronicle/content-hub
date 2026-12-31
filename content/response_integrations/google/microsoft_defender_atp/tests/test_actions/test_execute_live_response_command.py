@@ -17,6 +17,7 @@ from __future__ import annotations
 import copy
 import datetime
 
+import pytest
 from TIPCommon.base.action import ExecutionState, EntityTypesEnum
 from TIPCommon.consts import NUM_OF_MILLI_IN_SEC
 
@@ -192,3 +193,36 @@ def test_execute_live_response_command_adopt_existing(
 
     assert action_output.results.execution_state == ExecutionState.IN_PROGRESS
 
+
+
+@set_metadata(
+    integration_config=common.GRAPH_CONFIG,
+    parameters=DEFAULT_PARAMS,
+    entities=[HOSTNAME_ENTITY],
+    input_context={
+        "async_total_duration_deadline": int(
+            SCRIPT_DEADLINE_TIME.timestamp() * NUM_OF_MILLI_IN_SEC
+        )
+    },
+)
+def test_execute_live_response_command_uses_defender_api_with_graph_api_root(
+    microsoft_defender_atp: MicrosoftDefenderATP,
+    script_session: MicrosoftDefenderATPSession,
+    action_output: MockActionOutput,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Test that the Defender (V1) manager is used even if Graph API Root is set."""
+    clients = common.capture_api_clients(
+        monkeypatch, ExecuteLiveResponseCommand.ExecuteLiveResponseCommandAction
+    )
+    monkeypatch.setattr(ExecuteLiveResponseCommand.time, "sleep", lambda _: None)
+    microsoft_defender_atp.add_machine(copy.deepcopy(common.MOCK_DATA["machine_data"]))
+
+    ExecuteLiveResponseCommand.main()
+
+    assert common.client_names(clients) == [common.DEFENDER_MANAGER_NAME]
+    token_scopes = common.token_scopes(script_session)
+    assert token_scopes
+    assert not any("graph" in scope for scope in token_scopes)
+    assert not any("graph" in url for url in common.request_urls(script_session))
+    assert action_output.results.execution_state == ExecutionState.IN_PROGRESS

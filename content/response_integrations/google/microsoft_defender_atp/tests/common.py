@@ -37,6 +37,47 @@ MOCK_DATA: SingleJson = get_def_file_content(MOCK_PATH)
 
 MACHINE_DATA: SingleJson = MOCK_DATA["machine_data"]
 
+GRAPH_API_ROOT: str = "https://graph.microsoft.com"
+GRAPH_CONFIG: SingleJson = {**CONFIG, "Graph API Root": GRAPH_API_ROOT}
+DEFENDER_MANAGER_NAME: str = "MicrosoftDefenderATPManager"
+GRAPH_MANAGER_NAME: str = "MicrosoftDefenderATPManagerV2"
+
+
+def capture_api_clients(monkeypatch: pytest.MonkeyPatch, action_class: type) -> list[object]:
+    """Record every API client the action class creates, returning the live list."""
+    clients: list[object] = []
+    init_api_clients = action_class._init_api_clients
+
+    def _init_and_record(self: object) -> object:
+        clients.append(init_api_clients(self))
+        return clients[-1]
+
+    monkeypatch.setattr(action_class, "_init_api_clients", _init_and_record)
+    return clients
+
+
+def client_names(clients: list[object]) -> list[str]:
+    """Return the class names of the captured API clients."""
+    return [type(client).__name__ for client in clients]
+
+
+def token_scopes(script_session: object) -> list[str]:
+    """Return the OAuth scopes of every token request the session received."""
+    return [
+        (record.request.kwargs.get("data") or {}).get("scope", "")
+        for record in script_session.request_history
+        if record.request.url.path.endswith("/token")
+    ]
+
+
+def request_urls(script_session: object) -> list[str]:
+    """Return the host and path of every non-token request the session received."""
+    return [
+        f"{record.request.url.netloc}{record.request.url.path}"
+        for record in script_session.request_history
+        if not record.request.url.path.endswith("/token")
+    ]
+
 SUMMARY_LINE_PATTERN: re.Pattern[str] = re.compile(
     r"ACTION_RESULT_SUMMARY v=1 outcome=(SUCCESS|PARTIAL_SUCCESS|FAILURE) error_type=[A-Z_]+ "
     r"execution_state=(COMPLETED|FAILED|TIMEDOUT|IN_PROGRESS) targets=\d+ failed=\d+ skipped=\d+ "

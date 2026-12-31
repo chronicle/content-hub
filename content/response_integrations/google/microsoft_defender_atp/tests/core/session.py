@@ -66,6 +66,7 @@ class MicrosoftDefenderATPSession(
             self.get_file_related_machines,
             self.get_file_info,
             self.get_file_stats,
+            self.run_graph_hunting_query,
             self.run_advanced_hunting_query,
             self.get_alerts_or_test_connectivity,
             self.get_machines,
@@ -456,6 +457,17 @@ class MicrosoftDefenderATPSession(
         """Handle POST /api/advancedqueries/run requests."""
         result = self._product.get_hunting_query_result()
         return MockResponse(content=result, status_code=200)
+
+    @router.post(r".*/v1\.0/security/runHuntingQuery")
+    def run_graph_hunting_query(self, request: MockRequest) -> MockResponse:
+        """Handle Microsoft Graph POST /v1.0/security/runHuntingQuery requests."""
+        query: str = (request.kwargs.get("json") or {}).get("query", "")
+        match: re.Match[str] | None = re.search(r"AccountName =~ '(?P<user_id>[^']+)'", query)
+        user_alerts_data: SingleJson | None = (
+            self._product.get_user_related_alerts(match.group("user_id")) if match else None
+        )
+        alerts: list[SingleJson] = (user_alerts_data or {}).get("alerts", [])
+        return MockResponse(content={"results": alerts}, status_code=200)
 
     # -------------------------------------------------------------------------
     # Alerts (generic list endpoint, also used for test_connectivity)

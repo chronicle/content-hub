@@ -43,6 +43,9 @@ class ActionData:
 
 
 class GetUserRelatedAlerts(BaseAction):
+    # User related alerts are fetched from Microsoft Graph when Graph API Root is set.
+    use_graph_api = True
+
     def __init__(self) -> None:
         super().__init__(GET_USER_RELATED_ALERTS_SCRIPT_NAME)
         self.action_data: ActionData | None = None
