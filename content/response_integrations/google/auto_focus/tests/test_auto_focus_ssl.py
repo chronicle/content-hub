@@ -29,11 +29,7 @@ def test_manager_defaults_ssl_verification_enabled() -> None:
     with patch("pan.afapi.PanAFapi") as mock_afapi:
         AutoFocusManager(dummy_key)
 
-    mock_afapi.assert_called_once_with(
-        panrc_tag="autofocus",
-        api_key=dummy_key,
-        verify_cert=True,
-    )
+    mock_afapi.assert_called_once_with(panrc_tag="autofocus", api_key=dummy_key, verify_cert=True)
 
 
 @pytest.mark.parametrize("verify_ssl", [True, False])
@@ -43,8 +39,4 @@ def test_manager_honors_explicit_verify_ssl(*, verify_ssl: bool) -> None:
     with patch("pan.afapi.PanAFapi") as mock_afapi:
         AutoFocusManager(dummy_key, verify_ssl=verify_ssl)
 
-    mock_afapi.assert_called_once_with(
-        panrc_tag="autofocus",
-        api_key=dummy_key,
-        verify_cert=verify_ssl,
-    )
+    mock_afapi.assert_called_once_with(panrc_tag="autofocus", api_key=dummy_key, verify_cert=verify_ssl)
