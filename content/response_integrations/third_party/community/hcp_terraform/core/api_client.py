@@ -107,7 +107,7 @@ class HcpTerraformApiClient:
             time.sleep(min(int(delay) if delay.isdigit() else 2**attempt, MAX_RETRY_DELAY))
         validate_response(response, self.params)
         try:
-            return response.json()
+            return response.json() or {}
         except ValueError as error:
             raise HcpTerraformError(f"The server did not return valid JSON: {error}") from error
 

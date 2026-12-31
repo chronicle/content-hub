@@ -81,6 +81,14 @@ def test_search_audit_trail_retries_and_reads_all_pages(
     assert all(r.url.path == "/api/v2/organization/audit-trail" for r in calls)
 
 
+def test_search_audit_trail_accepts_a_null_answer(
+    run: Callable[..., None], action_output: MockActionOutput, product: HcpTerraform
+) -> None:
+    product.add_answer(None)
+    run(search_audit_trail, PARAMETERS)
+    assert "NoneType" not in action_output.results.output_message
+
+
 def test_search_audit_trail_refuses_a_wrong_period(run: Callable[..., None], action_output: MockActionOutput) -> None:
     run(search_audit_trail, PARAMETERS | {"Hours Back": "0"})
     assert action_output.results.execution_state == ExecutionState.FAILED
