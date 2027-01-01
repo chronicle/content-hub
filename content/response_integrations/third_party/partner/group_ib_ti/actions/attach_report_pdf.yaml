@@ -1,0 +1,27 @@
+name: Attach Report PDF
+description: 'Attaches the PDF of a Group-IB TI threat report (apt/threat, hi/threat) or analyst report (hi/analytic) to the case as <id>.pdf, titled with the report''s title. The record is read by id first, so an id of another feed is "no such report" and never a PDF attributed to the wrong collection. Actor profiles and malware family reports have no PDF. Outcomes: an unknown id is found: false on a COMPLETED run; a report without a PDF is found: true, attached: false (COMPLETED, result false); a body that is not a PDF, a file over Max PDF Size MB, or an analyst report whose PDF does not match the record''s file.hash (sha256) ends the run FAILED with nothing attached. The file is added to the case as an attachment an analyst can open; the platform takes 5 MB at most there. A platform that does not accept the file ends the run FAILED naming the cause, nothing attached. The result carries the collection, the id, found, attached, size_bytes, sha256 and the filename. 401/403 end the run FAILED with the credentials message (a 403 on the PDF route after a readable record names the PDF entitlement); 429, 5xx, timeouts and TLS failures end it FAILED. Report ID must be one identifier (no quotes, slashes or spaces); a Report ID of "updated" is refused before any request. The PDF never reaches a log line, a message or the result JSON - only its size and sha256 do.'
+integration_identifier: Group-IB-TI
+parameters:
+-   name: Report collection
+    default_value: apt/threat
+    type: string
+    description: 'The report feed the id belongs to - one of apt/threat, hi/threat, hi/analytic (checked in code; actor profiles and malware families have no PDF). apt/threat and hi/threat PDFs come from common/threat/<id>/pdf; an hi/analytic PDF from the record''s file pointer.'
+    is_mandatory: true
+-   name: Report ID
+    default_value: ''
+    type: string
+    description: The record id (40-hex). One identifier - no quotes, slashes or spaces.
+    is_mandatory: true
+-   name: Max PDF Size MB
+    default_value: '5'
+    type: string
+    description: 'Largest PDF to attach, in MB. 5 is the most the platform takes as a case attachment: a value above 5 (up to 50 is accepted, as before) is read as 5, with a note in the result. A larger file ends the run FAILED naming its size, nothing attached. Threat report PDFs are small; an hi/analytic PDF can be much larger and then cannot be attached - fetch it from the portal.'
+    is_mandatory: false
+dynamic_results_metadata:
+-   result_example_path: resources/attach_report_pdf_JsonResult_example.json
+    result_name: JsonResult
+    show_result: true
+default_result_value: 'false'
+creator: a27bf531-e234-4aff-b717-18a554a6a8b9
+simulation_data_json: '{"Entities": []}'
+script_result_name: is_success

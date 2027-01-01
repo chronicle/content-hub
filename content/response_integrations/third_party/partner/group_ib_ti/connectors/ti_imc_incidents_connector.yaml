@@ -1,0 +1,136 @@
+name: TI IMC Incidents Connector
+parameters:
+-   name: API login
+    default_value: analyst@example.com
+    type: email
+    description: API login - your email address used to enter the Group-IB TI Portal
+    is_mandatory: true
+    is_advanced: false
+    mode: script
+-   name: API key
+    type: password
+    description: API key - API key, generated at your Group-IB TI Profile
+    is_mandatory: true
+    is_advanced: false
+    mode: script
+-   name: API URL
+    default_value: https://tap.group-ib.com/api/v2/
+    type: string
+    description: API URL - Group-IB TI Portal URL (IMC is served on the same /api/v2/ gateway with the same credentials)
+    is_mandatory: true
+    is_advanced: false
+    mode: script
+-   name: Verify SSL
+    default_value: true
+    type: boolean
+    description: Whether to verify SSL certificates
+    is_mandatory: true
+    is_advanced: false
+    mode: regular
+-   name: Max incidents per run
+    default_value: '100'
+    type: integer
+    description: 'Upper bound on incidents fetched in one run. The server''s page holds 100 incidents and a run stops
+        on a page boundary (saving that page''s token, so the next run continues), so the value must be at least 100
+        and is effectively a multiple of 100. A first sync of a large account catches up 100 incidents per run.'
+    is_mandatory: false
+    is_advanced: true
+    mode: script
+-   name: First Run Window Days
+    default_value: '1'
+    type: integer
+    description: 'First run and every re-sync only: how far back to start (filter.updatedAtFrom = now minus this many
+        days, never later than the stored position). Without it a first run would replay the account''s whole incident
+        history. Later runs continue from the stored sync token.'
+    is_mandatory: false
+    is_advanced: true
+    mode: script
+-   name: Statuses
+    type: string
+    description: 'Optional comma-separated incident statuses, full enum names: INCIDENT_STATUS_TO_DO,
+        INCIDENT_STATUS_PROCESSING, INCIDENT_STATUS_ON_HOLD, INCIDENT_STATUS_RESOLVED, INCIDENT_STATUS_FALSE_POSITIVE,
+        INCIDENT_STATUS_CANCELLED. Empty = all. Checked before any request. Note: the cursor is not bound to the
+        filter - an incident that leaves the filtered set (e.g. closed in the portal) is not delivered again, so its
+        case keeps the last status it was delivered with; changing any filter resets the checkpoint to a first run.'
+    is_mandatory: false
+    is_advanced: true
+    mode: script
+-   name: Minimum scoring
+    type: string
+    description: 'Optional lower bound (0-100) on the rule scoring of the incidents delivered (filter.scoringFrom). Empty = no bound.'
+    is_mandatory: false
+    is_advanced: true
+    mode: script
+-   name: Collections
+    type: string
+    description: 'Optional comma-separated IMC collection keys to restrict the incidents to those whose rules fired
+        on them: vulnerability, compromisedAccount, compromisedCard, compromisedMaskedCard, compromisedShop, darkWeb,
+        breachedDb, suspiciousPayment, publicLeak, threat, gitLeak. Empty = all. Running this connector and the
+        TI Collection Connector on collections the incident rules also cover delivers the same records twice (once as
+        an incident, once as a case per record): choose one per collection.'
+    is_mandatory: false
+    is_advanced: true
+    mode: script
+-   name: Full re-sync every N runs
+    default_value: '0'
+    type: integer
+    description: 'Every N-th run that follows a caught-up run sends no token and re-reads the window (never forward of
+        the stored position), so incidents shared or changed in a way that does not move updatedAt past the cursor, or
+        a silently altered token, are picked up. Re-delivery is harmless: alerts are upserted on the incident id.
+        0 (default) = off.'
+    is_mandatory: false
+    is_advanced: true
+    mode: script
+-   name: Default case severity
+    default_value: Medium
+    type: string
+    description: 'Case priority when the rule''s priority is absent, out of the 1-10 range or not an integer. One of:
+        Informative, Low, Medium, High, Critical. Rule priorities map 1-2 Critical, 3-4 High, 5-6 Medium, 7-8 Low,
+        9-10 Informative (1 is the highest, the portal''s convention).'
+    is_mandatory: false
+    is_advanced: true
+    mode: script
+-   name: DeviceProductField
+    default_value: device_product
+    type: string
+    description: The field name used to determine the device product
+    is_mandatory: true
+    is_advanced: false
+    mode: regular
+-   name: EventClassId
+    default_value: event_type
+    type: string
+    description: The field name used to determine the event name (sub-type)
+    is_mandatory: true
+    is_advanced: false
+    mode: regular
+-   name: PythonProcessTimeout
+    default_value: '630'
+    type: string
+    description: The timeout limit (in seconds) for the python process running current
+        script
+    is_mandatory: true
+    is_advanced: false
+    mode: regular
+-   name: Mask sensitive data
+    default_value: false
+    type: boolean
+    description: 'Off (default): the incident''s rule queries and the AI summary title reach the case event unmasked. On: they are replaced with placeholders. Nothing is masked unless this is on. The event is an allow-list of incident fields (no e-mail address or AI description is in it whatever this says); the rule queries are the customer''s own IMC configuration and the AI summary title restates the compromised data. With this off they land in the case, visible to everyone with access to it. Turn this on if your compliance team requires masking - GDPR for personal data. Log lines never carry record values, whatever this says.'
+    is_mandatory: false
+    is_advanced: false
+    mode: script
+description: 'Creates one case per Group-IB IMC (Incident Management Center) incident, updated on re-delivery: alerts
+    carry the incident id as ticket id and source grouping identifier, so with alert grouping on the platform folds a
+    second delivery of the same incident into the existing case. The event is the incident as delivered (with Mask sensitive data on:
+    rule author and assignee e-mails, the rule queries and the AI summary text masked; ids, counts, status, window, rule
+    name, priority and scoring kept) - the match evidence is the job of the List IMC Incident Matches and Resolve IMC
+    Matches actions. The IMC public API is read-only: status and assignee change in the Group-IB portal, so a case
+    closed here and the incident in the portal are closed separately. Trigger playbooks on rule_generator starting
+    with "Group-IB TI imc/incidents". Checkpoint: the syncToken stored in the connector context; a rejected token
+    drops the checkpoint and re-synchronises in the same run from the earlier of the last consumed updatedAt minus 5
+    minutes and the first-run window.'
+integration: Group-IB-TI
+documentation_link: 'https://tap.group-ib.com/hc/api?scope=integrations&q=en%2FIntegrations%2FCustom%20and%20native%20integrations%2FGoogle%20SecOps%2FGoogle%20SecOps'
+rules: []
+is_connector_rules_supported: true
+creator: a27bf531-e234-4aff-b717-18a554a6a8b9

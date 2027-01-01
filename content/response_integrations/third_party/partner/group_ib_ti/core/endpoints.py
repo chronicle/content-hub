@@ -95,6 +95,15 @@ endpoints_config = {
             "collected is grouped by card number.",
             "ttl": 90,
         },
+        "compromised/breacheddb": {
+            "description": "Records from published database breaches and "
+            "combolists that match the account's monitored "
+            "domains: the exposed e-mail address(es), whether "
+            "a password was exposed, the leak name and its "
+            "publication date, and the categories of personal "
+            "data the leak carried.",
+            "ttl": None,
+        },
         "compromised/discord": {
             "description": "The Discord collection contains data that was "
             "received by the TI system from Discord. The "
@@ -129,6 +138,13 @@ endpoints_config = {
             "accounts, crypto wallets, phone numbers and other "
             "data used for laundering/illicit/stolen funds.",
             "ttl": 30,
+        },
+        "darkweb/forums": {
+            "description": "Posts from underground forums that match the "
+            "account's hunting rules: forum, thread, author "
+            "handle, categories and detection time. Replaces "
+            "the deprecated compromised/reaper collection.",
+            "ttl": None,
         },
         "hi/open_threats": {
             "description": "The Open Threats collection consolidates public "
