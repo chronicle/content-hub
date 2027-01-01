@@ -25,9 +25,14 @@ class VegaApiAction(Action):
                 api_root=soar.extract_configuration_param(INTEGRATION_NAME, PARAM_API_ROOT),
                 access_key_id=soar.extract_configuration_param(INTEGRATION_NAME, PARAM_ACCESS_KEY_ID),
                 access_key=soar.extract_configuration_param(INTEGRATION_NAME, PARAM_ACCESS_KEY),
+                # The SDK refuses a default whose type is not the input type: without input_type the action
+                # failed before it reached Vega.
                 verify_ssl=truthy(
-                    soar.extract_configuration_param(INTEGRATION_NAME, PARAM_VERIFY_SSL, default_value=True)
+                    soar.extract_configuration_param(
+                        INTEGRATION_NAME, PARAM_VERIFY_SSL, default_value=True, input_type=bool
+                    )
                 ),
             ),
             logger_instance=soar.LOGGER,
+            soar=soar,
         )

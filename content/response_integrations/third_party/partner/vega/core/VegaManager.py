@@ -8,76 +8,102 @@ from __future__ import annotations
 
 import logging
 import time
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from TIPCommon.types import SingleJson
+    from collections.abc import Callable
+    from types import ModuleType
 
-from .alert_events_parse import (
-    _graphql_alert_id,
-    _optional_int,
-    _same_alert_id,
-    events_for_alert_bucket,
-)
+    import requests
+    from requests import Response
+    from TIPCommon.types import ChronicleSOAR, SingleJson
+
 from .constants import (
-    ALERT_EVENTS_ID_BATCH,
     ALERT_EVENTS_PAGE_SIZE,
+    ALERT_ID_LOOKUP_BATCH,
+    ALERT_ORIGIN_ANY,
+    CREATE_LABEL_MUTATION,
     DEFAULT_HTTP_TIMEOUT,
-    GET_ALERT_EVENTS_QUERY,
+    ENTITY_TYPE_INCIDENT,
+    GET_ALERTS_ANY_ORIGIN_QUERY,
     GET_ALERTS_QUERY,
+    GET_INCIDENT_CHANGES_QUERY,
+    GET_INCIDENT_FEED_QUERY,
     GET_INCIDENT_TIMELINE_QUERY,
     GET_INCIDENTS_QUERY,
     GRAPHQL_PAGE_SIZE,
+    ID_LOOKUP_FROM,
+    INCIDENT_ID_LOOKUP_BATCH,
+    LABEL_IDS_PER_CALL,
+    LIST_LABELS_QUERY,
     LOGIN_PATH,
     MAX_EVENTS_PER_ALERT,
+    MERGE_INCIDENTS_MUTATION,
+    MODIFY_OBJECT_LABELS_MUTATION,
     MSG_BAD_REQUEST,
     MSG_FORBIDDEN,
     MSG_INVALID_ACCESS_KEY,
     MSG_INVALID_ACCESS_KEY_ID,
     MSG_INVALID_API_ROOT,
+    MSG_LOGIN_FAILED,
     MSG_NOT_FOUND,
     MSG_RATE_LIMIT,
+    MSG_REDIRECTED,
     MSG_SERVER_ERROR,
+    MSG_TIMEOUT,
+    OPEN_USER_STATUSES,
     QUERY_PATH,
+    RELATED_INCIDENTS_FIELD,
+    RELATED_INCIDENTS_PLACEHOLDER,
+    RELATED_INCIDENTS_SELECTION,
+    SCOPE_FIELD,
+    SCOPE_PLACEHOLDER,
     SERVER_ERROR_RETRIES,
     SERVER_ERROR_WAIT_SECONDS,
-    SYNC_RESOLVED_STATUS,
     TIMELINE_MAX_FETCH,
     TIMELINE_PAGE_SIZE,
     UPDATE_ALERTS_MUTATION,
-    UPDATE_ALERTS_STATUS_MUTATION,
     UPDATE_INCIDENTS_MUTATION,
-    UPDATE_INCIDENTS_STATUS_MUTATION,
 )
 from .exceptions import (
+    NOT_ABOUT_THE_REQUEST,
     VegaBadRequestException,
+    VegaConnectionException,
+    VegaDeadlineException,
     VegaException,
     VegaForbiddenException,
     VegaNotFoundException,
     VegaRateLimitException,
     VegaTimeoutException,
     VegaUnauthorizedException,
+    VegaUnavailableException,
     VegaValidationException,
+    mask_emails,
 )
-from .rate_limit import RateLimitController
-from .utils import classify_credential_error, normalize_api_root, require_secret, safe_log
+from .mapping import is_graphql_alert_id, record_display_id, record_id
+from .rate_limit import (
+    RateLimitController,
+    RequestPacer,
+    is_rate_limit_error,
+    retry_after_from_error,
+    retry_after_from_response,
+)
+from .session_cache import SessionCache, session_expiry
+from .utils import classify_credential_error, normalize_api_root, require_secret, write_log
+from .vega_events import read_alerts_events
 
 logger = logging.getLogger(__name__)
 
 
-def is_rate_limit_message(value: Any) -> bool:
-    """True for Vega HTTP 429 text and GraphQL 'Rate limit exceeded' bodies."""
-    text = str(value or "").strip().lower()
-    if not text:
-        return False
-    return "rate limit" in text or "too many requests" in text
-
-
-def _requests() -> Any:
+def _requests() -> ModuleType:
     import requests
 
     return requests
+
+
+# Seconds before a session ends when a script stops using it.
+_SESSION_RENEW_SECONDS = 30
 
 
 @dataclass(frozen=True)
@@ -85,10 +111,17 @@ class VegaClientConfig:
     """Connection settings for VegaManager."""
 
     api_root: str
-    access_key_id: str
-    access_key: str
+    access_key_id: str = field(repr=False)
+    access_key: str = field(repr=False)
     verify_ssl: bool = True
     timeout: float | tuple[float, float] = DEFAULT_HTTP_TIMEOUT
+    requests_per_minute: int = 0
+
+
+def _same_when_repeated(payload: SingleJson) -> bool:
+    """True for an update that leaves the same record when Vega gets it twice: a comment is added each time, and
+    Vega may learn from a verdict each time."""
+    return not {"comment", "verdict"} & payload.keys()
 
 
 class VegaManager:
@@ -97,10 +130,12 @@ class VegaManager:
     def __init__(
         self,
         config: VegaClientConfig,
-        logger_instance: Any = None,
-        session: Any = None,
+        logger_instance: object = None,
+        session: requests.Session | None = None,
         rate_limiter: RateLimitController | None = None,
-        sleeper: Any = None,
+        sleeper: Callable[[float], None] | None = None,
+        clock: Callable[[], float] | None = None,
+        soar: ChronicleSOAR | None = None,
     ) -> None:
         self.api_root = normalize_api_root(config.api_root)
         self.access_key_id = require_secret(config.access_key_id, "Access Key ID")
@@ -113,16 +148,28 @@ class VegaManager:
         self.session.verify = self.verify_ssl
         self.rate_limiter = rate_limiter or RateLimitController(sleeper=sleeper or time.sleep)
         self._sleeper = sleeper or time.sleep
+        self._clock = clock or time.monotonic
+        self.pacer = RequestPacer(config.requests_per_minute, clock=self._clock, sleeper=self._sleeper)
+        # Monotonic time after which no request is started. The owning script sets it.
+        self.deadline: float | None = None
         self._jwt: str | None = None
+        self._jwt_expiry = 0.0
+        # The SecOps script that runs this client keeps the session for the next run (see session_cache).
+        self._session_cache = (
+            SessionCache(soar, self.api_root, self.access_key_id, self.access_key) if soar is not None else None
+        )
         self.last_fetch_truncated = False
+        self.relations_supported = True
+        self.scope_supported = True
+        self.origin_filter_supported = True
 
-    def _log(self, level: str, msg: str, *args: Any) -> None:
-        safe_log(self.logger, level, msg, *args)
+    def log(self, level: str, msg: str, *args: object) -> None:
+        write_log(self.logger, level, msg, *args)
 
     def _url(self, path: str) -> str:
         return f"{self.api_root}{path}"
 
-    def _response_error_text(self, response: Any) -> str:
+    def _response_error_text(self, response: object) -> str:
         try:
             payload = response.json()
         except Exception:
@@ -141,8 +188,10 @@ class VegaManager:
             return str(payload)
         return str(payload)
 
-    def _raise_http(self, response: Any, path: str = "") -> None:
+    def _raise_http(self, response: object, path: str = "") -> None:
         status = response.status_code
+        if 300 <= status < 400:
+            raise VegaConnectionException(MSG_REDIRECTED)
         classified = classify_credential_error(self._response_error_text(response))
         if classified:
             raise VegaUnauthorizedException(classified)
@@ -151,8 +200,11 @@ class VegaManager:
                 raise VegaUnauthorizedException(MSG_INVALID_ACCESS_KEY_ID)
             if status == 404:
                 raise VegaValidationException(MSG_INVALID_API_ROOT)
-            if status in (401, 403) or status >= 500:
+            if status in (401, 403):
                 raise VegaUnauthorizedException(MSG_INVALID_ACCESS_KEY)
+            if status >= 500:
+                # Vega answers a wrong Access Key with HTTP 500, the same as an outage.
+                raise VegaUnauthorizedException(MSG_LOGIN_FAILED)
         if status == 400:
             raise VegaBadRequestException(MSG_BAD_REQUEST)
         if status == 401:
@@ -164,25 +216,36 @@ class VegaManager:
         if status == 429:
             raise VegaRateLimitException(MSG_RATE_LIMIT)
         if status >= 500:
-            raise VegaException(MSG_SERVER_ERROR)
+            raise VegaUnavailableException(MSG_SERVER_ERROR)
         raise VegaException("Vega request failed. Please try again.")
 
-    def _send(self, method: str, path: str, **kwargs: Any) -> Any:
+    def _send(self, method: str, path: str, **kwargs: object) -> Response:
         requests = _requests()
         kwargs.setdefault("timeout", self.timeout)
         kwargs.setdefault("verify", self.verify_ssl)
+        # requests drops only the Authorization header when a redirect leads to another host: the access key of a
+        # login and the session header of a query would go along.
+        kwargs["allow_redirects"] = False
+        self.pacer.wait(self.deadline)
+        if self.deadline is not None and self._clock() >= self.deadline:
+            raise VegaDeadlineException("The time limit of this run was reached.")
         try:
             return self.session.request(method, self._url(path), **kwargs)
         except requests.Timeout as exc:
-            raise VegaTimeoutException(MSG_INVALID_API_ROOT) from exc
+            raise VegaTimeoutException(MSG_TIMEOUT) from exc
         except requests.exceptions.SSLError as exc:
             raise VegaValidationException(MSG_INVALID_API_ROOT) from exc
         except requests.ConnectionError as exc:
-            raise VegaValidationException(MSG_INVALID_API_ROOT) from exc
+            raise VegaConnectionException(MSG_INVALID_API_ROOT) from exc
+        except requests.RequestException:
+            # Not chained: a refused header is quoted in the error, and the access key is sent in one.
+            raise VegaConnectionException(MSG_INVALID_API_ROOT) from None
 
-    def _wait_rate_limit(self, source: str) -> int:
-        wait = self.rate_limiter.on_429()
-        self._log("warn", "Vega %s rate limit; waiting %s seconds.", source, wait)
+    def _wait_rate_limit(self, source: str, wait_seconds: int | None = None, *, inside_answer: bool = False) -> int:
+        remaining = None if self.deadline is None else self.deadline - self._clock()
+        refused = self.rate_limiter.on_refusal_inside_answer if inside_answer else self.rate_limiter.on_429
+        wait = refused(wait_seconds, remaining_seconds=remaining)
+        self.log("warn", "Vega %s rate limit; waiting %s seconds.", source, wait)
         return wait
 
     def _request(
@@ -191,25 +254,28 @@ class VegaManager:
         path: str,
         allow_relogin: bool = True,
         apply_success: bool = True,
-        **kwargs: Any,
-    ) -> Any:
+        retry_server_errors: bool = True,
+        **kwargs: object,
+    ) -> Response:
         server_attempts = 0
         while True:
             response = self._send(method, path, **kwargs)
             status = response.status_code
             if status == 429:
-                self._wait_rate_limit("HTTP 429")
+                self._wait_rate_limit("HTTP 429", retry_after_from_response(response))
                 continue
             if status >= 500:
                 if path == LOGIN_PATH:
                     self._raise_http(response, path)
                 server_attempts += 1
-                if server_attempts <= SERVER_ERROR_RETRIES:
+                if retry_server_errors and server_attempts <= SERVER_ERROR_RETRIES:
                     self._sleeper(SERVER_ERROR_WAIT_SECONDS)
                     continue
                 self._raise_http(response, path)
             if status == 401 and allow_relogin and path != LOGIN_PATH:
                 self._jwt = None
+                if self._session_cache:
+                    self._session_cache.drop()
                 self.login()
                 headers = dict(kwargs.get("headers") or {})
                 headers.update(self._auth_headers())
@@ -223,6 +289,13 @@ class VegaManager:
             return response
 
     def _auth_headers(self) -> SingleJson:
+        if self._jwt and self._jwt_expiry and time.time() >= self._jwt_expiry - _SESSION_RENEW_SECONDS:
+            # A long run outlives its session: a new one before Vega refuses the old.
+            self._jwt = None
+        if not self._jwt and self._session_cache:
+            cached = self._session_cache.get()
+            if cached:
+                self._jwt, self._jwt_expiry = cached, session_expiry(cached)
         if not self._jwt:
             self.login()
         return {
@@ -251,10 +324,19 @@ class VegaManager:
         if not token:
             raise VegaUnauthorizedException(MSG_INVALID_ACCESS_KEY)
         self._jwt = str(token)
+        self._jwt_expiry = session_expiry(self._jwt)
+        if self._session_cache:
+            self._session_cache.put(self._jwt)
         return self._jwt
 
-    def graphql(self, query: str, variables: SingleJson | None = None) -> SingleJson:
-        """Execute a GraphQL query/mutation and return the data object."""
+    def graphql(
+        self, query: str, variables: SingleJson | None = None, *, retry_server_errors: bool = True
+    ) -> SingleJson:
+        """Execute a GraphQL query/mutation and return the data object.
+
+        A mutation that would add something a second time turns ``retry_server_errors`` off: Vega may have
+        done it before the server error came back. The caller reads Vega again before it repeats one.
+        """
         while True:
             response = self._request(
                 "POST",
@@ -262,85 +344,54 @@ class VegaManager:
                 headers=self._auth_headers(),
                 json={"query": query, "variables": variables or {}},
                 apply_success=False,
+                retry_server_errors=retry_server_errors,
             )
             try:
                 payload = response.json()
             except Exception as parse_error:
-                raise VegaException("Vega GraphQL returned a non-JSON body.") from parse_error
+                raise VegaUnavailableException("Vega GraphQL returned a non-JSON body.") from parse_error
             if payload.get("errors"):
-                message = payload["errors"][0].get("message") if payload["errors"] else ""
+                first = payload["errors"][0] if payload["errors"] else {}
+                if not isinstance(first, dict):
+                    first = {"message": first}
+                message = first.get("message")
                 classified = classify_credential_error(message)
                 if classified:
                     raise VegaUnauthorizedException(classified)
-                detail = str(message or "").strip() or "Vega request failed. Please try again."
-                if is_rate_limit_message(detail):
-                    self._wait_rate_limit("GraphQL")
+                detail = mask_emails(message) or "Vega request failed. Please try again."
+                if is_rate_limit_error(first):
+                    self._wait_rate_limit("GraphQL", retry_after_from_error(first))
                     continue
-                self._log("error", "Vega GraphQL error: %s", detail)
+                # A stack without incident merging rejects that one field; get_incidents asks again without it.
+                expected = (self.relations_supported and RELATED_INCIDENTS_FIELD in detail) or (
+                    self.scope_supported and SCOPE_FIELD in detail
+                )
+                self.log("info" if expected else "error", "Vega GraphQL error: %s", detail)
+                extensions = first.get("extensions") if isinstance(first.get("extensions"), dict) else {}
+                code = str(extensions.get("error_code_name") or extensions.get("code") or "").upper()
+                if "INVALID" in code or "BAD_REQUEST" in code:
+                    raise VegaBadRequestException(detail)
+                if "ACCESS_DENIED" in code:
+                    raise VegaForbiddenException(detail)
                 raise VegaException(detail)
             self.rate_limiter.on_success()
             return payload.get("data") or {}
 
     def test_connection(self) -> bool:
         """Validate API Root, Access Key, and Access Key ID before ingest."""
+        # A test checks the key itself, so it never goes by a session another run left behind.
+        self._jwt = None
+        self.login()
         try:
             self.get_alerts({"limit": 1, "offset": 0}, max_records=1)
         except VegaBadRequestException as exc:
             raise VegaUnauthorizedException(MSG_INVALID_ACCESS_KEY_ID) from exc
         return True
 
-    def _count_records(
-        self,
-        query: str,
-        envelope_key: str,
-        records_key: str,
-        variables: SingleJson,
-    ) -> int:
-        """Return GraphQL `total` without paging the full result set."""
-        page_vars = dict(variables or {})
-        page_vars["limit"] = 1
-        page_vars["offset"] = 0
-        while True:
-            data = self.graphql(query, page_vars)
-            envelope = data.get(envelope_key) or {}
-            if not isinstance(envelope, dict):
-                envelope = {}
-            error = envelope.get("error") or envelope.get("errors") or {}
-            message = None
-            if isinstance(error, dict) and (error.get("code") or error.get("message")):
-                message = error.get("message") or "Vega query failed."
-            elif isinstance(error, list) and error:
-                first = error[0]
-                message = first.get("message") if isinstance(first, dict) else str(first)
-            if message:
-                if is_rate_limit_message(message):
-                    self._wait_rate_limit("GraphQL")
-                    continue
-                classified = classify_credential_error(message)
-                if classified:
-                    raise VegaUnauthorizedException(classified)
-                raise VegaException(str(message).strip() or "Vega query failed.")
-            total = envelope.get("total")
-            if total is not None:
-                try:
-                    return max(int(total), 0)
-                except (TypeError, ValueError):
-                    pass
-            records = envelope.get(records_key) or []
-            return len(records) if isinstance(records, list) else 0
-
-    def count_alerts(self, variables: SingleJson) -> int:
-        """Return the total alert count for the given GraphQL variables."""
-        return self._count_records(GET_ALERTS_QUERY, "getAlerts", "alerts", variables)
-
-    def count_incidents(self, variables: SingleJson) -> int:
-        """Return the total incident count for the given GraphQL variables."""
-        return self._count_records(GET_INCIDENTS_QUERY, "getIncidents", "incidents", variables)
-
     def _deadline_passed(self, deadline_monotonic: float | None) -> bool:
         if deadline_monotonic is None:
             return False
-        return time.monotonic() >= float(deadline_monotonic)
+        return self._clock() >= float(deadline_monotonic)
 
     def _paged(
         self,
@@ -348,12 +399,12 @@ class VegaManager:
         envelope_key: str,
         records_key: str,
         variables: SingleJson,
-        max_records: int | None = None,
+        max_records: int,
         deadline_monotonic: float | None = None,
         start_offset: int = 0,
         page_size: int | None = None,
-    ) -> list:
-        collected: list = []
+    ) -> list[SingleJson]:
+        collected: list[SingleJson] = []
         offset = max(int(start_offset or 0), 0)
         truncated = False
         requested_page = GRAPHQL_PAGE_SIZE if page_size is None else max(int(page_size), 1)
@@ -361,13 +412,9 @@ class VegaManager:
             if collected and self._deadline_passed(deadline_monotonic):
                 truncated = True
                 break
-            if max_records is not None and len(collected) >= max_records:
+            if len(collected) >= max_records:
                 break
-            page_limit = requested_page
-            if max_records is not None:
-                page_limit = min(requested_page, max_records - len(collected))
-                if page_limit <= 0:
-                    break
+            page_limit = min(requested_page, max_records - len(collected))
             page_vars = dict(variables)
             page_vars["limit"] = page_limit
             page_vars["offset"] = offset
@@ -376,48 +423,54 @@ class VegaManager:
             error = envelope.get("error") or envelope.get("errors") or {}
             if isinstance(error, dict) and (error.get("code") or error.get("message")):
                 message = error.get("message") or "Vega query failed."
-                if is_rate_limit_message(message):
-                    self._wait_rate_limit("GraphQL")
+                if is_rate_limit_error(error):
+                    self._wait_rate_limit("GraphQL", retry_after_from_error(error), inside_answer=True)
                     continue
                 classified = classify_credential_error(message)
                 if classified:
                     raise VegaUnauthorizedException(classified)
                 raise VegaException(message)
             if isinstance(error, list) and error:
-                message = error[0].get("message") if isinstance(error[0], dict) else str(error[0])
-                if is_rate_limit_message(message):
-                    self._wait_rate_limit("GraphQL")
+                first = error[0] if isinstance(error[0], dict) else {"message": error[0]}
+                message = first.get("message") if isinstance(first, dict) else str(first)
+                if is_rate_limit_error(first):
+                    self._wait_rate_limit("GraphQL", retry_after_from_error(first), inside_answer=True)
                     continue
                 classified = classify_credential_error(message)
                 if classified:
                     raise VegaUnauthorizedException(classified)
                 raise VegaException(message or "Vega query failed.")
+            self.rate_limiter.on_answer()
             records = envelope.get(records_key) or []
             if not records:
                 break
             collected.extend(records)
             offset += len(records)
             total = envelope.get("total")
-            if total is not None and offset >= int(total):
-                break
-            if len(records) < page_limit:
+            if total is not None:
+                # Vega says how many there are: a page shorter than asked for is not the end.
+                try:
+                    finished = offset >= int(total)
+                except (TypeError, ValueError):
+                    finished = len(records) < page_limit
+                if finished:
+                    break
+            elif len(records) < page_limit:
                 break
             if self._deadline_passed(deadline_monotonic):
                 truncated = True
                 break
-        if max_records is not None:
-            collected = collected[:max_records]
         self.last_fetch_truncated = truncated
-        return collected
+        return collected[:max_records]
 
     def get_alerts(
         self,
         variables: SingleJson,
-        max_records: int | None = None,
+        max_records: int,
         deadline_monotonic: float | None = None,
         start_offset: int = 0,
         page_size: int | None = None,
-    ) -> list:
+    ) -> list[SingleJson]:
         """Page getAlerts. Pass alertIds to resolve incident-related alerts.
 
         start_offset resumes a previous scan instead of reading page 0 again.
@@ -435,216 +488,157 @@ class VegaManager:
             page_size=page_size,
         )
 
+    def get_alerts_by_ids(self, alert_ids: list[str], *, tolerant: bool = True) -> list[SingleJson]:
+        """The full records of these signals, up to 1,000 ids a request.
+
+        Vega answers an id lookup with the signals it finds and says nothing
+        about the others, and it leaves out signals of detections in test
+        mode unless asked for any origin. Ids that did not come back are
+        asked for once more, that way. What is still missing is for the
+        caller to handle: this returns only what Vega returned. A stack
+        that does not know the origin filter rejects the second request;
+        any other failure of it is raised unless ``tolerant``.
+        """
+        found: list[SingleJson] = []
+        window = {"from": ID_LOOKUP_FROM, "updatedFrom": ID_LOOKUP_FROM}
+        for start in range(0, len(alert_ids), ALERT_ID_LOOKUP_BATCH):
+            batch = alert_ids[start : start + ALERT_ID_LOOKUP_BATCH]
+            rows = self.get_alerts({"alertIds": batch, **window}, max_records=len(batch), page_size=len(batch))
+            found.extend(row for row in rows if isinstance(row, dict))
+            returned = {str(row.get("id") or "").lower() for row in rows if isinstance(row, dict)}
+            missing = [item for item in batch if str(item).lower() not in returned]
+            if not missing or not self.origin_filter_supported:
+                continue
+            try:
+                again = self._paged(
+                    GET_ALERTS_ANY_ORIGIN_QUERY,
+                    "getAlerts",
+                    "alerts",
+                    {"alertIds": missing, "originType": ALERT_ORIGIN_ANY, **window},
+                    len(missing),
+                    page_size=len(missing),
+                )
+            except (VegaDeadlineException, VegaRateLimitException, VegaUnavailableException, VegaUnauthorizedException):
+                raise
+            except VegaException as exc:
+                if isinstance(exc, VegaBadRequestException) or "origintype" in str(exc).lower():
+                    self.origin_filter_supported = False
+                    self.log(
+                        "info",
+                        "This Vega stack does not take the origin filter; signals it leaves out stay brief: %s",
+                        exc,
+                    )
+                    continue
+                if not tolerant:
+                    raise
+                self.log("warn", "Vega did not answer the second lookup of %s signal(s): %s", len(missing), exc)
+                continue
+            found.extend(row for row in again if isinstance(row, dict))
+        return found
+
+    def _incidents_query(self, lean: bool = False) -> str:
+        selection = RELATED_INCIDENTS_SELECTION if self.relations_supported else ""
+        query = GET_INCIDENT_FEED_QUERY if lean else GET_INCIDENTS_QUERY
+        query = query.replace(SCOPE_PLACEHOLDER, SCOPE_FIELD if self.scope_supported and not lean else "")
+        return query.replace(RELATED_INCIDENTS_PLACEHOLDER, selection)
+
     def get_incidents(
         self,
         variables: SingleJson,
-        max_records: int | None = None,
+        max_records: int,
         deadline_monotonic: float | None = None,
-    ) -> list:
-        """Page getIncidents and return incident records up to max_records."""
+        start_offset: int = 0,
+        page_size: int | None = None,
+        lean: bool = False,
+    ) -> list[SingleJson]:
+        """Page getIncidents and return incident records up to max_records.
+
+        ``lean`` leaves out what only the job and the actions read: comments, assignees, findings, typed
+        assets and observables, the investigation plan and skills.
+        """
         self.last_fetch_truncated = False
+
+        def _fetch() -> list[SingleJson]:
+            return self._paged(
+                self._incidents_query(lean),
+                "getIncidents",
+                "incidents",
+                variables,
+                max_records,
+                deadline_monotonic=deadline_monotonic,
+                start_offset=start_offset,
+                page_size=page_size,
+            )
+
+        for _ in range(3):
+            try:
+                return _fetch()
+            except VegaException as exc:
+                # A Vega stack that predates incident merging, or scoped incidents, rejects the whole query for
+                # that one field. Ask again without it.
+                if self.scope_supported and SCOPE_FIELD in str(exc):
+                    self.scope_supported = False
+                    continue
+                if not self.relations_supported or RELATED_INCIDENTS_FIELD not in str(exc):
+                    raise
+                self.relations_supported = False
+                self.log("warn", "This Vega stack does not expose incident merges; merge handling is off for this run.")
+        return _fetch()
+
+    def get_incident_changes(
+        self,
+        updated_from: str,
+        updated_to: str | None = None,
+        limit: int = GRAPHQL_PAGE_SIZE,
+        offset: int = 0,
+    ) -> list[SingleJson]:
+        """One page of incidents changed since ``updated_from``, oldest change first."""
+        variables: SingleJson = {
+            "from": ID_LOOKUP_FROM,
+            "updatedFrom": updated_from,
+            "sortBy": "UPDATED_AT",
+            "sortOrder": "ASC",
+        }
+        if updated_to:
+            variables["updatedTo"] = updated_to
         return self._paged(
-            GET_INCIDENTS_QUERY,
+            GET_INCIDENT_CHANGES_QUERY,
             "getIncidents",
             "incidents",
             variables,
-            max_records,
-            deadline_monotonic=deadline_monotonic,
+            max_records=limit,
+            start_offset=offset,
+            page_size=limit,
         )
 
-    def _dedupe_alert_ids(self, alert_ids: list) -> list[str]:
-        unique: list[str] = []
-        seen: set[str] = set()
-        for item in alert_ids or []:
-            alert_id = str(item or "").strip()
-            if not alert_id or alert_id in seen:
-                continue
-            seen.add(alert_id)
-            unique.append(alert_id)
-        return unique
-
-    def _buckets_from_alerts_events(self, envelope: SingleJson, requested: list[str]) -> dict[str, SingleJson]:
-        """Map a getAlertsEvents payload onto the ids that were requested.
-
-        Per-alert `alerts[]` buckets are the source of truth. Top-level
-        `results` is used only for a single-id call that did not return
-        `alerts`, so a batch response cannot smear every row onto every alert.
-        """
-        buckets = {alert_id: {"results": [], "total": None, "error": {}, "present": False} for alert_id in requested}
-        raw_alerts = envelope.get("alerts") if isinstance(envelope, dict) else None
-        if isinstance(raw_alerts, list) and raw_alerts:
-            seen_ids: set[str] = set()
-            for item in raw_alerts:
-                if not isinstance(item, dict):
-                    continue
-                raw_id = str(item.get("alertId") or "").strip()
-                alert_id = next(
-                    (candidate for candidate in requested if _same_alert_id(candidate, raw_id)),
-                    "",
-                )
-                if not alert_id:
-                    self._log(
-                        "warn",
-                        "getAlertsEvents returned alertId=%s which was not in "
-                        "this batch; those events were not attached to another alert.",
-                        raw_id or "<missing>",
-                    )
-                    continue
-                if alert_id in seen_ids:
-                    self._log(
-                        "warn",
-                        "getAlertsEvents returned alertId=%s more than once; keeping the first bucket only.",
-                        alert_id,
-                    )
-                    continue
-                seen_ids.add(alert_id)
-                error = item.get("error") if isinstance(item.get("error"), dict) else {}
-                if error.get("code") or error.get("message"):
-                    buckets[alert_id] = {
-                        "results": [],
-                        "total": item.get("total"),
-                        "error": error,
-                        "present": True,
-                    }
-                    continue
-                raw_results = item.get("results")
-                parsed, dropped = events_for_alert_bucket(raw_results, alert_id)
-                if dropped:
-                    self._log(
-                        "warn",
-                        "Dropped %s getAlertsEvents row(s) for alert %s because "
-                        "they were tagged with a different alert id.",
-                        dropped,
-                        alert_id,
-                    )
-                if not parsed and raw_results not in (None, "", [], {}):
-                    self._log(
-                        "warn",
-                        "getAlertsEvents returned results that did not parse to events (alertId=%s, type=%s).",
-                        alert_id,
-                        type(raw_results).__name__,
-                    )
-                buckets[alert_id] = {
-                    "results": parsed,
-                    "returned": len(parsed) + dropped,
-                    "total": item.get("total"),
-                    "error": {},
-                    "present": True,
-                }
-            return buckets
-
-        if len(requested) == 1:
-            alert_id = requested[0]
-            error = {}
-            if isinstance(envelope, dict) and isinstance(envelope.get("error"), dict):
-                error = envelope.get("error") or {}
-            raw_results = envelope.get("results") if isinstance(envelope, dict) else None
-            parsed: list[SingleJson] = []
-            returned = 0
-            if not (error.get("code") or error.get("message")):
-                parsed, dropped = events_for_alert_bucket(raw_results, alert_id)
-                returned = len(parsed) + dropped
-                if dropped:
-                    self._log(
-                        "warn",
-                        "Dropped %s getAlertsEvents row(s) for alert %s because "
-                        "they were tagged with a different alert id.",
-                        dropped,
-                        alert_id,
-                    )
-                if not parsed and raw_results not in (None, "", [], {}):
-                    self._log(
-                        "warn",
-                        "getAlertsEvents returned results that did not parse to events (alertId=%s, type=%s).",
-                        alert_id,
-                        type(raw_results).__name__,
-                    )
-            buckets[alert_id] = {
-                "results": parsed,
-                "returned": returned,
-                "total": envelope.get("total") if isinstance(envelope, dict) else None,
-                "error": error,
-                "present": True,
-            }
-            return buckets
-
-        top_error = {}
-        if isinstance(envelope, dict) and isinstance(envelope.get("error"), dict):
-            top_error = envelope.get("error") or {}
-        if top_error.get("code") or top_error.get("message"):
-            for alert_id in requested:
-                buckets[alert_id] = {
-                    "results": [],
-                    "total": None,
-                    "error": top_error,
-                    "present": True,
-                }
-            return buckets
-        self._log(
-            "warn",
-            "getAlertsEvents batch of %s alert id(s) did not include per-alert results; no events were assigned.",
-            len(requested),
+    def get_open_incidents_created_until(self, created_to: str, limit: int, offset: int = 0) -> list[SingleJson]:
+        """One page of the incidents that are not resolved and were created up to a moment, newest first."""
+        return self._paged(
+            GET_INCIDENT_CHANGES_QUERY,
+            "getIncidents",
+            "incidents",
+            {
+                "from": ID_LOOKUP_FROM,
+                "to": created_to,
+                "userStatuses": list(OPEN_USER_STATUSES),
+                "sortBy": "CREATED_AT",
+                "sortOrder": "DESC",
+            },
+            max_records=limit,
+            start_offset=offset,
+            page_size=limit,
         )
-        return buckets
-
-    def _fetch_alerts_events_page(self, alert_ids: list[str], limit: int, offset: int) -> dict[str, SingleJson]:
-        """One getAlertsEvents call. UUID ids go in alertIds (max 10)."""
-        ids = self._dedupe_alert_ids(alert_ids)[: max(1, int(ALERT_EVENTS_ID_BATCH))]
-        if not ids:
-            return {}
-        variables: SingleJson = {
-            "limit": int(limit),
-            "offset": int(offset),
-        }
-        if all(_graphql_alert_id(alert_id) for alert_id in ids):
-            variables["alertIds"] = ids
-        elif len(ids) == 1:
-            variables["alertId"] = ids[0]
-        else:
-            raise VegaValidationException(
-                f"getAlertsEvents alertIds accepts at most {ALERT_EVENTS_ID_BATCH} UUID alert ids."
-            )
-        data = self.graphql(GET_ALERT_EVENTS_QUERY, variables)
-        envelope = data.get("getAlertsEvents") or {}
-        if not isinstance(envelope, dict):
-            envelope = {}
-        return self._buckets_from_alerts_events(envelope, ids)
-
-    def _page_has_rate_limit(self, buckets: dict[str, SingleJson], alert_ids: list[str]) -> bool:
-        for alert_id in alert_ids:
-            error = (buckets.get(alert_id) or {}).get("error") or {}
-            if not isinstance(error, dict):
-                continue
-            message = error.get("message") or error.get("code")
-            if is_rate_limit_message(message):
-                return True
-        return False
-
-    def get_alert_events(self, alert_id: str, limit: int = ALERT_EVENTS_PAGE_SIZE, offset: int = 0) -> SingleJson:
-        """Return one page of getAlertsEvents for a single alert id."""
-        alert_id = str(alert_id or "").strip()
-        if not alert_id:
-            return {}
-        buckets = self._fetch_alerts_events_page([alert_id], limit, offset)
-        bucket = buckets.get(alert_id) or {}
-        return {
-            "total": bucket.get("total"),
-            "limit": limit,
-            "offset": offset,
-            "results": list(bucket.get("results") or []),
-            "error": bucket.get("error") or {},
-        }
 
     def _collect_paged(
         self,
-        fetch_page,
+        fetch_page: Callable[[int, int], SingleJson],
         records_key: str,
         page_size: int,
         max_records: int,
         label: str,
         deadline_monotonic: float | None = None,
-    ) -> list:
-        collected: list = []
+    ) -> list[SingleJson]:
+        collected: list[SingleJson] = []
         offset = 0
         total: int | None = None
         self.last_fetch_truncated = False
@@ -655,20 +649,22 @@ class VegaManager:
             request_size = min(max(int(page_size or 1), 1), max_records - len(collected))
             try:
                 envelope = fetch_page(request_size, offset)
-            except Exception:
+            except NOT_ABOUT_THE_REQUEST:
+                raise
+            except Exception as exc:
                 if collected:
+                    self.log("warn", "Stopped paging Vega %s after %s row(s): %s", label, len(collected), exc)
                     break
                 raise
             if not isinstance(envelope, dict):
                 envelope = {}
             error = envelope.get("error") or {}
             if isinstance(error, dict) and (error.get("code") or error.get("message")):
-                message = error.get("message") or error.get("code")
-                if is_rate_limit_message(message):
-                    self._wait_rate_limit("GraphQL")
+                if is_rate_limit_error(error):
+                    self._wait_rate_limit("GraphQL", retry_after_from_error(error), inside_answer=True)
                     continue
                 if collected:
-                    self._log(
+                    self.log(
                         "warn",
                         "Stopped paging Vega %s after %s row(s): %s",
                         label,
@@ -677,6 +673,7 @@ class VegaManager:
                     )
                     break
                 raise VegaException(error.get("message") or f"{label} fetch failed.")
+            self.rate_limiter.on_answer()
             records = envelope.get(records_key) or []
             if isinstance(records, dict):
                 records = [records]
@@ -704,129 +701,22 @@ class VegaManager:
         alert_ids: list[str],
         page_size: int = ALERT_EVENTS_PAGE_SIZE,
         max_records: int = MAX_EVENTS_PER_ALERT,
-        deadline_monotonic: float | None = None,
+        tolerant: bool = True,
     ) -> dict[str, list[SingleJson]]:
-        """Page getAlertsEvents for many alerts.
-
-        UUID ids are sent in `alertIds` batches of at most 10. Each alert
-        receives only the `alerts[]` bucket for its own id. Non-UUID ids are
-        fetched one at a time with `alertId` so a human id cannot fail the batch.
-        """
-        from .mapping import normalize_alert_event
-
-        requested = self._dedupe_alert_ids(alert_ids)
-        collected: dict[str, list] = {alert_id: [] for alert_id in requested}
-        if not requested:
-            return {}
-        page_size = max(int(page_size or 1), 1)
-        try:
-            record_cap = max(int(max_records), 0)
-        except (TypeError, ValueError):
-            record_cap = MAX_EVENTS_PER_ALERT
-        if record_cap == 0:
-            return collected
-
-        batch_size = max(1, int(ALERT_EVENTS_ID_BATCH))
-        self.last_fetch_truncated = False
-        graphql_ids = [alert_id for alert_id in requested if _graphql_alert_id(alert_id)]
-        other_ids = [alert_id for alert_id in requested if alert_id not in graphql_ids]
-        groups = [graphql_ids[index : index + batch_size] for index in range(0, len(graphql_ids), batch_size)]
-        groups.extend([alert_id] for alert_id in other_ids)
-
-        for group in groups:
-            if not group:
-                continue
-            if self.last_fetch_truncated and self._deadline_passed(deadline_monotonic):
-                break
-            offsets = {alert_id: 0 for alert_id in group}
-            finished: set[str] = set()
-            while len(finished) < len(group):
-                active = [alert_id for alert_id in group if alert_id not in finished]
-                if any(collected[alert_id] for alert_id in active) and self._deadline_passed(deadline_monotonic):
-                    self.last_fetch_truncated = True
-                    break
-                offset = min(offsets[alert_id] for alert_id in active)
-                page_ids = [alert_id for alert_id in active if offsets[alert_id] == offset][:batch_size]
-                remaining = max(record_cap - len(collected[alert_id]) for alert_id in page_ids)
-                if remaining <= 0:
-                    finished.update(page_ids)
-                    continue
-                request_size = min(page_size, remaining)
-                try:
-                    buckets = self._fetch_alerts_events_page(page_ids, request_size, offset)
-                except Exception:
-                    if any(collected[alert_id] for alert_id in page_ids):
-                        self.last_fetch_truncated = True
-                        self._log(
-                            "warn",
-                            "Stopped paging Vega alert events after a partial batch of %s alert(s).",
-                            len(page_ids),
-                        )
-                        finished.update(page_ids)
-                        continue
-                    raise
-                if self._page_has_rate_limit(buckets, page_ids):
-                    self._wait_rate_limit("GraphQL")
-                    continue
-                for alert_id in page_ids:
-                    bucket = buckets.get(alert_id) or {}
-                    error = bucket.get("error") if isinstance(bucket.get("error"), dict) else {}
-                    message = str(error.get("message") or error.get("code") or "")
-                    if message:
-                        if collected[alert_id]:
-                            self._log(
-                                "warn",
-                                "Stopped paging Vega alert events for %s after %s row(s): %s",
-                                alert_id,
-                                len(collected[alert_id]),
-                                message,
-                            )
-                        else:
-                            self._log(
-                                "warn",
-                                "getAlertsEvents failed for alert %s: %s",
-                                alert_id,
-                                message,
-                            )
-                        finished.add(alert_id)
-                        continue
-                    records = bucket.get("results") or []
-                    if not isinstance(records, list) or not records:
-                        finished.add(alert_id)
-                        continue
-                    returned = _optional_int(bucket.get("returned"))
-                    if returned is None:
-                        returned = len(records)
-                    room = record_cap - len(collected[alert_id])
-                    collected[alert_id].extend(records[:room])
-                    offsets[alert_id] += returned
-                    total = _optional_int(bucket.get("total"))
-                    if len(collected[alert_id]) >= record_cap:
-                        finished.add(alert_id)
-                    elif total is not None and offsets[alert_id] >= total:
-                        finished.add(alert_id)
-                    elif returned < request_size:
-                        finished.add(alert_id)
-
-        return {alert_id: [normalize_alert_event(item) for item in collected[alert_id]] for alert_id in requested}
+        """The raw events of these signals, per signal (see ``vega_events.read_alerts_events``)."""
+        return read_alerts_events(self, alert_ids, page_size=page_size, max_records=max_records, tolerant=tolerant)
 
     def get_all_alert_events(
         self,
         alert_id: str,
         page_size: int = ALERT_EVENTS_PAGE_SIZE,
         max_records: int = MAX_EVENTS_PER_ALERT,
-        deadline_monotonic: float | None = None,
     ) -> list[SingleJson]:
         """Fetch every event page for one alert id."""
         alert_id = str(alert_id or "").strip()
         if not alert_id:
             return []
-        fetched = self.get_all_alerts_events(
-            [alert_id],
-            page_size=page_size,
-            max_records=max_records,
-            deadline_monotonic=deadline_monotonic,
-        )
+        fetched = self.get_all_alerts_events([alert_id], page_size=page_size, max_records=max_records)
         return list(fetched.get(alert_id) or [])
 
     def get_incident_timeline(
@@ -857,7 +747,7 @@ class VegaManager:
         incident_id: str,
         page_size: int = TIMELINE_PAGE_SIZE,
         deadline_monotonic: float | None = None,
-    ) -> list:
+    ) -> list[SingleJson]:
         """Fetch every timeline page for one incident id."""
         return self._collect_paged(
             lambda limit, offset: self.get_incident_timeline(incident_id, limit, offset),
@@ -870,19 +760,114 @@ class VegaManager:
 
     def get_incident(self, incident_id: str) -> SingleJson:
         """Fetch one incident by GraphQL UUID or human Vega incident id."""
-        from .mapping import is_graphql_alert_id
-
+        found = self.get_incidents_by_ids([incident_id])
         lookup = str(incident_id).strip()
-        if is_graphql_alert_id(lookup):
-            variables = {"incidentIds": [lookup]}
-        else:
-            variables = {"vegaIncidentIds": [lookup]}
-        records = self.get_incidents(variables, max_records=1)
-        return records[0] if records else {}
+        return found.get(lookup) or {}
+
+    def get_incidents_by_ids(
+        self,
+        incident_ids: list[str],
+        *,
+        batch_size: int | None = None,
+        unanswered: list[str] | None = None,
+    ) -> dict[str, SingleJson]:
+        """Batch ``getIncidents`` by UUID / human id. Keys match the requested ids.
+
+        An id Vega rejects or does not know is left out of the result. An id
+        Vega answers with an error is another matter: the caller must be
+        able to tell "Vega has no such incident" from "Vega could not
+        answer". Such an id is added to ``unanswered`` when the caller
+        passes that list, and raises the error otherwise. It never fails
+        the other ids asked for with it: a batch Vega answers with an error
+        is halved until the id that causes it stands alone.
+        """
+        unique = list(dict.fromkeys(str(item or "").strip() for item in incident_ids if str(item or "").strip()))
+        if not unique:
+            return {}
+        size = max(1, int(batch_size or INCIDENT_ID_LOOKUP_BATCH))
+        graphql_ids = [item for item in unique if is_graphql_alert_id(item)]
+        graphql_set = set(graphql_ids)
+        vega_ids = [item for item in unique if item not in graphql_set]
+        found: dict[str, SingleJson] = {}
+
+        def _index(records: list[SingleJson], requested: list[str]) -> None:
+            by_key: dict[str, SingleJson] = {}
+            for record in records or []:
+                if not isinstance(record, dict):
+                    continue
+                keys = {
+                    record_id(record, ENTITY_TYPE_INCIDENT),
+                    record_display_id(record, ENTITY_TYPE_INCIDENT),
+                    str(record.get("vegaUniqueIncidentId") or "").strip(),
+                    str(record.get("vegaIncidentId") or "").strip(),
+                    str(record.get("incidentId") or "").strip(),
+                }
+                keys.discard("")
+                for key in keys:
+                    by_key[key.casefold()] = record
+            for req in requested:
+                match = by_key.get(req.casefold())
+                if match:
+                    found[req] = match
+
+        def _ask(var_key: str, batch: list[str]) -> tuple[list[SingleJson], VegaException | None]:
+            """The records of one request, and the error when Vega answered this request with one."""
+            try:
+                return self.get_incidents({var_key: batch, "from": ID_LOOKUP_FROM}, max_records=len(batch)) or [], None
+            except NOT_ABOUT_THE_REQUEST:
+                raise
+            except VegaException as exc:
+                self.log("warn", "getIncidents(%s) failed for %s id(s) %s: %s", var_key, len(batch), batch, exc)
+                return [], exc
+
+        def _failed(error: VegaException | None) -> bool:
+            return error is not None and not isinstance(error, VegaBadRequestException)
+
+        def _give_up(batch: list[str], error: VegaException) -> None:
+            if unanswered is None:
+                raise error
+            unanswered.extend(batch)
+
+        def _lookup(
+            var_key: str,
+            alt_key: str,
+            batch: list[str],
+            answer: tuple[list[SingleJson], VegaException | None] | None = None,
+        ) -> None:
+            records, error = answer or _ask(var_key, batch)
+            if error is not None and len(batch) > 1:
+                half = len(batch) // 2
+                parts = [batch[:half], batch[half:]]
+                answers = [_ask(var_key, part) for part in parts]
+                if _failed(error) and all(_failed(part_error) for _records, part_error in answers):
+                    # Vega answers neither half: this is not one incident's doing, and asking on would
+                    # only use up the request budget.
+                    _give_up(batch, error)
+                    return
+                for part, part_answer in zip(parts, answers, strict=True):
+                    _lookup(var_key, alt_key, part, part_answer)
+                return
+            if not records and len(batch) == 1 and not _failed(error):
+                # One id Vega does not know under this name may be known under the other.
+                records, error = _ask(alt_key, batch)
+            if _failed(error):
+                _give_up(batch, error)
+                return
+            _index(records, batch)
+
+        for var_key, alt_key, ids in (
+            ("incidentIds", "vegaIncidentIds", graphql_ids),
+            ("vegaIncidentIds", "incidentIds", vega_ids),
+        ):
+            for index in range(0, len(ids), size):
+                _lookup(var_key, alt_key, ids[index : index + size])
+        return found
 
     def update_alerts(self, payload: SingleJson) -> SingleJson:
         """Apply an updateAlerts mutation and return the response envelope."""
-        data = self.graphql(UPDATE_ALERTS_MUTATION, {"input": payload})
+        data = self.graphql(
+            UPDATE_ALERTS_MUTATION, {"input": payload}, retry_server_errors=_same_when_repeated(payload)
+        )
         envelope = data.get("updateAlerts") or {}
         error = envelope.get("error") or {}
         if error.get("code") or error.get("message"):
@@ -891,7 +876,9 @@ class VegaManager:
 
     def update_incidents(self, payload: SingleJson) -> SingleJson:
         """Apply an updateIncidents mutation and return the response envelope."""
-        data = self.graphql(UPDATE_INCIDENTS_MUTATION, {"input": payload})
+        data = self.graphql(
+            UPDATE_INCIDENTS_MUTATION, {"input": payload}, retry_server_errors=_same_when_repeated(payload)
+        )
         envelope = data.get("updateIncidents") or {}
         errors = envelope.get("errors") or []
         if errors:
@@ -899,45 +886,42 @@ class VegaManager:
             raise VegaException(message or "updateIncidents failed.")
         return envelope
 
-    def resolve_alerts(self, alert_ids: list[str]) -> SingleJson:
-        """Set Vega alert status to resolved for the given alert ids."""
-        payload = {"alertIds": list(alert_ids), "status": SYNC_RESOLVED_STATUS}
-        data = self.graphql(UPDATE_ALERTS_STATUS_MUTATION, {"input": payload})
-        envelope = data.get("updateAlerts") or {}
-        error = envelope.get("error") or {}
-        if error.get("code") or error.get("message"):
-            raise VegaException(error.get("message") or "updateAlerts failed.")
-        return envelope
+    def list_labels(self) -> list[SingleJson]:
+        """Every label of the organization: ``{id, name}``. Needs the key's LabelsRead permission."""
+        rows = self.graphql(LIST_LABELS_QUERY).get("listLabels") or []
+        return [row for row in rows if isinstance(row, dict) and row.get("id") and row.get("name")]
 
-    def resolve_incidents(self, incident_ids: list[str]) -> SingleJson:
-        """Set Vega incident userStatus to resolved for the given incident ids."""
-        from .constants import ENTITY_TYPE_INCIDENT
-        from .mapping import is_graphql_alert_id, record_id
+    def create_label(self, name: str) -> SingleJson:
+        """Create a label of the organization and return it. Needs LabelsWrite."""
+        data = self.graphql(CREATE_LABEL_MUTATION, {"input": {"name": name}}, retry_server_errors=False)
+        return data.get("createLabelPublic") or {}
 
-        graphql_ids: list[str] = []
-        seen: set[str] = set()
-        for raw in incident_ids:
-            lookup = str(raw or "").strip()
-            if not lookup:
-                continue
-            if is_graphql_alert_id(lookup):
-                resolved = lookup
-            else:
-                record = self.get_incident(lookup)
-                resolved = record_id(record, ENTITY_TYPE_INCIDENT) if record else ""
-                if not resolved:
-                    resolved = lookup
-            if resolved in seen:
-                continue
-            seen.add(resolved)
-            graphql_ids.append(resolved)
-        if not graphql_ids:
-            raise VegaException("No Vega incident ids to resolve.")
-        payload = {"incidentIds": graphql_ids, "userStatus": SYNC_RESOLVED_STATUS}
-        data = self.graphql(UPDATE_INCIDENTS_STATUS_MUTATION, {"input": payload})
-        envelope = data.get("updateIncidents") or {}
-        errors = envelope.get("errors") or []
+    def modify_incident_labels(self, incident_id: str, label_ids: list[str], *, attach: bool) -> None:
+        """Attach labels to an incident, or remove them from it. Needs LabelsWrite."""
+        for start in range(0, len(label_ids), LABEL_IDS_PER_CALL):
+            self.graphql(
+                MODIFY_OBJECT_LABELS_MUTATION,
+                {
+                    "input": {
+                        "objectIds": [incident_id],
+                        "objectType": "INCIDENT",
+                        "labelIds": list(label_ids[start : start + LABEL_IDS_PER_CALL]),
+                        "action": "ATTACH" if attach else "REMOVE",
+                    }
+                },
+            )
+
+    def merge_incidents(self, source_ids: list[str], target_id: str, reason: str = "") -> SingleJson:
+        """Merge incidents into an existing target incident and return the merged incident."""
+        if not source_ids or not target_id:
+            raise VegaValidationException("A merge needs at least one source incident and a target incident.")
+        payload: SingleJson = {"ids": list(source_ids), "targetId": target_id}
+        if reason:
+            payload["reason"] = reason[:2000]
+        data = self.graphql(MERGE_INCIDENTS_MUTATION, {"input": payload}, retry_server_errors=False)
+        envelope = data.get("mergeIncidents") or {}
+        errors = envelope.get("userErrors") or []
         if errors:
-            message = errors[0].get("message") if isinstance(errors[0], dict) else str(errors[0])
-            raise VegaException(message or "updateIncidents failed.")
-        return envelope
+            first = errors[0] if isinstance(errors[0], dict) else {"message": str(errors[0])}
+            raise VegaException(first.get("message") or first.get("code") or "mergeIncidents failed.")
+        return envelope.get("incident") or {}

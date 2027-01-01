@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
-from core.constants import ALERT_EVENTS_ID_BATCH, GET_ALERT_EVENTS_QUERY
-from core.rate_limit import RateLimitController
-from core.VegaManager import VegaClientConfig, VegaManager, events_for_alert_bucket
+from typing import TYPE_CHECKING
+
+from vega.core.alert_events_parse import events_for_alert_bucket
+from vega.core.constants import ALERT_EVENTS_ID_BATCH, GET_ALERT_EVENTS_QUERY
+from vega.core.rate_limit import RateLimitController
+from vega.core.VegaManager import VegaClientConfig, VegaManager
+
+if TYPE_CHECKING:
+    from TIPCommon.types import SingleJson
 
 
 class _DummySession:
@@ -12,7 +18,7 @@ class _DummySession:
     verify = True
 
 
-def _manager():
+def _manager() -> VegaManager:
     manager = VegaManager(
         VegaClientConfig(
             api_root="https://api.vega.io",
@@ -53,7 +59,7 @@ def test_alert_events_batch_assigns_each_alert_only_its_rows() -> None:
         _uuid(3): [{"name": "c1"}],
     }
 
-    def graphql(_query, variables):
+    def graphql(_query: str, variables: SingleJson) -> SingleJson:
         assert _query == GET_ALERT_EVENTS_QUERY
         calls.append(dict(variables))
         alert_ids = list(variables.get("alertIds") or [])
@@ -101,7 +107,7 @@ def test_alert_events_batch_never_sends_more_than_ten_ids() -> None:
     calls: list[list[str]] = []
     ids = [_uuid(index) for index in range(1, 13)]
 
-    def graphql(_query, variables):
+    def graphql(_query: str, variables: SingleJson) -> SingleJson:
         alert_ids = list(variables["alertIds"])
         calls.append(alert_ids)
         assert len(alert_ids) <= 10
@@ -131,7 +137,7 @@ def test_alert_events_batch_never_sends_more_than_ten_ids() -> None:
 def test_foreign_alert_bucket_is_not_attached() -> None:
     manager = _manager()
 
-    def graphql(_query, variables):
+    def graphql(_query: str, variables: SingleJson) -> SingleJson:
         return {
             "getAlertsEvents": {
                 "results": [{"name": "top-level"}],
@@ -155,7 +161,7 @@ def test_single_non_uuid_uses_alert_id_variable() -> None:
     manager = _manager()
     calls: list[dict] = []
 
-    def graphql(_query, variables):
+    def graphql(_query: str, variables: SingleJson) -> SingleJson:
         calls.append(dict(variables))
         return {
             "getAlertsEvents": {
@@ -174,7 +180,7 @@ def test_single_non_uuid_uses_alert_id_variable() -> None:
 def test_one_alert_error_does_not_drop_the_other_alerts_events() -> None:
     manager = _manager()
 
-    def graphql(_query, variables):
+    def graphql(_query: str, variables: SingleJson) -> SingleJson:
         return {
             "getAlertsEvents": {
                 "alerts": [

@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from typing import Any
-
 from TIPCommon.base.action import Action
 
 from ..core.case_events import case_events
@@ -9,7 +7,7 @@ from ..core.constants import APPLY_VEGA_LABELS_SCRIPT_NAME
 from ..core.mapping import pending_case_tags, tags_from_events
 
 
-def _tag_name(item: Any) -> str:
+def _tag_name(item: object) -> str:
     if item is None:
         return ""
     if isinstance(item, dict):
@@ -17,8 +15,8 @@ def _tag_name(item: Any) -> str:
     return str(getattr(item, "name", None) or item).strip()
 
 
-def _existing_case_tags(siemplify: Any) -> list[str]:
-    blobs: list[Any] = []
+def _existing_case_tags(siemplify: object) -> list[str]:
+    blobs: list[object] = []
     case = getattr(siemplify, "case", None)
     if case is not None:
         blobs.append(getattr(case, "tags", None))
@@ -31,7 +29,7 @@ def _existing_case_tags(siemplify: Any) -> list[str]:
         if not blob:
             continue
         if isinstance(blob, str):
-            items: list[Any] = [part.strip() for part in blob.split(",") if part.strip()]
+            items: list[object] = [part.strip() for part in blob.split(",") if part.strip()]
         elif isinstance(blob, list):
             items = blob
         else:
@@ -52,7 +50,7 @@ class ApplyVegaLabelsAsTags(Action):
     def _init_api_clients(self) -> None:
         """No remote API client."""
 
-    def _perform_action(self, _=None) -> None:
+    def _perform_action(self, _: object = None) -> None:
         soar = self.soar_action
         events = case_events(soar)
         names = pending_case_tags(tags_from_events(events), _existing_case_tags(soar))

@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from TIPCommon.extraction import extract_action_param
 
 from ..core.base_action import VegaApiAction
-from ..core.constants import ALERT_EVENTS_MAX_FETCH, GET_ALERT_EVENTS_SCRIPT_NAME
-from ..core.utils import iter_current_vega_ids
+from ..core.case_context import current_signal_ids
+from ..core.constants import ALERT_EVENTS_MAX_FETCH, ALERT_EVENTS_PAGE_SIZE, GET_ALERT_EVENTS_SCRIPT_NAME
+
+if TYPE_CHECKING:
+    from TIPCommon.types import SingleJson
 
 
 class GetAlertEvents(VegaApiAction):
@@ -36,18 +41,21 @@ class GetAlertEvents(VegaApiAction):
             print_value=True,
         )
 
-    def _perform_action(self, _=None) -> None:
+    def _perform_action(self, _: object = None) -> None:
         candidates: list[str] = []
         if str(self.alert_id).strip():
             candidates.append(str(self.alert_id).strip())
         else:
-            candidates.extend(iter_current_vega_ids(self.soar_action))
+            candidates.extend(current_signal_ids(self.soar_action))
         if not candidates:
             raise ValueError(
-                "Alert ID is required. Enter the Vega alert UUID, or run this action on a Vega Alert case."
+                "Alert ID is required: enter the UUID of the Vega signal, or run this action on one alert of a Vega "
+                "case (alert level)."
             )
-        page_size = int(self.limit or 100)
-        all_events: list = []
+        # At least a full page a request: a smaller number would turn one signal's events into hundreds of
+        # requests, out of the request budget Vega gives the whole organization.
+        page_size = min(max(int(self.limit or ALERT_EVENTS_PAGE_SIZE), ALERT_EVENTS_PAGE_SIZE), ALERT_EVENTS_MAX_FETCH)
+        all_events: list[SingleJson] = []
         used_id = candidates[0]
         last_error: Exception | None = None
         fetched = False

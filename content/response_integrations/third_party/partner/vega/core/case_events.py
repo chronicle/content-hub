@@ -2,16 +2,14 @@
 
 from __future__ import annotations
 
-from typing import Any
 
-
-def _alert_events(alert: Any) -> list[Any]:
+def _alert_events(alert: object) -> list[object]:
     if alert is None:
         return []
     return list(getattr(alert, "security_events", None) or getattr(alert, "events", None) or [])
 
 
-def _alert_key(alert: Any) -> object:
+def _alert_key(alert: object) -> object:
     return (
         getattr(alert, "identifier", None)
         or getattr(alert, "alert_identifier", None)
@@ -20,11 +18,11 @@ def _alert_key(alert: Any) -> object:
     )
 
 
-def _case_alerts(siemplify: Any) -> list[Any]:
-    alerts: list[Any] = []
+def _case_alerts(siemplify: object) -> list[object]:
+    alerts: list[object] = []
     seen: set[object] = set()
 
-    def _add(alert: Any) -> None:
+    def _add(alert: object) -> None:
         if alert is None:
             return
         marker = _alert_key(alert)
@@ -51,13 +49,17 @@ def _case_alerts(siemplify: Any) -> list[Any]:
                 for alert in group:
                     _add(alert)
                 break
-    _add(getattr(siemplify, "current_alert", None))
+    try:
+        _add(getattr(siemplify, "current_alert", None))
+    except Exception:
+        # An action that runs on a whole case has no current alert, and some SDK versions raise there.
+        pass
     return alerts
 
 
-def case_events(siemplify: Any) -> list[Any]:
+def case_events(siemplify: object) -> list[object]:
     """Return security events from the alerts on this SOAR case."""
-    events: list[Any] = []
+    events: list[object] = []
     for alert in _case_alerts(siemplify):
         events.extend(_alert_events(alert))
     return events

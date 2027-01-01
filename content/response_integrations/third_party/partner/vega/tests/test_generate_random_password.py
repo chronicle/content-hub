@@ -3,8 +3,9 @@ from __future__ import annotations
 import string
 
 import pytest
-from core.constants import MIN_PASSWORD_LENGTH, PASSWORD_SYMBOLS
-from core.utils import generate_random_password
+
+from vega.core.constants import MIN_PASSWORD_LENGTH, PASSWORD_SYMBOLS
+from vega.core.utils import generate_random_password
 
 
 def test_generate_random_password_meets_okta_complexity() -> None:

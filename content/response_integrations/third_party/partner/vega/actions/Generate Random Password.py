@@ -33,7 +33,7 @@ class GenerateRandomPassword(Action):
         except ValueError as error:
             raise ValueError("Length must be an integer.") from error
 
-    def _perform_action(self, _=None) -> None:
+    def _perform_action(self, _: object = None) -> None:
         if self.length < MIN_PASSWORD_LENGTH:
             raise ValueError(f"Password length must be at least {MIN_PASSWORD_LENGTH} characters.")
         password = generate_random_password(self.length)
