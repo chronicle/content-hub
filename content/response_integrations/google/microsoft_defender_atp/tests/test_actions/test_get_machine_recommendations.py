@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import copy
 import datetime
+from typing import TYPE_CHECKING
 
 from TIPCommon.base.action import EntityTypesEnum, ExecutionState
 from TIPCommon.consts import NUM_OF_MILLI_IN_SEC
@@ -35,6 +36,9 @@ from microsoft_defender_atp.tests.core.session import (
 from integration_testing.common import create_entity
 from integration_testing.platform.script_output import MockActionOutput
 from integration_testing.set_meta import set_metadata
+
+if TYPE_CHECKING:
+    import pytest
 
 SCRIPT_DEADLINE_TIME: datetime.datetime = datetime.datetime.now() + datetime.timedelta(
     minutes=10
@@ -130,3 +134,39 @@ def test_get_machine_recommendations_not_found(
     assert NOT_FOUND_OUTPUT_MESSAGE in action_output.results.output_message
     assert action_output.results.result_value in (True, "true")
     assert action_output.results.execution_state == ExecutionState.COMPLETED
+
+
+@set_metadata(
+    integration_config=common.GRAPH_CONFIG,
+    parameters=DEFAULT_PARAMS,
+    entities=[HOSTNAME_ENTITY],
+    input_context={
+        "async_total_duration_deadline": int(
+            SCRIPT_DEADLINE_TIME.timestamp() * NUM_OF_MILLI_IN_SEC
+        )
+    },
+)
+def test_get_machine_recommendations_uses_defender_api_with_graph_api_root(
+    microsoft_defender_atp: MicrosoftDefenderATP,
+    script_session: MicrosoftDefenderATPSession,
+    action_output: MockActionOutput,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Test that the Defender (V1) manager is used even if Graph API Root is set."""
+    clients = common.capture_api_clients(monkeypatch, GetMachineRecommendations.GetMachineRecommendations)
+    machine_data: SingleJson = copy.deepcopy(common.MOCK_DATA["machine_data"])
+    microsoft_defender_atp.add_machine(machine_data)
+    recommendation_data: SingleJson = copy.deepcopy(common.MOCK_DATA["recommendation_data"])
+    recommendation_data["machineId"] = machine_data["id"]
+    microsoft_defender_atp.add_recommendation(recommendation_data)
+
+    GetMachineRecommendations.main()
+
+    assert common.client_names(clients) == [common.DEFENDER_MANAGER_NAME]
+    token_scopes = common.token_scopes(script_session)
+    assert token_scopes
+    assert not any("graph" in scope for scope in token_scopes)
+    assert not any("graph" in url for url in common.request_urls(script_session))
+    assert SUCCESS_OUTPUT_MESSAGE in action_output.results.output_message
+    assert action_output.results.execution_state == ExecutionState.COMPLETED
+    assert action_output.results.result_value in (True, "true")

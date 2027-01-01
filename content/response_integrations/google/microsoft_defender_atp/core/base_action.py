@@ -36,8 +36,9 @@ class BaseAction(Action, ABC):
     """
 
     # MicrosoftDefenderATPManagerV2 authenticates its session with a Graph token,
-    # which Defender (non-Graph) endpoints reject. Such actions set this to False.
-    use_graph_api: bool = True
+    # which Defender (non-Graph) endpoints reject. Only actions that call
+    # Microsoft Graph endpoints set this to True.
+    use_graph_api: bool = False
 
     def _init_api_clients(
         self,
