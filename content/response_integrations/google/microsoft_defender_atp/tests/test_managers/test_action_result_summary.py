@@ -35,11 +35,14 @@ from microsoft_defender_atp.core.MicrosoftDefenderATPManager import (
 )
 from microsoft_defender_atp.core.UtilsManager import (
     ActionResultSummaryInput,
+    EndpointFailure,
+    EndpointFailureTracker,
     ScopedSummaryLogger,
     build_action_result_summary,
     classify_exception,
     classify_live_response_failure,
     dominant_error_type,
+    get_summary_scope_from_ids,
     log_action_result_summary,
 )
 from microsoft_defender_atp.tests.common import SUMMARY_LINE_PATTERN
@@ -274,3 +277,243 @@ def test_scoped_summary_logger_logs_completed_and_error_states() -> None:
             "targets=2 failed=1 skipped=1 exc_type=RuntimeError http_status=NONE"
         ),
     ]
+
+
+def test_endpoint_failure_tracker_keeps_error_status_and_saved_type() -> None:
+    """EndpointFailureTracker stores key, saved error_type, classifier exc_type, and HTTP status >= 400."""
+    tracker = EndpointFailureTracker()
+    tracker.record(
+        "k1",
+        ErrorType.VENDOR_ERROR,
+        MicrosoftDefenderATPError("Forbidden", status_code=403),
+    )
+
+    assert tracker.surviving({"k1": ErrorType.VENDOR_ERROR}.get) == [
+        EndpointFailure("k1", ErrorType.VENDOR_ERROR, "MicrosoftDefenderATPError", 403),
+    ]
+
+
+def test_endpoint_failure_tracker_drops_status_below_400() -> None:
+    """EndpointFailureTracker clears HTTP status codes below 400."""
+    tracker = EndpointFailureTracker()
+    tracker.record(
+        "k1",
+        ErrorType.VENDOR_ERROR,
+        MicrosoftDefenderATPError("Unexpected 200 payload", status_code=200),
+    )
+
+    assert tracker.surviving({"k1": ErrorType.VENDOR_ERROR}.get) == [
+        EndpointFailure("k1", ErrorType.VENDOR_ERROR, "MicrosoftDefenderATPError", None),
+    ]
+
+
+def test_endpoint_failure_tracker_discard_and_peer_survival() -> None:
+    """Discarding a recovered key leaves the surviving peer failure for summary selection."""
+    tracker = EndpointFailureTracker()
+    tracker.record("k1", ErrorType.VENDOR_ERROR, MicrosoftDefenderATPError("err", status_code=500))
+    tracker.discard("k1")
+    tracker.record("k2", ErrorType.VENDOR_ERROR, MicrosoftDefenderATPError("err", status_code=502))
+
+    line = build_action_result_summary(
+        ActionResultSummaryInput(
+            execution_state=ExecutionState.COMPLETED,
+            target_results={"k1": None, "k2": ErrorType.VENDOR_ERROR},
+            endpoint_failures=tracker.surviving({"k1": None, "k2": ErrorType.VENDOR_ERROR}.get),
+        )
+    )
+
+    assert line == (
+        "ACTION_RESULT_SUMMARY v=1 outcome=PARTIAL_SUCCESS error_type=VENDOR_ERROR execution_state=COMPLETED "
+        "targets=2 failed=1 skipped=0 exc_type=MicrosoftDefenderATPError http_status=502"
+    )
+
+
+def test_endpoint_failure_tracker_replaces_in_write_order() -> None:
+    """Re-recording a key pops its old record and inserts the new one at the end."""
+    tracker = EndpointFailureTracker()
+    tracker.record("k1", ErrorType.VENDOR_ERROR, MicrosoftDefenderATPError("err", status_code=500))
+    tracker.record("k2", ErrorType.VENDOR_ERROR, MicrosoftDefenderATPError("err", status_code=503))
+    tracker.record("k1", ErrorType.VENDOR_ERROR, MicrosoftDefenderATPError("err", status_code=502))
+
+    surviving = tracker.surviving({"k1": ErrorType.VENDOR_ERROR, "k2": ErrorType.VENDOR_ERROR}.get)
+    assert surviving == [
+        EndpointFailure("k2", ErrorType.VENDOR_ERROR, "MicrosoftDefenderATPError", 503),
+        EndpointFailure("k1", ErrorType.VENDOR_ERROR, "MicrosoftDefenderATPError", 502),
+    ]
+
+
+def test_endpoint_failure_tracker_surviving_drops_mismatched_saved_type() -> None:
+    """Even without discard, surviving drops records whose final saved type no longer matches."""
+    tracker = EndpointFailureTracker()
+    tracker.record("k1", ErrorType.VENDOR_ERROR, MicrosoftDefenderATPError("err", status_code=500))
+    tracker.record("k2", ErrorType.VENDOR_ERROR, MicrosoftDefenderATPError("err", status_code=502))
+
+    surviving = tracker.surviving({"k1": ErrorType.ENDPOINT_NOT_FOUND, "k2": ErrorType.VENDOR_ERROR}.get)
+    assert surviving == [
+        EndpointFailure("k2", ErrorType.VENDOR_ERROR, "MicrosoftDefenderATPError", 502),
+    ]
+
+
+def test_endpoint_failure_tracker_never_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    """record, discard, and surviving swallow all errors and never raise."""
+    monkeypatch.setattr(
+        "microsoft_defender_atp.core.UtilsManager.classify_exception",
+        lambda _: (_ for _ in ()).throw(RuntimeError("classifier boom")),
+    )
+    tracker = EndpointFailureTracker()
+    tracker.record("k1", ErrorType.VENDOR_ERROR, RuntimeError("endpoint boom"))
+    tracker.discard(["unhashable"])  # type: ignore[arg-type]
+    assert tracker.surviving(lambda _: (_ for _ in ()).throw(RuntimeError("lookup boom"))) == []
+
+    monkeypatch.undo()
+    tracker.record("k1", ErrorType.VENDOR_ERROR, MicrosoftDefenderATPError("err", status_code=500))
+    assert tracker.surviving(lambda _: (_ for _ in ()).throw(RuntimeError("lookup boom"))) == []
+
+
+def test_get_summary_scope_from_ids_handles_tuples_strings_missing_and_errors() -> None:
+    """get_summary_scope_from_ids handles tuples, old strings, missing attribute, override, and errors."""
+    tuple_ctx = SimpleNamespace(
+        target_entity_ids=[("k1", EntityTypesEnum.HOST_NAME.value), ("k2", EntityTypesEnum.FILE_HASH.value)]
+    )
+    assert get_summary_scope_from_ids(tuple_ctx, MACHINE_ENTITY_TYPES) == (1, 1)
+    assert get_summary_scope_from_ids(tuple_ctx, MACHINE_ENTITY_TYPES, "mid") == (1, 0)
+
+    old_ctx = SimpleNamespace(target_entity_ids=["k1", "k2"])
+    assert get_summary_scope_from_ids(old_ctx, MACHINE_ENTITY_TYPES) == (2, 0)
+
+    assert get_summary_scope_from_ids(SimpleNamespace(), MACHINE_ENTITY_TYPES) == (0, 0)
+
+    class _RaisingCtx:
+        @property
+        def target_entity_ids(self) -> list[object]:
+            raise RuntimeError("boom")
+
+    assert get_summary_scope_from_ids(_RaisingCtx(), MACHINE_ENTITY_TYPES) == (0, 0)
+
+
+@pytest.mark.parametrize(
+    ("failures", "expected_exc", "expected_status"),
+    [
+        (
+            [
+                EndpointFailure("a", ErrorType.VENDOR_ERROR, "MicrosoftDefenderATPError", 500),
+                EndpointFailure("b", ErrorType.VENDOR_ERROR, "DefenderException", None),
+            ],
+            "MicrosoftDefenderATPError",
+            "500",
+        ),
+        (
+            [
+                EndpointFailure("a", ErrorType.VENDOR_ERROR, "DefenderException", None),
+                EndpointFailure("b", ErrorType.VENDOR_ERROR, "MicrosoftDefenderATPError", 500),
+            ],
+            "DefenderException",
+            "NONE",
+        ),
+        (
+            [
+                EndpointFailure("a", ErrorType.VENDOR_ERROR, "MicrosoftDefenderATPError", 502),
+                EndpointFailure("b", ErrorType.VENDOR_ERROR, "MicrosoftDefenderATPError", 503),
+            ],
+            "MicrosoftDefenderATPError",
+            "502",
+        ),
+        (
+            [
+                EndpointFailure("a", ErrorType.VENDOR_ERROR, "MicrosoftDefenderATPError", 503),
+                EndpointFailure("b", ErrorType.VENDOR_ERROR, "MicrosoftDefenderATPError", 502),
+            ],
+            "MicrosoftDefenderATPError",
+            "503",
+        ),
+    ],
+)
+def test_build_action_result_summary_first_matching_endpoint_failure(
+    failures: list[EndpointFailure],
+    expected_exc: str,
+    expected_status: str,
+) -> None:
+    """When there is no run error, exc_type and http_status come from the first failure matching error_type."""
+    line = build_action_result_summary(
+        ActionResultSummaryInput(
+            execution_state=ExecutionState.COMPLETED,
+            target_results={"a": ErrorType.VENDOR_ERROR, "b": ErrorType.VENDOR_ERROR},
+            endpoint_failures=failures,
+        )
+    )
+
+    assert line == (
+        "ACTION_RESULT_SUMMARY v=1 outcome=FAILURE error_type=VENDOR_ERROR execution_state=COMPLETED "
+        f"targets=2 failed=2 skipped=0 exc_type={expected_exc} http_status={expected_status}"
+    )
+
+
+def test_build_action_result_summary_older_higher_priority_reason_stays_none() -> None:
+    """A higher-precedence target error without a matching fresh exception reports NONE/NONE."""
+    line = build_action_result_summary(
+        ActionResultSummaryInput(
+            execution_state=ExecutionState.COMPLETED,
+            target_results={"a": ErrorType.AUTHENTICATION_FAILED, "b": ErrorType.VENDOR_ERROR},
+            endpoint_failures=[EndpointFailure("b", ErrorType.VENDOR_ERROR, "MicrosoftDefenderATPError", 500)],
+        )
+    )
+
+    assert line == (
+        "ACTION_RESULT_SUMMARY v=1 outcome=FAILURE error_type=AUTHENTICATION_FAILED execution_state=COMPLETED "
+        "targets=2 failed=2 skipped=0 exc_type=NONE http_status=NONE"
+    )
+
+
+def test_build_action_result_summary_run_error_wins_over_endpoint_failure() -> None:
+    """A run-ending exception supplies exc_type and http_status even if an endpoint error dominates."""
+    line = build_action_result_summary(
+        ActionResultSummaryInput(
+            execution_state=ExecutionState.FAILED,
+            target_results={"a": ErrorType.AUTHENTICATION_FAILED},
+            unfinished=1,
+            error=RuntimeError("crash"),
+            endpoint_failures=[
+                EndpointFailure("a", ErrorType.AUTHENTICATION_FAILED, "MicrosoftDefenderATPError", 401),
+            ],
+        )
+    )
+
+    assert line == (
+        "ACTION_RESULT_SUMMARY v=1 outcome=FAILURE error_type=AUTHENTICATION_FAILED execution_state=FAILED "
+        "targets=2 failed=2 skipped=0 exc_type=RuntimeError http_status=NONE"
+    )
+
+
+def test_build_action_result_summary_run_error_type_override() -> None:
+    """run_error_type overrides the reported run error type while keeping exc_type and http_status from error."""
+    line = build_action_result_summary(
+        ActionResultSummaryInput(
+            execution_state=ExecutionState.FAILED,
+            target_results={},
+            unfinished=1,
+            error=Exception("Missing mandatory parameter Api Root"),
+            run_error_type=ErrorType.CONFIGURATION_ERROR,
+        )
+    )
+
+    assert line == (
+        "ACTION_RESULT_SUMMARY v=1 outcome=FAILURE error_type=CONFIGURATION_ERROR execution_state=FAILED "
+        "targets=1 failed=1 skipped=0 exc_type=Exception http_status=NONE"
+    )
+
+
+def test_build_action_result_summary_timeout_marker_stays_none() -> None:
+    """The IN_PROGRESS timeout marker never fills exc_type or http_status from endpoint_failures."""
+    line = build_action_result_summary(
+        ActionResultSummaryInput(
+            execution_state=ExecutionState.IN_PROGRESS,
+            target_results={"a": ErrorType.TIMEOUT},
+            error_type=ErrorType.TIMEOUT,
+            endpoint_failures=[EndpointFailure("a", ErrorType.TIMEOUT, "TimeoutError", None)],
+        )
+    )
+
+    assert line == (
+        "ACTION_RESULT_SUMMARY v=1 outcome=FAILURE error_type=TIMEOUT execution_state=IN_PROGRESS "
+        "targets=1 failed=1 skipped=0 exc_type=NONE http_status=NONE"
+    )

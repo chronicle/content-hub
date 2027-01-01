@@ -46,62 +46,97 @@ def main():
     siemplify.script_name = CREATE_UNISOLATE_MACHINE_TASK_SCRIPT_NAME
     siemplify.LOGGER.info("----------------- Main - Param Init -----------------")
 
-    login_api_root = extract_configuration_param(
-        siemplify,
-        provider_name=PROVIDER_NAME,
-        param_name="Login API Root",
-        default_value=LOGIN_API_ROOT_DEFAULT,
-        is_mandatory=True,
-    )
+    summary = ScopedSummaryLogger(siemplify, MACHINE_ENTITY_TYPES, None)
 
-    api_root = extract_configuration_param(
-        siemplify,
-        provider_name=PROVIDER_NAME,
-        param_name="Api Root",
-        input_type=str,
-        is_mandatory=True,
-    )
+    try:
+        login_api_root = extract_configuration_param(
+            siemplify,
+            provider_name=PROVIDER_NAME,
+            param_name="Login API Root",
+            default_value=LOGIN_API_ROOT_DEFAULT,
+            is_mandatory=True,
+        )
+    except Exception as error:
+        summary.log(EXECUTION_STATE_FAILED, error, ErrorType.CONFIGURATION_ERROR)
+        raise
 
-    client_id = extract_configuration_param(
-        siemplify,
-        provider_name=PROVIDER_NAME,
-        param_name="Client ID",
-        input_type=str,
-        is_mandatory=True,
-    )
+    try:
+        api_root = extract_configuration_param(
+            siemplify,
+            provider_name=PROVIDER_NAME,
+            param_name="Api Root",
+            input_type=str,
+            is_mandatory=True,
+        )
+    except Exception as error:
+        summary.log(EXECUTION_STATE_FAILED, error, ErrorType.CONFIGURATION_ERROR)
+        raise
 
-    client_secret = extract_configuration_param(
-        siemplify,
-        provider_name=PROVIDER_NAME,
-        param_name="Client Secret",
-        input_type=str,
-        is_mandatory=True,
-    )
+    try:
+        client_id = extract_configuration_param(
+            siemplify,
+            provider_name=PROVIDER_NAME,
+            param_name="Client ID",
+            input_type=str,
+            is_mandatory=True,
+        )
+    except Exception as error:
+        summary.log(EXECUTION_STATE_FAILED, error, ErrorType.CONFIGURATION_ERROR)
+        raise
 
-    tenant_id = extract_configuration_param(
-        siemplify,
-        provider_name=PROVIDER_NAME,
-        param_name="Azure Active Directory ID",
-        input_type=str,
-        is_mandatory=True,
-    )
+    try:
+        client_secret = extract_configuration_param(
+            siemplify,
+            provider_name=PROVIDER_NAME,
+            param_name="Client Secret",
+            input_type=str,
+            is_mandatory=True,
+        )
+    except Exception as error:
+        summary.log(EXECUTION_STATE_FAILED, error, ErrorType.CONFIGURATION_ERROR)
+        raise
 
-    verify_ssl = extract_configuration_param(
-        siemplify,
-        provider_name=PROVIDER_NAME,
-        param_name="Verify SSL",
-        input_type=bool,
-        is_mandatory=True,
-        default_value=False,
-    )
+    try:
+        tenant_id = extract_configuration_param(
+            siemplify,
+            provider_name=PROVIDER_NAME,
+            param_name="Azure Active Directory ID",
+            input_type=str,
+            is_mandatory=True,
+        )
+    except Exception as error:
+        summary.log(EXECUTION_STATE_FAILED, error, ErrorType.CONFIGURATION_ERROR)
+        raise
 
-    comment = extract_action_param(
-        siemplify, param_name="Comment", input_type=str, is_mandatory=True
-    )
-    machine_id: str | None = extract_action_param(siemplify, param_name="Machine ID", print_value=True)
+    try:
+        verify_ssl = extract_configuration_param(
+            siemplify,
+            provider_name=PROVIDER_NAME,
+            param_name="Verify SSL",
+            input_type=bool,
+            is_mandatory=True,
+            default_value=False,
+        )
+    except Exception as error:
+        summary.log(EXECUTION_STATE_FAILED, error, ErrorType.CONFIGURATION_ERROR)
+        raise
+
+    try:
+        comment = extract_action_param(
+            siemplify, param_name="Comment", input_type=str, is_mandatory=True
+        )
+    except Exception as error:
+        summary.log(EXECUTION_STATE_FAILED, error, ErrorType.INVALID_INPUT)
+        raise
+
+    try:
+        machine_id: str | None = extract_action_param(siemplify, param_name="Machine ID", print_value=True)
+    except Exception as error:
+        summary.log(EXECUTION_STATE_FAILED, error, ErrorType.INVALID_INPUT)
+        raise
 
     siemplify.LOGGER.info("----------------- Main - Started -----------------")
-    summary = ScopedSummaryLogger(siemplify, MACHINE_ENTITY_TYPES, machine_id)
+    summary.machine_id = machine_id
     error: Exception | None = None
 
     try:
@@ -147,7 +182,9 @@ def main():
                 siemplify.LOGGER.error(f"Error occurred: {e}")
                 siemplify.LOGGER.exception(e)
                 failed_entities.add(entity)
-                summary.target_results[entity.identifier] = classify_exception(e)[0]
+                error_type = classify_exception(e)[0]
+                summary.target_results[entity.identifier] = error_type
+                summary.endpoint_failures.record(entity.identifier, error_type, e)
                 continue
 
             if not machines:
@@ -156,6 +193,7 @@ def main():
                 siemplify.LOGGER.warn(msg)
                 missing_entities.add(entity)
                 summary.target_results[entity.identifier] = ErrorType.ENDPOINT_NOT_FOUND
+                summary.endpoint_failures.discard(entity.identifier)
                 continue
 
             siemplify.LOGGER.info(
@@ -182,6 +220,7 @@ def main():
                 )
                 succeeded_entities.add(entity)
                 summary.target_results[entity.identifier] = None
+                summary.endpoint_failures.discard(entity.identifier)
 
             except (MicrosoftDefenderATPError, DefenderException) as e:
                 output_messages.append(
@@ -191,7 +230,9 @@ def main():
                 siemplify.LOGGER.exception(e)
                 siemplify.LOGGER.error(f"Processing {entity.identifier} entity failed")
                 failed_entities.add(entity)
-                summary.target_results[entity.identifier] = classify_exception(e)[0]
+                error_type = classify_exception(e)[0]
+                summary.target_results[entity.identifier] = error_type
+                summary.endpoint_failures.record(entity.identifier, error_type, e)
 
         # To remove all failed entities from succeeded entities
         succeeded_entities = succeeded_entities & failed_entities ^ succeeded_entities
@@ -224,6 +265,7 @@ def main():
                 microsoft_defender_atp,
                 machine_id,
                 containment_spec,
+                summary.endpoint_failures,
             )
             tasks = containment_result.tasks
             output_messages = containment_result.output_messages

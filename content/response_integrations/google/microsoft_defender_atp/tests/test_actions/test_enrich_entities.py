@@ -15,12 +15,14 @@
 from __future__ import annotations
 
 import copy
+import unittest.mock
 from typing import TYPE_CHECKING
 
 import pytest
 import requests
 from integration_testing.common import create_entity
 from integration_testing.set_meta import set_metadata
+from soar_sdk.SiemplifyAction import SiemplifyAction
 from TIPCommon.base.action import EntityTypesEnum, ExecutionState
 
 from microsoft_defender_atp.actions import EnrichEntities
@@ -366,7 +368,14 @@ def test_enrich_entities_failed_and_not_found_reported_separately(
     assert f"Missing Entities: {NOT_FOUND_ENTITY.identifier}" in message
     assert f"Failed Entities: {FILE_HASH_ENTITY.identifier}" in message
     assert common.get_summary_lines(caplog) == [
-        common.expected_summary("PARTIAL_SUCCESS", "VENDOR_ERROR", "COMPLETED", targets=3, failed=2),
+        common.expected_summary(
+            "PARTIAL_SUCCESS",
+            "VENDOR_ERROR",
+            "COMPLETED",
+            targets=3,
+            failed=2,
+            exc_type="MicrosoftDefenderATPError",
+        ),
     ]
 
 
@@ -454,7 +463,14 @@ def test_enrich_entities_machine_id_lookup_error_is_failure(
     assert common.logged_levels(caplog, f"Failed to enrich Machine ID {MACHINE_ID}: Internal server error") == ["INFO"]
     assert common.logged_levels(caplog, "Internal server error") == ["ERROR"]
     assert common.get_summary_lines(caplog) == [
-        common.expected_summary("FAILURE", "VENDOR_ERROR", "COMPLETED", targets=1, failed=1),
+        common.expected_summary(
+            "FAILURE",
+            "VENDOR_ERROR",
+            "COMPLETED",
+            targets=1,
+            failed=1,
+            exc_type="MicrosoftDefenderATPError",
+        ),
     ]
 
 
@@ -518,5 +534,322 @@ def test_enrich_entities_unexpected_error_summary(
             targets=1,
             failed=1,
             exc_type="ConnectionError",
+        ),
+    ]
+
+
+@set_metadata(integration_config=common.CONFIG, parameters={}, entities=[FILE_HASH_ENTITY])
+def test_enrich_entities_file_hash_error_records_http_status(
+    _microsoft_defender_atp: MicrosoftDefenderATP,
+    _script_session: MicrosoftDefenderATPSession,
+    action_output: MockActionOutput,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An HTTP error enriching a file hash records exc_type and http_status."""
+    monkeypatch.setattr(
+        MicrosoftDefenderATPManager,
+        "get_file",
+        common.raise_error(MicrosoftDefenderATPError("Forbidden", status_code=403)),
+    )
+
+    EnrichEntities.main()
+
+    assert action_output.results.result_value in (False, "false")
+    assert common.get_summary_lines(caplog) == [
+        common.expected_summary(
+            "FAILURE",
+            "PERMISSION_DENIED",
+            "COMPLETED",
+            targets=1,
+            failed=1,
+            exc_type="MicrosoftDefenderATPError",
+            http_status="403",
+        ),
+    ]
+
+
+@set_metadata(integration_config=common.CONFIG, parameters={"Machine ID": MACHINE_ID}, entities=[])
+def test_enrich_entities_machine_id_error_records_http_status(
+    _microsoft_defender_atp: MicrosoftDefenderATP,
+    _script_session: MicrosoftDefenderATPSession,
+    action_output: MockActionOutput,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An HTTP error enriching by Machine ID records exc_type and http_status."""
+    monkeypatch.setattr(
+        MicrosoftDefenderATPManager,
+        "get_machine_by_id",
+        common.raise_error(MicrosoftDefenderATPError("Bad Gateway", status_code=502)),
+    )
+
+    EnrichEntities.main()
+
+    assert action_output.results.result_value in (False, "false")
+    assert common.get_summary_lines(caplog) == [
+        common.expected_summary(
+            "FAILURE",
+            "VENDOR_ERROR",
+            "COMPLETED",
+            targets=1,
+            failed=1,
+            exc_type="MicrosoftDefenderATPError",
+            http_status="502",
+        ),
+    ]
+
+
+def _guard_input_context() -> SingleJson:
+    return {
+        "target_entities": [{"item1": HOSTNAME_ENTITY.identifier, "item2": HOSTNAME_ENTITY.entity_type}],
+    }
+
+
+@pytest.mark.parametrize("mode", ["missing", "empty"])
+def test_enrich_entities_guard_login_api_root_error(
+    _microsoft_defender_atp: MicrosoftDefenderATP,
+    _script_session: MicrosoftDefenderATPSession,
+    caplog: pytest.LogCaptureFixture,
+    mode: str,
+) -> None:
+    """A missing or empty mandatory Login API Root logs CONFIGURATION_ERROR and re-raises."""
+    config = dict(common.CONFIG)
+    if mode == "missing":
+        config.pop("Login API Root")
+    else:
+        config["Login API Root"] = ""
+
+    @set_metadata(
+        integration_config=config,
+        parameters={},
+        entities=[HOSTNAME_ENTITY],
+        input_context=_guard_input_context(),
+    )
+    def _run() -> None:
+        with pytest.raises(Exception, match="Missing mandatory parameter Login API Root"):
+            EnrichEntities.main()
+
+    _run()
+
+    assert common.get_summary_lines(caplog) == [
+        common.expected_summary("FAILURE", "CONFIGURATION_ERROR", "FAILED", targets=1, failed=1, exc_type="Exception"),
+    ]
+
+
+@set_metadata(
+    integration_config=common.CONFIG,
+    parameters={},
+    entities=[HOSTNAME_ENTITY],
+    input_context=_guard_input_context(),
+)
+def test_enrich_entities_guard_optional_setting_error(
+    _microsoft_defender_atp: MicrosoftDefenderATP,
+    _script_session: MicrosoftDefenderATPSession,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A failure reading an optional setting logs CONFIGURATION_ERROR and re-raises."""
+    real_extract = EnrichEntities.extract_configuration_param
+
+    def _fail_api_root(*args: object, **kwargs: object) -> object:
+        if kwargs.get("param_name") == "Api Root":
+            raise RuntimeError("bad api root")
+        return real_extract(*args, **kwargs)
+
+    monkeypatch.setattr(EnrichEntities, "extract_configuration_param", _fail_api_root)
+
+    with pytest.raises(RuntimeError, match="bad api root"):
+        EnrichEntities.main()
+
+    assert common.get_summary_lines(caplog) == [
+        common.expected_summary(
+            "FAILURE",
+            "CONFIGURATION_ERROR",
+            "FAILED",
+            targets=1,
+            failed=1,
+            exc_type="RuntimeError",
+        ),
+    ]
+
+
+@set_metadata(
+    integration_config=common.CONFIG,
+    parameters={},
+    entities=[HOSTNAME_ENTITY],
+    input_context=_guard_input_context(),
+)
+def test_enrich_entities_guard_optional_machine_id_error(
+    _microsoft_defender_atp: MicrosoftDefenderATP,
+    _script_session: MicrosoftDefenderATPSession,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A failure reading optional Machine ID logs INVALID_INPUT and re-raises."""
+    monkeypatch.setattr(EnrichEntities, "extract_action_param", common.raise_error(RuntimeError("bad machine id")))
+
+    with pytest.raises(RuntimeError, match="bad machine id"):
+        EnrichEntities.main()
+
+    assert common.get_summary_lines(caplog) == [
+        common.expected_summary("FAILURE", "INVALID_INPUT", "FAILED", targets=1, failed=1, exc_type="RuntimeError"),
+    ]
+
+
+@set_metadata(
+    integration_config={k: v for k, v in common.CONFIG.items() if k != "Login API Root"},
+    parameters={},
+    entities=[HOSTNAME_ENTITY],
+    input_context=_guard_input_context(),
+)
+def test_enrich_entities_guard_preserves_first_bad_read_and_broken_logger(
+    _microsoft_defender_atp: MicrosoftDefenderATP,
+    _script_session: MicrosoftDefenderATPSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When Login API Root fails and summary logging raises, the original error still propagates."""
+    real_info = __import__("integration_testing.logger", fromlist=["Logger"]).Logger.info
+    real_warn = __import__("integration_testing.logger", fromlist=["Logger"]).Logger.warn
+
+    def _fail_summary_info(self: object, message: str, *args: object, **kwargs: object) -> None:
+        if str(message).startswith("ACTION_RESULT_SUMMARY"):
+            raise RuntimeError("logger boom")
+        real_info(self, message, *args, **kwargs)
+
+    def _fail_summary_warn(self: object, message: str, *args: object, **kwargs: object) -> None:
+        if str(message).startswith("Failed to log action result summary:"):
+            raise RuntimeError("warn boom")
+        real_warn(self, message, *args, **kwargs)
+
+    monkeypatch.setattr(EnrichEntities, "extract_action_param", common.raise_error(RuntimeError("bad machine id")))
+    monkeypatch.setattr("integration_testing.logger.Logger.info", _fail_summary_info)
+    monkeypatch.setattr("integration_testing.logger.Logger.warn", _fail_summary_warn)
+
+    with pytest.raises(Exception, match="Missing mandatory parameter Login API Root"):
+        EnrichEntities.main()
+
+
+@set_metadata(
+    integration_config={k: v for k, v in common.CONFIG.items() if k != "Login API Root"},
+    parameters={},
+    input_context={
+        "target_entities": [
+            {"item1": HOSTNAME_ENTITY.identifier, "item2": HOSTNAME_ENTITY.entity_type},
+            {"item1": "u1", "item2": EntityTypesEnum.USER.value},
+        ],
+    },
+)
+def test_enrich_entities_guard_no_lazy_load(
+    _microsoft_defender_atp: MicrosoftDefenderATP,
+    _script_session: MicrosoftDefenderATPSession,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Setup guard counts from target_entity_ids without touching target_entities or _load_target_entities."""
+    with (
+        unittest.mock.patch.object(
+            SiemplifyAction,
+            "target_entities",
+            new_callable=unittest.mock.PropertyMock,
+            side_effect=AssertionError("target_entities must not be accessed"),
+        ) as target_entities_mock,
+        unittest.mock.patch.object(SiemplifyAction, "_load_target_entities") as load_mock,
+        pytest.raises(Exception, match="Missing mandatory parameter Login API Root"),
+    ):
+        EnrichEntities.main()
+
+    assert target_entities_mock.call_count == 0
+    assert load_mock.call_count == 0
+    assert common.get_summary_lines(caplog) == [
+        common.expected_summary(
+            "FAILURE",
+            "CONFIGURATION_ERROR",
+            "FAILED",
+            targets=1,
+            failed=1,
+            skipped=1,
+            exc_type="Exception",
+        ),
+    ]
+
+
+@set_metadata(
+    integration_config=common.CONFIG,
+    parameters={},
+    entities=[FILE_HASH_ENTITY, copy.deepcopy(FILE_HASH_ENTITY)],
+)
+def test_enrich_entities_repeated_hash_replaced_500_to_502(
+    _microsoft_defender_atp: MicrosoftDefenderATP,
+    _script_session: MicrosoftDefenderATPSession,
+    action_output: MockActionOutput,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A repeated file hash failing 500 then 502 reports the surviving 502."""
+    responses = iter(
+        [
+            MicrosoftDefenderATPError("first fail", status_code=500),
+            MicrosoftDefenderATPError("second fail", status_code=502),
+        ]
+    )
+
+    def _fail_each(self: MicrosoftDefenderATPManager, file_hash: str) -> object:
+        raise next(responses)
+
+    monkeypatch.setattr(MicrosoftDefenderATPManager, "get_file", _fail_each)
+
+    EnrichEntities.main()
+
+    assert action_output.results.execution_state == ExecutionState.COMPLETED
+    assert common.get_summary_lines(caplog) == [
+        common.expected_summary(
+            "FAILURE",
+            "VENDOR_ERROR",
+            "COMPLETED",
+            targets=1,
+            failed=1,
+            exc_type="MicrosoftDefenderATPError",
+            http_status="502",
+        ),
+    ]
+
+
+@set_metadata(
+    integration_config=common.CONFIG,
+    parameters={},
+    entities=[FILE_HASH_ENTITY, UNKNOWN_FILE_HASH_ENTITY],
+)
+def test_enrich_entities_two_keys_reports_first_written(
+    _microsoft_defender_atp: MicrosoftDefenderATP,
+    _script_session: MicrosoftDefenderATPSession,
+    action_output: MockActionOutput,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """When two distinct file hashes both remain failed, the first-written failure is reported."""
+    responses = iter(
+        [
+            MicrosoftDefenderATPError("first fail", status_code=500),
+            MicrosoftDefenderATPError("second fail", status_code=502),
+        ]
+    )
+
+    def _fail_each(self: MicrosoftDefenderATPManager, file_hash: str) -> object:
+        raise next(responses)
+
+    monkeypatch.setattr(MicrosoftDefenderATPManager, "get_file", _fail_each)
+
+    EnrichEntities.main()
+
+    assert action_output.results.execution_state == ExecutionState.COMPLETED
+    assert common.get_summary_lines(caplog) == [
+        common.expected_summary(
+            "FAILURE",
+            "VENDOR_ERROR",
+            "COMPLETED",
+            targets=2,
+            failed=2,
+            exc_type="MicrosoftDefenderATPError",
+            http_status="500",
         ),
     ]
