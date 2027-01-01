@@ -18,6 +18,7 @@ import json
 from http import HTTPStatus
 from typing import TYPE_CHECKING
 
+import pytest
 from TIPCommon.base.action import EntityTypesEnum, ExecutionState
 
 from okta.actions import ListRoles, ListUserGroups
@@ -330,3 +331,167 @@ def test_list_roles_follows_next_link(
         f"The user with id {USER_ID} has 2 roles: USER_ADMIN, APP_ADMIN"
         in action_output.results.output_message
     )
+
+
+@set_metadata(
+    integration_config_file_path=CONFIG_PATH,
+    parameters={
+        "User IDs Or Logins": USER_ID,
+        "Also Run On Scope": "false",
+        "Max Groups To Return": "5",
+    },
+)
+def test_list_user_groups_max_groups_below_count_limits_result(
+    script_session: Session,
+    action_output: MockActionOutput,
+    okta_product: Product,
+) -> None:
+    """Verify only the first N groups are returned and the true total is reported."""
+    first_page = _build_groups(start=0, count=OKTA_PAGE_SIZE)
+    second_page = _build_groups(start=OKTA_PAGE_SIZE, count=72)
+    okta_product.set_user_groups_pages(
+        USER_ID,
+        [(HTTPStatus.OK, first_page), (HTTPStatus.OK, second_page)],
+    )
+
+    ListUserGroups.main()
+
+    assert len(script_session.request_history) == 2
+    group_ids = _get_group_ids(action_output, USER_ID)
+    assert group_ids == [group["id"] for group in first_page[:5]]
+    assert action_output.results.execution_state == ExecutionState.COMPLETED
+    assert (
+        f"The user with id {USER_ID} belongs to 272 groups. Only the first 5 are "
+        'returned because "Max Groups To Return" is set: '
+        "Group 0, Group 1, Group 2, Group 3, Group 4\n"
+        in action_output.results.output_message
+    )
+    assert "Group 5" not in action_output.results.output_message
+
+
+@set_metadata(
+    integration_config_file_path=CONFIG_PATH,
+    parameters={
+        "User IDs Or Logins": USER_ID,
+        "Also Run On Scope": "false",
+        "Max Groups To Return": "500",
+    },
+)
+def test_list_user_groups_max_groups_above_count_returns_all(
+    script_session: Session,
+    action_output: MockActionOutput,
+    okta_product: Product,
+) -> None:
+    """Verify all groups are returned when the limit is above the group count."""
+    first_page = _build_groups(start=0, count=OKTA_PAGE_SIZE)
+    second_page = _build_groups(start=OKTA_PAGE_SIZE, count=72)
+    okta_product.set_user_groups_pages(
+        USER_ID,
+        [(HTTPStatus.OK, first_page), (HTTPStatus.OK, second_page)],
+    )
+
+    ListUserGroups.main()
+
+    group_ids = _get_group_ids(action_output, USER_ID)
+    assert group_ids == [group["id"] for group in first_page + second_page]
+    assert action_output.results.execution_state == ExecutionState.COMPLETED
+    assert (
+        f"The user with id {USER_ID} belongs to 272 groups: Group 0, "
+        in action_output.results.output_message
+    )
+    assert "Only the first" not in action_output.results.output_message
+
+
+@set_metadata(
+    integration_config_file_path=CONFIG_PATH,
+    parameters={
+        "User IDs Or Logins": "",
+        "Also Run On Scope": "true",
+        "Max Groups To Return": "5",
+    },
+    entities=[create_entity(SCOPE_USER_LOGIN, EntityTypesEnum.USER)],
+)
+def test_list_user_groups_on_scope_max_groups_limits_result(
+    script_session: Session,
+    action_output: MockActionOutput,
+    okta_product: Product,
+) -> None:
+    """Verify the limit also applies to groups of scope entities."""
+    groups = _build_groups(start=0, count=20)
+    okta_product.set_user_groups_pages(SCOPE_USER_LOGIN, [(HTTPStatus.OK, groups)])
+
+    ListUserGroups.main()
+
+    group_ids = _get_group_ids(action_output, SCOPE_USER_LOGIN)
+    assert group_ids == [group["id"] for group in groups[:5]]
+    assert action_output.results.execution_state == ExecutionState.COMPLETED
+    assert (
+        f'The user "{SCOPE_USER_LOGIN}" belongs to 20 groups. Only the first 5 '
+        'are returned because "Max Groups To Return" is set: '
+        "Group 0, Group 1, Group 2, Group 3, Group 4\n"
+        in action_output.results.output_message
+    )
+
+
+@pytest.mark.parametrize("invalid_value", ["abc", "0", "-3", "1.5"])
+def test_list_user_groups_invalid_max_groups_fails(
+    invalid_value: str,
+    script_session: Session,
+    action_output: MockActionOutput,
+    okta_product: Product,
+) -> None:
+    """Verify a non-integer or below-1 limit fails before any request is sent."""
+    okta_product.set_user_groups_pages(
+        USER_ID, [(HTTPStatus.OK, _build_groups(start=0, count=3))]
+    )
+
+    @set_metadata(
+        integration_config_file_path=CONFIG_PATH,
+        parameters={
+            "User IDs Or Logins": USER_ID,
+            "Also Run On Scope": "false",
+            "Max Groups To Return": invalid_value,
+        },
+    )
+    def run_action() -> None:
+        ListUserGroups.main()
+
+    with pytest.raises(
+        Exception, match="Max Groups To Return must be a positive integer"
+    ):
+        run_action()
+
+    assert len(script_session.request_history) == 0
+
+
+@set_metadata(
+    integration_config_file_path=CONFIG_PATH,
+    parameters={
+        "User IDs Or Logins": USER_ID,
+        "Also Run On Scope": "false",
+        "Max Groups To Return": "",
+    },
+)
+def test_list_user_groups_empty_max_groups_returns_all(
+    script_session: Session,
+    action_output: MockActionOutput,
+    okta_product: Product,
+) -> None:
+    """Verify the default (empty) limit keeps returning every group."""
+    first_page = _build_groups(start=0, count=OKTA_PAGE_SIZE)
+    second_page = _build_groups(start=OKTA_PAGE_SIZE, count=72)
+    okta_product.set_user_groups_pages(
+        USER_ID,
+        [(HTTPStatus.OK, first_page), (HTTPStatus.OK, second_page)],
+    )
+
+    ListUserGroups.main()
+
+    group_ids = _get_group_ids(action_output, USER_ID)
+    assert group_ids == [group["id"] for group in first_page + second_page]
+    assert action_output.results.execution_state == ExecutionState.COMPLETED
+    assert (
+        f"The user with id {USER_ID} belongs to 272 groups: Group 0, "
+        in action_output.results.output_message
+    )
+    assert "Only the first" not in action_output.results.output_message
