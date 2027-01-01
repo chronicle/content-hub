@@ -43,6 +43,7 @@ from ..core.FireEyeHXManager import (
     FireEyeHXNotFoundError,
 )
 from ..core.UtilsManager import (
+    EndpointFailureTracker,
     ErrorType,
     SummaryCounts,
     SummaryRunContext,
@@ -50,6 +51,7 @@ from ..core.UtilsManager import (
     get_agent_lookup_failure_counts,
     get_target_scope_counts,
     log_action_result_summary,
+    log_target_setup_error_summary,
     log_timeout_marker_once,
 )
 
@@ -147,19 +149,35 @@ def has_acquired_file(manifest: object) -> bool | None:
     )
 
 
-def get_single_target_counts(failure: str | Exception | None = None, skipped: int = 0) -> SummaryCounts:
+def get_single_target_counts(
+    failure: str | Exception | None = None,
+    skipped: int = 0,
+    endpoint_failures: EndpointFailureTracker | None = None,
+    target_key: object = "target",
+) -> SummaryCounts:
     """Count the one target of the action for the summary line.
 
     Args:
         failure: The error type or the exception of the target, or None if it succeeded.
         skipped: The number of unsupported entities skipped.
+        endpoint_failures: Optional in-memory tracker to record a caught endpoint exception.
+        target_key: Key identifying the target in endpoint_failures.
 
     Returns:
         The target counts of the run.
     """
     if failure is None:
+        if endpoint_failures is not None:
+            endpoint_failures.discard(target_key)
         return SummaryCounts(targets=1, succeeded=1, skipped=skipped)
-    error_type = classify_exception(failure)[0] if isinstance(failure, Exception) else failure
+    if isinstance(failure, Exception):
+        error_type = classify_exception(failure)[0]
+        if endpoint_failures is not None:
+            endpoint_failures.record(target_key, error_type, failure)
+    else:
+        error_type = failure
+        if endpoint_failures is not None:
+            endpoint_failures.discard(target_key)
 
     return SummaryCounts(targets=1, succeeded=0, error_types=[error_type], skipped=skipped)
 
@@ -168,6 +186,7 @@ def start_file_acquisition(
     siemplify: SiemplifyAction,
     hx_manager: FireEyeHXManager,
     params: AcquisitionParams,
+    endpoint_failures: EndpointFailureTracker | None = None,
 ) -> tuple[str, str, int, Callable[[], SummaryCounts]]:
     """Start the file acquisition process.
 
@@ -175,6 +194,7 @@ def start_file_acquisition(
         siemplify: The action object.
         hx_manager: The FireEye HX manager.
         params: The action parameters of the first run.
+        endpoint_failures: Optional in-memory list to record caught endpoint exceptions.
 
     Returns:
         The output message, result value, execution state, and summary count callable.
@@ -195,11 +215,17 @@ def start_file_acquisition(
                 siemplify.target_entities,
                 hx_manager.lookup_errors,
                 params.skipped,
+                endpoint_failures=endpoint_failures,
             ),
         )
 
     siemplify.LOGGER.info(f"Target Agent ID: {agent_id}")
-    count_target = partial(get_single_target_counts, skipped=params.skipped)
+    count_target = partial(
+        get_single_target_counts,
+        skipped=params.skipped,
+        endpoint_failures=endpoint_failures,
+        target_key=agent_id,
+    )
     try:
         data = hx_manager.create_file_acquisition(
             agent_id=agent_id,
@@ -238,6 +264,7 @@ def poll_file_acquisition(
     siemplify: SiemplifyAction,
     hx_manager: FireEyeHXManager,
     acq_context: dict[str, Any],
+    endpoint_failures: EndpointFailureTracker | None = None,
 ) -> tuple[str, str, int, Callable[[], SummaryCounts]]:
     """Poll the file acquisition status until complete or failed.
 
@@ -245,6 +272,7 @@ def poll_file_acquisition(
         siemplify: The action object.
         hx_manager: The FireEye HX manager.
         acq_context: Deserialized async polling state.
+        endpoint_failures: Optional in-memory list to record caught endpoint exceptions.
 
     Returns:
         The output message, result value, execution state, and summary count callable.
@@ -252,7 +280,12 @@ def poll_file_acquisition(
     acquisition_id = acq_context.get("acquisition_id")
     agent_id = acq_context.get("agent_id")
     file_name = acq_context.get("file_name")
-    count_target = partial(get_single_target_counts, skipped=acq_context.get("skipped_count", 0))
+    count_target = partial(
+        get_single_target_counts,
+        skipped=acq_context.get("skipped_count", 0),
+        endpoint_failures=endpoint_failures,
+        target_key=agent_id or acquisition_id,
+    )
 
     siemplify.LOGGER.info(f"Polling status for acquisition ID: {acquisition_id}")
 
@@ -331,64 +364,114 @@ def main(is_first_run=True) -> None:
     siemplify.script_name = f"{INTEGRATION_NAME} - {SCRIPT_NAME}"
     siemplify.LOGGER.info("================= Main - Param Init =================")
 
-    api_root = extract_configuration_param(
-        siemplify,
-        provider_name=INTEGRATION_NAME,
-        param_name="API Root",
-        is_mandatory=True,
-        input_type=str,
-    )
-    username = extract_configuration_param(
-        siemplify,
-        provider_name=INTEGRATION_NAME,
-        param_name="Username",
-        is_mandatory=True,
-        input_type=str,
-    )
-    password = extract_configuration_param(
-        siemplify,
-        provider_name=INTEGRATION_NAME,
-        param_name="Password",
-        is_mandatory=True,
-        input_type=str,
-    )
-    verify_ssl = extract_configuration_param(
-        siemplify,
-        provider_name=INTEGRATION_NAME,
-        param_name="Verify SSL",
-        default_value=False,
-        input_type=bool,
-    )
+    try:
+        api_root = extract_configuration_param(
+            siemplify,
+            provider_name=INTEGRATION_NAME,
+            param_name="API Root",
+            is_mandatory=True,
+            input_type=str,
+        )
+    except Exception as error:
+        log_target_setup_error_summary(siemplify, error, ErrorType.CONFIGURATION_ERROR, is_first_run=is_first_run)
+        raise
+    try:
+        username = extract_configuration_param(
+            siemplify,
+            provider_name=INTEGRATION_NAME,
+            param_name="Username",
+            is_mandatory=True,
+            input_type=str,
+        )
+    except Exception as error:
+        log_target_setup_error_summary(siemplify, error, ErrorType.CONFIGURATION_ERROR, is_first_run=is_first_run)
+        raise
+    try:
+        password = extract_configuration_param(
+            siemplify,
+            provider_name=INTEGRATION_NAME,
+            param_name="Password",
+            is_mandatory=True,
+            input_type=str,
+        )
+    except Exception as error:
+        log_target_setup_error_summary(siemplify, error, ErrorType.CONFIGURATION_ERROR, is_first_run=is_first_run)
+        raise
+    try:
+        verify_ssl = extract_configuration_param(
+            siemplify,
+            provider_name=INTEGRATION_NAME,
+            param_name="Verify SSL",
+            default_value=False,
+            input_type=bool,
+        )
+    except Exception as error:
+        log_target_setup_error_summary(siemplify, error, ErrorType.CONFIGURATION_ERROR, is_first_run=is_first_run)
+        raise
 
-    agent_id_param = extract_action_param(
-        siemplify,
-        param_name="Agent Id",
-        is_mandatory=False,
-        input_type=str,
-        print_value=True,
-    )
-    file_path_param = extract_action_param(
-        siemplify,
-        param_name="File Path",
-        is_mandatory=bool(is_first_run),
-        input_type=str,
-        print_value=True,
-    )
-    use_api_mode_param = extract_action_param(
-        siemplify,
-        param_name="Use API Mode",
-        is_mandatory=False,
-        input_type=bool,
-        default_value=False,
-        print_value=True,
-    )
-    external_id_param = extract_action_param(
-        siemplify,
-        param_name="External Id",
-        is_mandatory=False,
-        input_type=str,
-        print_value=True,
-    )
+    try:
+        agent_id_param = extract_action_param(
+            siemplify,
+            param_name="Agent Id",
+            is_mandatory=False,
+            input_type=str,
+            print_value=True,
+        )
+    except Exception as error:
+        log_target_setup_error_summary(siemplify, error, ErrorType.INVALID_INPUT, is_first_run=is_first_run)
+        raise
+    try:
+        file_path_param = extract_action_param(
+            siemplify,
+            param_name="File Path",
+            is_mandatory=bool(is_first_run),
+            input_type=str,
+            print_value=True,
+        )
+    except Exception as error:
+        log_target_setup_error_summary(
+            siemplify,
+            error,
+            ErrorType.INVALID_INPUT,
+            agent_id_param=agent_id_param,
+            is_first_run=is_first_run,
+        )
+        raise
+    try:
+        use_api_mode_param = extract_action_param(
+            siemplify,
+            param_name="Use API Mode",
+            is_mandatory=False,
+            input_type=bool,
+            default_value=False,
+            print_value=True,
+        )
+    except Exception as error:
+        log_target_setup_error_summary(
+            siemplify,
+            error,
+            ErrorType.INVALID_INPUT,
+            agent_id_param=agent_id_param,
+            is_first_run=is_first_run,
+        )
+        raise
+    try:
+        external_id_param = extract_action_param(
+            siemplify,
+            param_name="External Id",
+            is_mandatory=False,
+            input_type=str,
+            print_value=True,
+        )
+    except Exception as error:
+        log_target_setup_error_summary(
+            siemplify,
+            error,
+            ErrorType.INVALID_INPUT,
+            agent_id_param=agent_id_param,
+            is_first_run=is_first_run,
+        )
+        raise
 
     status = EXECUTION_STATE_COMPLETED
     output_message = ""
@@ -398,6 +481,7 @@ def main(is_first_run=True) -> None:
     _, supported_count, skipped = get_target_scope_counts(siemplify.target_entities, agent_id_param)
     targets = int(not is_first_run or bool(supported_count))
     error: Exception | None = None
+    endpoint_failures = EndpointFailureTracker()
 
     try:
         hx_manager = FireEyeHXManager(
@@ -418,6 +502,7 @@ def main(is_first_run=True) -> None:
                     external_id=external_id_param,
                     skipped=skipped,
                 ),
+                endpoint_failures,
             )
         else:
             acq_context_raw = extract_action_param(
@@ -429,7 +514,12 @@ def main(is_first_run=True) -> None:
             )
             acq_context = json.loads(acq_context_raw)
             acq_context.setdefault("skipped_count", skipped)
-            output_message, result_value, status, get_counts = poll_file_acquisition(siemplify, hx_manager, acq_context)
+            output_message, result_value, status, get_counts = poll_file_acquisition(
+                siemplify,
+                hx_manager,
+                acq_context,
+                endpoint_failures,
+            )
 
     except Exception as e:
         error = e
@@ -449,11 +539,19 @@ def main(is_first_run=True) -> None:
     siemplify.LOGGER.info(f"Status: {status}:")
     siemplify.LOGGER.info(f"Result Value: {result_value}")
     siemplify.LOGGER.info(f"Output Message: {output_message}")
+    def resolve_failures(counts: SummaryCounts):
+        current_error_type = counts.error_types[0] if counts.error_types else None
+        return endpoint_failures.surviving(lambda _key: current_error_type)
+
     log_action_result_summary(
         siemplify,
         status,
         get_counts or (lambda: SummaryCounts(targets=targets, succeeded=0, skipped=skipped)),
-        SummaryRunContext(error=error, fallback_error_type=ErrorType.INVALID_INPUT),
+        SummaryRunContext(
+            error=error,
+            fallback_error_type=ErrorType.INVALID_INPUT,
+            resolve_endpoint_failures=resolve_failures,
+        ),
     )
     siemplify.end(output_message, result_value, status)
 

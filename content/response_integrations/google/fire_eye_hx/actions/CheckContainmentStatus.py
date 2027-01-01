@@ -27,13 +27,16 @@ from TIPCommon import extract_action_param, extract_configuration_param
 
 from ..core.FireEyeHXManager import FireEyeHXManager, FireEyeHXNotFoundError
 from ..core.UtilsManager import (
+    EndpointFailureTracker,
     ErrorType,
     SummaryRunContext,
+    build_operation_result_lookup,
     classify_exception,
     get_agent_lookup_failure_counts,
     get_operation_summary_counts,
     get_target_scope_counts,
     log_action_result_summary,
+    log_target_setup_error_summary,
 )
 
 INTEGRATION_NAME = "FireEyeHX"
@@ -47,42 +50,62 @@ def main() -> None:
     siemplify.script_name = f"{INTEGRATION_NAME} - {SCRIPT_NAME}"
     siemplify.LOGGER.info("================= Main - Param Init =================")
 
-    api_root = extract_configuration_param(
-        siemplify,
-        provider_name=INTEGRATION_NAME,
-        param_name="API Root",
-        is_mandatory=True,
-        input_type=str,
-    )
-    username = extract_configuration_param(
-        siemplify,
-        provider_name=INTEGRATION_NAME,
-        param_name="Username",
-        is_mandatory=True,
-        input_type=str,
-    )
-    password = extract_configuration_param(
-        siemplify,
-        provider_name=INTEGRATION_NAME,
-        param_name="Password",
-        is_mandatory=True,
-        input_type=str,
-    )
-    verify_ssl = extract_configuration_param(
-        siemplify,
-        provider_name=INTEGRATION_NAME,
-        param_name="Verify SSL",
-        default_value=False,
-        input_type=bool,
-    )
+    try:
+        api_root = extract_configuration_param(
+            siemplify,
+            provider_name=INTEGRATION_NAME,
+            param_name="API Root",
+            is_mandatory=True,
+            input_type=str,
+        )
+    except Exception as error:
+        log_target_setup_error_summary(siemplify, error, ErrorType.CONFIGURATION_ERROR)
+        raise
+    try:
+        username = extract_configuration_param(
+            siemplify,
+            provider_name=INTEGRATION_NAME,
+            param_name="Username",
+            is_mandatory=True,
+            input_type=str,
+        )
+    except Exception as error:
+        log_target_setup_error_summary(siemplify, error, ErrorType.CONFIGURATION_ERROR)
+        raise
+    try:
+        password = extract_configuration_param(
+            siemplify,
+            provider_name=INTEGRATION_NAME,
+            param_name="Password",
+            is_mandatory=True,
+            input_type=str,
+        )
+    except Exception as error:
+        log_target_setup_error_summary(siemplify, error, ErrorType.CONFIGURATION_ERROR)
+        raise
+    try:
+        verify_ssl = extract_configuration_param(
+            siemplify,
+            provider_name=INTEGRATION_NAME,
+            param_name="Verify SSL",
+            default_value=False,
+            input_type=bool,
+        )
+    except Exception as error:
+        log_target_setup_error_summary(siemplify, error, ErrorType.CONFIGURATION_ERROR)
+        raise
 
-    agent_id_param = extract_action_param(
-        siemplify,
-        param_name="Agent Id",
-        is_mandatory=False,
-        input_type=str,
-        print_value=True,
-    )
+    try:
+        agent_id_param = extract_action_param(
+            siemplify,
+            param_name="Agent Id",
+            is_mandatory=False,
+            input_type=str,
+            print_value=True,
+        )
+    except Exception as error:
+        log_target_setup_error_summary(siemplify, error, ErrorType.INVALID_INPUT)
+        raise
 
     siemplify.LOGGER.info("----------------- Main - Started -----------------")
 
@@ -96,6 +119,7 @@ def main() -> None:
     _, supported_count, skipped = get_target_scope_counts(siemplify.target_entities, agent_id_param)
     targets = int(bool(supported_count))
     error: Exception | None = None
+    endpoint_failures = EndpointFailureTracker()
 
     try:
         hx_manager = FireEyeHXManager(
@@ -136,6 +160,7 @@ def main() -> None:
                     state = "uncontained"
                 output_message = f"Host with Agent ID {agent_id} containment status: {state}"
                 result_value = state
+                endpoint_failures.discard(agent_id)
                 operation_results[agent_id] = {
                     "operation": "containment_status",
                     "result": "success",
@@ -146,12 +171,14 @@ def main() -> None:
                 output_message = f"Failed to get containment status for Agent ID: {agent_id}. Error: {e}"
                 status = EXECUTION_STATE_FAILED
                 result_value = "false"
+                error_type = classify_exception(e)[0]
+                endpoint_failures.record(agent_id, error_type, e)
                 operation_results[agent_id] = {
                     "operation": "containment_status",
                     "result": "failure",
                     "status": "failed",
                     "reason": str(e),
-                    "error_type": classify_exception(e)[0],
+                    "error_type": error_type,
                 }
 
         json_result = {
@@ -178,6 +205,14 @@ def main() -> None:
     siemplify.LOGGER.info(f"Status: {status}:")
     siemplify.LOGGER.info(f"Result Value: {result_value}")
     siemplify.LOGGER.info(f"Output Message: {output_message}")
+    def resolve_failures(counts):
+        if lookup_failed:
+            lookup_error_type = counts.error_types[0] if counts.error_types else None
+            return endpoint_failures.surviving(
+                lambda key: lookup_error_type if isinstance(key, tuple) and key[0] == "agent_lookup" else None
+            )
+        return endpoint_failures.surviving(build_operation_result_lookup(operation_results))
+
     log_action_result_summary(
         siemplify,
         status,
@@ -186,11 +221,16 @@ def main() -> None:
                 siemplify.target_entities,
                 hx_manager.lookup_errors if hx_manager is not None else (),
                 skipped,
+                endpoint_failures=endpoint_failures,
             )
             if lookup_failed
             else dataclasses.replace(get_operation_summary_counts(operation_results, targets), skipped=skipped)
         ),
-        SummaryRunContext(error=error, fallback_error_type=ErrorType.INVALID_INPUT),
+        SummaryRunContext(
+            error=error,
+            fallback_error_type=ErrorType.INVALID_INPUT,
+            resolve_endpoint_failures=resolve_failures,
+        ),
     )
     siemplify.end(output_message, result_value, status)
 

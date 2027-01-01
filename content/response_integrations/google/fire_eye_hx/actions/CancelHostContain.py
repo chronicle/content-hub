@@ -25,14 +25,25 @@ from soar_sdk.SiemplifyUtils import convert_unixtime_to_datetime, output_handler
 from TIPCommon import extract_action_param, extract_configuration_param
 
 from ..core.FireEyeHXManager import FireEyeHXManager, FireEyeHXNotFoundError
-from ..core.UtilsManager import ErrorType, OperationSummaryScope, classify_exception, log_operation_result_summary
+from ..core.UtilsManager import (
+    EndpointFailureTracker,
+    ErrorType,
+    OperationSummaryScope,
+    build_operation_result_lookup,
+    classify_exception,
+    log_operation_result_summary,
+)
 
 INTEGRATION_NAME = "FireEyeHX"
 SCRIPT_NAME = "Cancel Host Contain"
 SUPPORTED_ENTITIES = [EntityTypes.ADDRESS, EntityTypes.HOSTNAME]
 
 
-def _uncontain_by_agent_id(hx_manager, agent_id_param):
+def _uncontain_by_agent_id(
+    hx_manager,
+    agent_id_param,
+    endpoint_failures: EndpointFailureTracker | None = None,
+):
     """Handle containment cancellation when Agent Id parameter is explicitly provided."""
     agent_id = str(agent_id_param).strip()
     status = EXECUTION_STATE_COMPLETED
@@ -50,6 +61,8 @@ def _uncontain_by_agent_id(hx_manager, agent_id_param):
         hx_manager.cancel_containment_by_id(agent_id)
         result_value = "true"
         output_message = f"Successfully created cancel contain host task for Agent ID: {agent_id}"
+        if endpoint_failures is not None:
+            endpoint_failures.discard(agent_id)
         operation_results[agent_id] = {
             "operation": "uncontainment",
             "result": "success",
@@ -60,12 +73,15 @@ def _uncontain_by_agent_id(hx_manager, agent_id_param):
         status = EXECUTION_STATE_FAILED
         result_value = "false"
         output_message = f"Failed to cancel contain host with Agent ID: {agent_id}. Error: {e}"
+        error_type = classify_exception(e)[0]
+        if endpoint_failures is not None:
+            endpoint_failures.record(agent_id, error_type, e)
         operation_results[agent_id] = {
             "operation": "uncontainment",
             "result": "failure",
             "status": "failed",
             "reason": str(e),
-            "error_type": classify_exception(e)[0],
+            "error_type": error_type,
         }
 
     json_result = {
@@ -75,7 +91,11 @@ def _uncontain_by_agent_id(hx_manager, agent_id_param):
     return output_message, result_value, status, json_result
 
 
-def _uncontain_by_entities(siemplify, hx_manager):
+def _uncontain_by_entities(
+    siemplify,
+    hx_manager,
+    endpoint_failures: EndpointFailureTracker | None = None,
+):
     """Handle containment cancellation when resolving from Siemplify entities."""
     status = EXECUTION_STATE_COMPLETED
     successful_entities = []
@@ -120,6 +140,8 @@ def _uncontain_by_entities(siemplify, hx_manager):
             if not matching_hosts:
                 siemplify.LOGGER.info("Matching host was not found for entity.")
                 missing_entities.append(entity)
+                if endpoint_failures is not None:
+                    endpoint_failures.discard(entity.identifier)
                 operation_results[entity.identifier] = {
                     "operation": "uncontainment",
                     "result": "failure",
@@ -137,6 +159,8 @@ def _uncontain_by_entities(siemplify, hx_manager):
             hx_manager.cancel_containment_by_id(host._id)
 
             successful_entities.append(entity)
+            if endpoint_failures is not None:
+                endpoint_failures.discard(entity.identifier)
             operation_results[entity.identifier] = {
                 "operation": "uncontainment",
                 "result": "success",
@@ -147,12 +171,15 @@ def _uncontain_by_entities(siemplify, hx_manager):
 
         except Exception as e:
             failed_entities.append(entity)
+            error_type = classify_exception(e)[0]
+            if endpoint_failures is not None:
+                endpoint_failures.record(entity.identifier, error_type, e)
             operation_results[entity.identifier] = {
                 "operation": "uncontainment",
                 "result": "failure",
                 "status": "failed",
                 "reason": str(e),
-                "error_type": classify_exception(e)[0],
+                "error_type": error_type,
             }
             siemplify.LOGGER.exception(f"An error occurred on entity {entity.identifier}: {e}")
 
@@ -199,42 +226,82 @@ def main() -> None:
     siemplify.script_name = f"{INTEGRATION_NAME} - {SCRIPT_NAME}"
     siemplify.LOGGER.info("================= Main - Param Init =================")
 
-    api_root = extract_configuration_param(
-        siemplify,
-        provider_name=INTEGRATION_NAME,
-        param_name="API Root",
-        is_mandatory=True,
-        input_type=str,
-    )
-    username = extract_configuration_param(
-        siemplify,
-        provider_name=INTEGRATION_NAME,
-        param_name="Username",
-        is_mandatory=True,
-        input_type=str,
-    )
-    password = extract_configuration_param(
-        siemplify,
-        provider_name=INTEGRATION_NAME,
-        param_name="Password",
-        is_mandatory=True,
-        input_type=str,
-    )
-    verify_ssl = extract_configuration_param(
-        siemplify,
-        provider_name=INTEGRATION_NAME,
-        param_name="Verify SSL",
-        default_value=False,
-        input_type=bool,
-    )
+    try:
+        api_root = extract_configuration_param(
+            siemplify,
+            provider_name=INTEGRATION_NAME,
+            param_name="API Root",
+            is_mandatory=True,
+            input_type=str,
+        )
+    except Exception as error:
+        log_operation_result_summary(
+            siemplify,
+            EXECUTION_STATE_FAILED,
+            OperationSummaryScope(error=error, error_type=ErrorType.CONFIGURATION_ERROR, use_target_entity_ids=True),
+        )
+        raise
+    try:
+        username = extract_configuration_param(
+            siemplify,
+            provider_name=INTEGRATION_NAME,
+            param_name="Username",
+            is_mandatory=True,
+            input_type=str,
+        )
+    except Exception as error:
+        log_operation_result_summary(
+            siemplify,
+            EXECUTION_STATE_FAILED,
+            OperationSummaryScope(error=error, error_type=ErrorType.CONFIGURATION_ERROR, use_target_entity_ids=True),
+        )
+        raise
+    try:
+        password = extract_configuration_param(
+            siemplify,
+            provider_name=INTEGRATION_NAME,
+            param_name="Password",
+            is_mandatory=True,
+            input_type=str,
+        )
+    except Exception as error:
+        log_operation_result_summary(
+            siemplify,
+            EXECUTION_STATE_FAILED,
+            OperationSummaryScope(error=error, error_type=ErrorType.CONFIGURATION_ERROR, use_target_entity_ids=True),
+        )
+        raise
+    try:
+        verify_ssl = extract_configuration_param(
+            siemplify,
+            provider_name=INTEGRATION_NAME,
+            param_name="Verify SSL",
+            default_value=False,
+            input_type=bool,
+        )
+    except Exception as error:
+        log_operation_result_summary(
+            siemplify,
+            EXECUTION_STATE_FAILED,
+            OperationSummaryScope(error=error, error_type=ErrorType.CONFIGURATION_ERROR, use_target_entity_ids=True),
+        )
+        raise
 
-    agent_id_param = extract_action_param(
-        siemplify,
-        param_name="Agent Id",
-        is_mandatory=False,
-        input_type=str,
-        print_value=True,
-    )
+    try:
+        agent_id_param = extract_action_param(
+            siemplify,
+            param_name="Agent Id",
+            is_mandatory=False,
+            input_type=str,
+            print_value=True,
+        )
+    except Exception as error:
+        log_operation_result_summary(
+            siemplify,
+            EXECUTION_STATE_FAILED,
+            OperationSummaryScope(error=error, error_type=ErrorType.INVALID_INPUT, use_target_entity_ids=True),
+        )
+        raise
 
     siemplify.LOGGER.info("----------------- Main - Started -----------------")
 
@@ -244,6 +311,7 @@ def main() -> None:
     json_result = {}
     hx_manager: FireEyeHXManager | None = None
     error: Exception | None = None
+    endpoint_failures = EndpointFailureTracker()
 
     try:
         hx_manager = FireEyeHXManager(
@@ -254,9 +322,17 @@ def main() -> None:
         )
 
         if agent_id_param and agent_id_param.strip():
-            output_message, result_value, status, json_result = _uncontain_by_agent_id(hx_manager, agent_id_param)
+            output_message, result_value, status, json_result = _uncontain_by_agent_id(
+                hx_manager,
+                agent_id_param,
+                endpoint_failures,
+            )
         else:
-            output_message, result_value, status, json_result = _uncontain_by_entities(siemplify, hx_manager)
+            output_message, result_value, status, json_result = _uncontain_by_entities(
+                siemplify,
+                hx_manager,
+                endpoint_failures,
+            )
 
         if json_result:
             siemplify.result.add_result_json(json_result)
@@ -279,13 +355,15 @@ def main() -> None:
     siemplify.LOGGER.info(f"Status: {status}:")
     siemplify.LOGGER.info(f"Result Value: {result_value}")
     siemplify.LOGGER.info(f"Output Message: {output_message}")
+    operation_results = json_result.get("operation_results", {})
     log_operation_result_summary(
         siemplify,
         status,
         OperationSummaryScope(
-            json_result.get("operation_results", {}),
+            operation_results,
             agent_id_param,
             error,
+            endpoint_failures=endpoint_failures.surviving(build_operation_result_lookup(operation_results)),
         ),
     )
     siemplify.end(output_message, result_value, status)

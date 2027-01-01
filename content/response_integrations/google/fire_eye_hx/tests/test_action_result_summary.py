@@ -617,3 +617,259 @@ class TestManagerErrors:
 
         assert raised.value.error_type == utils.ErrorType.AUTHENTICATION_FAILED
         assert utils.classify_exception(raised.value) == ("AUTHENTICATION_FAILED", "FireEyeHXManagerError", None)
+
+
+class TestEndpointFailureRecording:
+    """Tests for in-memory target-keyed endpoint failure tracking and summary field selection."""
+
+    def test_records_classified_status(self) -> None:
+        """Records target key, saved error type, exception class name, and HTTP status >= 400."""
+        tracker = utils.EndpointFailureTracker()
+        error = FireEyeHXManagerError("forbidden", status_code=403)
+
+        tracker.record("entity-a", utils.ErrorType.VENDOR_ERROR, error)
+
+        assert tracker.surviving(lambda _key: utils.ErrorType.VENDOR_ERROR) == [
+            utils.EndpointFailure("entity-a", utils.ErrorType.VENDOR_ERROR, "FireEyeHXManagerError", 403)
+        ]
+
+    def test_drops_http_status_below_400(self) -> None:
+        """Drops non-error HTTP status codes below 400."""
+        tracker = utils.EndpointFailureTracker()
+        tracker.record("entity-a", utils.ErrorType.UNKNOWN_ERROR, FireEyeHXManagerError("ok", status_code=200))
+        tracker.record(
+            "entity-b",
+            utils.ErrorType.UNKNOWN_ERROR,
+            FireEyeHXManagerError("redirect", status_code=302),
+        )
+
+        assert tracker.surviving(lambda _key: utils.ErrorType.UNKNOWN_ERROR) == [
+            utils.EndpointFailure("entity-a", utils.ErrorType.UNKNOWN_ERROR, "FireEyeHXManagerError", None),
+            utils.EndpointFailure("entity-b", utils.ErrorType.UNKNOWN_ERROR, "FireEyeHXManagerError", None),
+        ]
+
+    def test_tracker_never_raises(self) -> None:
+        """Suppresses errors from classification, internal storage, discard, and surviving lookup."""
+        tracker = utils.EndpointFailureTracker()
+        with patch.object(utils, "classify_exception", side_effect=RuntimeError("classifier failed")):
+            tracker.record("entity-a", utils.ErrorType.VENDOR_ERROR, ValueError("x"))
+        assert tracker.surviving(lambda _key: utils.ErrorType.VENDOR_ERROR) == []
+
+        class BrokenDict(dict[object, utils.EndpointFailure]):
+            def pop(self, *args: object, **kwargs: object) -> utils.EndpointFailure:
+                raise RuntimeError("pop failed")
+
+            def values(self):
+                raise RuntimeError("values failed")
+
+        broken_tracker = utils.EndpointFailureTracker()
+        broken_tracker._records = BrokenDict()
+        broken_tracker.record("entity-a", utils.ErrorType.VENDOR_ERROR, ValueError("x"))
+        broken_tracker.discard("entity-a")
+        assert broken_tracker.surviving(lambda _key: utils.ErrorType.VENDOR_ERROR) == []
+
+        tracker.record("entity-a", utils.ErrorType.VENDOR_ERROR, FireEyeHXManagerError("err", status_code=500))
+
+        def broken_lookup(_key: object) -> str | None:
+            raise RuntimeError("lookup failed")
+
+        assert tracker.surviving(broken_lookup) == []
+
+    def test_same_key_recovery_and_replacement_order(self) -> None:
+        """Drops recovered keys, updates replaced keys to write order, and keeps first surviving peer."""
+        # 500 -> success on entity-a, peer entity-b 502 => 502
+        recovered = utils.EndpointFailureTracker()
+        results_recovered: dict[str, dict[str, str | None]] = {}
+        recovered.record("entity-a", utils.ErrorType.VENDOR_ERROR, FireEyeHXManagerError("e1", status_code=500))
+        results_recovered["entity-a"] = {"result": "failure", "error_type": utils.ErrorType.VENDOR_ERROR}
+        recovered.discard("entity-a")
+        results_recovered["entity-a"] = {"result": "success", "error_type": None}
+        recovered.record("entity-b", utils.ErrorType.VENDOR_ERROR, FireEyeHXManagerError("e2", status_code=502))
+        results_recovered["entity-b"] = {"result": "failure", "error_type": utils.ErrorType.VENDOR_ERROR}
+        assert [f.http_status for f in recovered.surviving(utils.build_operation_result_lookup(results_recovered))] == [
+            502
+        ]
+
+        # 500 -> 502 on entity-a => 502
+        replaced = utils.EndpointFailureTracker()
+        replaced.record("entity-a", utils.ErrorType.VENDOR_ERROR, FireEyeHXManagerError("e1", status_code=500))
+        replaced.record("entity-a", utils.ErrorType.VENDOR_ERROR, FireEyeHXManagerError("e2", status_code=502))
+        assert [f.http_status for f in replaced.surviving(lambda _key: utils.ErrorType.VENDOR_ERROR)] == [502]
+
+        # entity-a 500 -> entity-b 502 -> entity-a 503 => write order is entity-b (502), then entity-a (503)
+        reordered = utils.EndpointFailureTracker()
+        reordered.record("entity-a", utils.ErrorType.VENDOR_ERROR, FireEyeHXManagerError("e1", status_code=500))
+        reordered.record("entity-b", utils.ErrorType.VENDOR_ERROR, FireEyeHXManagerError("e2", status_code=502))
+        reordered.record("entity-a", utils.ErrorType.VENDOR_ERROR, FireEyeHXManagerError("e3", status_code=503))
+        assert [(f.key, f.http_status) for f in reordered.surviving(lambda _key: utils.ErrorType.VENDOR_ERROR)] == [
+            ("entity-b", 502),
+            ("entity-a", 503),
+        ]
+
+    def test_surviving_filters_stale_record_even_without_discard(self) -> None:
+        """Drops records whose final saved error type no longer matches, even if discard was skipped."""
+        tracker = utils.EndpointFailureTracker()
+        tracker.record("entity-a", utils.ErrorType.VENDOR_ERROR, FireEyeHXManagerError("e1", status_code=500))
+        tracker.record("entity-b", utils.ErrorType.VENDOR_ERROR, FireEyeHXManagerError("e2", status_code=502))
+        final_results: dict[str, dict[str, str | None]] = {
+            "entity-a": {"result": "failure", "error_type": utils.ErrorType.ENDPOINT_NOT_FOUND},
+            "entity-b": {"result": "failure", "error_type": utils.ErrorType.VENDOR_ERROR},
+        }
+        assert [(f.key, f.http_status) for f in tracker.surviving(utils.build_operation_result_lookup(final_results))] == [
+            ("entity-b", 502)
+        ]
+
+    def test_first_match_keeps_order_for_same_type(self) -> None:
+        """Selects the first recorded failure matching error_type even if status differs or is missing."""
+        status_then_none = [
+            utils.EndpointFailure("entity-a", utils.ErrorType.VENDOR_ERROR, "FireEyeHXManagerError", 502),
+            utils.EndpointFailure("entity-b", utils.ErrorType.VENDOR_ERROR, "FireEyeHXNotFoundError", None),
+        ]
+        none_then_status = [
+            utils.EndpointFailure("entity-a", utils.ErrorType.VENDOR_ERROR, "FireEyeHXNotFoundError", None),
+            utils.EndpointFailure("entity-b", utils.ErrorType.VENDOR_ERROR, "FireEyeHXManagerError", 502),
+        ]
+        two_statuses = [
+            utils.EndpointFailure("entity-a", utils.ErrorType.VENDOR_ERROR, "FireEyeHXManagerError", 500),
+            utils.EndpointFailure("entity-b", utils.ErrorType.VENDOR_ERROR, "FireEyeHXManagerError", 503),
+        ]
+        counts = utils.SummaryCounts(2, 0, [utils.ErrorType.VENDOR_ERROR, utils.ErrorType.VENDOR_ERROR])
+
+        line_status_first = utils.build_action_result_summary(
+            EXECUTION_STATE_FAILED,
+            counts,
+            utils.SummaryRunContext(endpoint_failures=status_then_none),
+        )
+        line_none_first = utils.build_action_result_summary(
+            EXECUTION_STATE_FAILED,
+            counts,
+            utils.SummaryRunContext(endpoint_failures=none_then_status),
+        )
+        line_two_statuses = utils.build_action_result_summary(
+            EXECUTION_STATE_FAILED,
+            counts,
+            utils.SummaryRunContext(endpoint_failures=two_statuses),
+        )
+
+        assert "exc_type=FireEyeHXManagerError http_status=502" in line_status_first
+        assert "exc_type=FireEyeHXNotFoundError http_status=NONE" in line_none_first
+        assert "exc_type=FireEyeHXManagerError http_status=500" in line_two_statuses
+
+    def test_older_higher_priority_reason_without_match_stays_none(self) -> None:
+        """Leaves exc_type and http_status as NONE when the dominant reason has no matching record."""
+        failures = [utils.EndpointFailure("entity-a", utils.ErrorType.CONNECTION_ERROR, "ConnectionError", None)]
+        counts = utils.SummaryCounts(2, 0, [utils.ErrorType.AUTHENTICATION_FAILED, utils.ErrorType.CONNECTION_ERROR])
+
+        line = utils.build_action_result_summary(
+            EXECUTION_STATE_FAILED,
+            counts,
+            utils.SummaryRunContext(endpoint_failures=failures),
+        )
+
+        assert "error_type=AUTHENTICATION_FAILED" in line
+        assert "exc_type=NONE http_status=NONE" in line
+
+    def test_run_error_wins_over_endpoint_failures(self) -> None:
+        """Uses the run-ending exception for exc_type and http_status even when endpoint reason dominates."""
+        failures = [
+            utils.EndpointFailure("entity-a", utils.ErrorType.AUTHENTICATION_FAILED, "FireEyeHXManagerError", 401)
+        ]
+        counts = utils.SummaryCounts(2, 0, [utils.ErrorType.AUTHENTICATION_FAILED])
+        run_error = requests.ConnectionError("refused")
+
+        line = utils.build_action_result_summary(
+            EXECUTION_STATE_FAILED,
+            counts,
+            utils.SummaryRunContext(error=run_error, endpoint_failures=failures),
+        )
+
+        assert "error_type=AUTHENTICATION_FAILED" in line
+        assert "exc_type=ConnectionError http_status=NONE" in line
+
+    def test_in_progress_timeout_marker_ignores_endpoint_failures(self) -> None:
+        """Never populates exc_type or http_status on an IN_PROGRESS timeout-marker line."""
+        failures = [utils.EndpointFailure("entity-a", utils.ErrorType.TIMEOUT, "Timeout", None)]
+        line = utils.build_action_result_summary(
+            EXECUTION_STATE_INPROGRESS,
+            utils.SummaryCounts(1, 0, [utils.ErrorType.TIMEOUT]),
+            utils.SummaryRunContext(error_type=utils.ErrorType.TIMEOUT, endpoint_failures=failures),
+        )
+
+        assert "execution_state=IN_PROGRESS" in line
+        assert "exc_type=NONE http_status=NONE" in line
+
+    def test_lookup_failure_counts_records_only_when_supported_entity_present(self) -> None:
+        """Records lookup errors only when at least one HOSTNAME or ADDRESS entity is present."""
+        err = requests.ConnectionError("refused")
+        unsupported_tracker = utils.EndpointFailureTracker()
+        utils.get_agent_lookup_failure_counts(
+            [make_entity("u", "USERUNIQNAME")],
+            [err],
+            endpoint_failures=unsupported_tracker,
+        )
+        assert unsupported_tracker.surviving(lambda _key: utils.ErrorType.CONNECTION_ERROR) == []
+
+        supported_tracker = utils.EndpointFailureTracker()
+        utils.get_agent_lookup_failure_counts(
+            [make_entity("h", "HOSTNAME")],
+            [err],
+            endpoint_failures=supported_tracker,
+        )
+        assert supported_tracker.surviving(lambda _key: utils.ErrorType.CONNECTION_ERROR) == [
+            utils.EndpointFailure(("agent_lookup", 0), utils.ErrorType.CONNECTION_ERROR, "ConnectionError", None)
+        ]
+
+    def test_target_entity_id_counts_handles_tuples_strings_missing_and_errors(self) -> None:
+        """Handles tuple entries, legacy string entries, missing attribute, and access errors."""
+
+        class Stub:
+            pass
+
+        missing = Stub()
+        assert utils._get_target_entity_id_counts(missing) == (0, 0)
+
+        tuples = Stub()
+        tuples.target_entity_ids = [("h1", "HOSTNAME"), ("ip1", "ADDRESS"), ("u1", "USERUNIQNAME")]
+        assert utils._get_target_entity_id_counts(tuples) == (2, 1)
+
+        legacy = Stub()
+        legacy.target_entity_ids = ["legacy-1", "legacy-2"]
+        assert utils._get_target_entity_id_counts(legacy) == (2, 0)
+
+        class BrokenStub:
+            @property
+            def target_entity_ids(self) -> list[tuple[str, str]]:
+                raise RuntimeError("boom")
+
+        assert utils._get_target_entity_id_counts(BrokenStub()) == (0, 0)
+
+    def test_log_target_setup_error_summary_agent_id_skips_target_entities(self) -> None:
+        """Uses targets=1 skipped=0 and avoids reading target_entities when Agent Id is set."""
+
+        class GuardedAction:
+            LOGGER = MagicMock()
+
+            @property
+            def target_entities(self) -> list[MagicMock]:
+                raise AssertionError("target_entities should not be read when Agent Id is set")
+
+        guarded = GuardedAction()
+        utils.log_target_setup_error_summary(
+            guarded,
+            ValueError("bad input"),
+            utils.ErrorType.INVALID_INPUT,
+            agent_id_param="agent-1",
+        )
+        [line] = [call.args[0] for call in guarded.LOGGER.info.call_args_list]
+        assert line == (
+            "ACTION_RESULT_SUMMARY v=1 outcome=FAILURE error_type=INVALID_INPUT "
+            "execution_state=FAILED targets=1 failed=1 skipped=0 exc_type=ValueError http_status=NONE"
+        )
+
+    def test_log_target_setup_error_summary_never_raises(self) -> None:
+        """Suppresses logger failures inside log_target_setup_error_summary."""
+        siemplify = MagicMock(target_entities=[make_entity("h", "HOSTNAME")])
+        siemplify.LOGGER.info.side_effect = RuntimeError("info down")
+        siemplify.LOGGER.warn.side_effect = RuntimeError("warn down")
+
+        utils.log_target_setup_error_summary(siemplify, ValueError("bad"), utils.ErrorType.CONFIGURATION_ERROR)
